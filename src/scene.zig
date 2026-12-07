@@ -155,7 +155,7 @@ pub const Scene = struct {
     scale: f32 = 1, now_ns: u64 = 0, now: Build = .{}, before: Build = .{},
     owned: std.ArrayList(Owned) = .empty, stack: std.ArrayList(u16) = .empty,
     damage: std.ArrayList(Rect) = .empty, going: std.ArrayList(Going) = .empty,
-    passing: std.ArrayList(Going) = .empty, tail: ?Tail = null,
+    passing: std.ArrayList(Going) = .empty, sent: std.ArrayList(u64) = .empty, tail: ?Tail = null,
     whole: bool = false, fresh: bool = false, moved: bool = false,
     failed: bool = false, keeps: bool = false,
 
@@ -166,7 +166,8 @@ pub const Scene = struct {
     pub fn deinit(s: *Scene) void {
         s.now.deinit(s.gpa);
         s.before.deinit(s.gpa);
-        inline for (.{ &s.owned, &s.stack, &s.damage, &s.going, &s.passing }) |l| l.deinit(s.gpa);
+        const lists = .{ &s.owned, &s.stack, &s.damage, &s.going, &s.passing, &s.sent };
+        inline for (lists) |l| l.deinit(s.gpa);
     }
 
     pub fn begin(s: *Scene) void {
@@ -243,6 +244,8 @@ pub const Scene = struct {
         };
         s.keeps = s.now.eased.items.len > 0 or s.tail != null;
         for (s.now.nodes.items) |n| s.keeps = s.keeps or n.exit != null;
+        try s.sent.resize(s.gpa, (s.now.instances.items.len + 16383) >> 14);
+        @memset(s.sent.items, 0);
         s.fresh = true; s.moved = true;
     }
 
@@ -398,6 +401,8 @@ pub const Scene = struct {
         const now = &s.now;
         now.nodes.shrinkRetainingCapacity(tail.node);
         now.instances.shrinkRetainingCapacity(tail.instance);
+        const words = (now.instances.items.len + 16383) >> 14;
+        if (s.sent.items.len > words) s.sent.shrinkRetainingCapacity(words);
         now.items.shrinkRetainingCapacity(tail.item);
         now.chunks.shrinkRetainingCapacity(tail.item >> 6);
         now.gradients.shrinkRetainingCapacity(tail.gradient);
@@ -407,7 +412,7 @@ pub const Scene = struct {
         std.mem.sortUnstable(Tag, now.tags.items, {}, std.sort.asc(Tag));
         s.prune();
         s.tail = null;
-        s.fresh = true; s.moved = true;
+        s.moved = true;
     }
 
     pub fn animate(s: *Scene, tag: Tag, value: zui.Motion, now_ns: u64) Allocator.Error!void {
@@ -460,10 +465,13 @@ pub const Scene = struct {
             kept += 1;
         }
         s.owned.shrinkRetainingCapacity(kept);
-        if (s.going.items.len > 0) s.fresh = true;
         var moving: usize = 0;
         for (s.going.items) |one| {
             s.now.instances.items[one.slot] = blend(one, now_ns);
+            const page = one.slot >> 8;
+            if ((page >> 6) < s.sent.items.len) {
+                s.sent.items[page >> 6] &= ~(@as(u64, 1) << @intCast(page & 63));
+            }
             if (s.diff) s.mark(one.area);
             if (one.track.at(now_ns).done) continue;
             s.going.items[moving] = one;
@@ -1847,4 +1855,55 @@ test "compare clips offscreen diffs outside a clip and coalesces over eight dama
     }
     try testing.expectEqual(9, s.damage.items.len);
     try testing.expectEqual(Rect{ .x = 79, .y = -1, .w = 152, .h = 12 }, s.damage.items[8]);
+}
+
+test "sent tracks 256-instance pages and advance clears only eased slots without setting fresh" {
+    var b: Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    s.begin();
+    s.end();
+    try testing.expectEqual(0, s.sent.items.len);
+    const ease: zui.Ease = .{ .duration_ms = 100, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
+    for ([_]f32{ 0, 20 }) |x| {
+        s.begin();
+        for (0..16384) |_| s.item(0, square(0, 0));
+        var box = square(x, 1);
+        box.box.ease = ease;
+        s.item(5, box);
+        s.end();
+        try testing.expectEqualSlices(u64, &.{ 0, 0 }, s.sent.items);
+        if (x == 0) _ = s.advance(0);
+    }
+    try testing.expectEqual(1, s.going.items.len);
+    try testing.expectEqual(@as(u32, 16384), s.going.items[0].slot);
+    s.fresh = false;
+    @memset(s.sent.items, ~@as(u64, 0));
+    try testing.expect(s.advance(50 * ms));
+    try testing.expect(!s.fresh);
+    try testing.expectEqualSlices(u64, &.{ ~@as(u64, 0), ~@as(u64, 1) }, s.sent.items);
+}
+
+test "dropLeft shrinks sent without zeroing retained pages or setting fresh" {
+    var b: Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    s.begin();
+    for (0..16384) |_| s.item(0, square(0, 0));
+    s.push(7, .{ .exit = fade_out });
+    s.item(3, square(0, 1));
+    s.pop();
+    s.end();
+    _ = s.advance(0);
+    s.begin();
+    for (0..16384) |_| s.item(0, square(0, 0));
+    s.end();
+    try testing.expectEqual(2, s.sent.items.len);
+    s.fresh = false;
+    s.sent.items[0] = 0x55;
+    _ = s.advance(100 * ms);
+    try testing.expect(!s.fresh);
+    try testing.expectEqualSlices(u64, &.{0x55}, s.sent.items);
 }

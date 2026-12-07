@@ -50,11 +50,7 @@ const transfer_write = vk.VK_ACCESS_TRANSFER_WRITE_BIT;
 const Record = enum { instances, transforms, clips, gradients, motions };
 
 const Chunk = struct {
-    format: vk.VkFormat,
-    side: u32,
-    levels: u32,
-    layers: u16,
-    block: bool = false,
+    format: vk.VkFormat, side: u32, levels: u32, layers: u16, block: bool = false,
 };
 
 pub fn chunk(class: u8) Chunk {
@@ -76,25 +72,12 @@ pub fn chunk(class: u8) Chunk {
 }
 
 pub const Picture = struct {
-    texture: u8,
-    layer: u16,
-    width: u32,
-    height: u32,
-    side: u32,
-    levels: u8,
-    ready: bool = false,
-    used: u64 = 0,
-    seen: [scene_ids]u64 = @splat(0),
+    texture: u8, layer: u16, width: u32, height: u32, side: u32, levels: u8,
+    ready: bool = false, used: u64 = 0, seen: [scene_ids]u64 = @splat(0),
 };
 
 pub const Spot = struct {
-    texture: u8,
-    layer: u16,
-    x: u16,
-    y: u16,
-    width: u16,
-    height: u16,
-    origin: [2]f32,
+    texture: u8, layer: u16, x: u16, y: u16, width: u16, height: u16, origin: [2]f32,
 };
 
 pub const Place = struct { texture: u8, layer: u16 };
@@ -121,16 +104,8 @@ const Slots = struct {
 };
 
 pub const Upload = struct {
-    texture: u8,
-    layer: u16,
-    x: u32 = 0,
-    y: u32 = 0,
-    width: u32 = 0,
-    height: u32 = 0,
-    levels: u8 = 1,
-    row: u32 = 0,
-    bytes: []u8 = &.{},
-    key: ?[]const u8 = null,
+    texture: u8, layer: u16, x: u32 = 0, y: u32 = 0, width: u32 = 0, height: u32 = 0,
+    levels: u8 = 1, row: u32 = 0, bytes: []u8 = &.{}, key: ?[]const u8 = null,
     shown: u64 = std.math.maxInt(u64),
 };
 
@@ -492,24 +467,15 @@ pub const Textures = struct {
         const owned = try t.gpa.dupe(u8, key);
         errdefer t.gpa.free(owned);
         const entry: Picture = .{
-            .texture = place.texture,
-            .layer = place.layer,
-            .width = p.width,
-            .height = p.height,
+            .texture = place.texture, .layer = place.layer, .width = p.width, .height = p.height,
             .side = sides[size],
             .levels = @intCast(@max(1, @min(p.levels, chunk(class).levels))),
         };
         try t.uploads.ensureUnusedCapacity(t.gpa, 1);
         try t.pictures.put(t.gpa, owned, entry);
         const upload: Upload = .{
-            .texture = place.texture,
-            .layer = place.layer,
-            .width = p.width,
-            .height = p.height,
-            .levels = entry.levels,
-            .row = p.width * 4,
-            .bytes = bytes,
-            .key = owned,
+            .texture = place.texture, .layer = place.layer, .width = p.width, .height = p.height,
+            .levels = entry.levels, .row = p.width * 4, .bytes = bytes, .key = owned,
             .shown = 0,
         };
         t.uploads.appendAssumeCapacity(upload);
@@ -606,12 +572,7 @@ const Layer = struct {
     }
 };
 
-const Pass = struct {
-    buffer: vk.VkCommandBuffer,
-    scene: usize,
-    view: [2]f32,
-    origin: [2]f32,
-};
+const Pass = struct { buffer: vk.VkCommandBuffer, scene: usize, view: [2]f32, origin: [2]f32 };
 
 pub const Canvas = struct {
     gpa: Allocator,
@@ -768,10 +729,8 @@ pub const Canvas = struct {
     fn deviceBox(c: *const Canvas, r: zui.Rect) [4]i32 {
         const s = c.size.scale;
         return .{
-            pixel(@floor(r.x * s)),
-            pixel(@floor(r.y * s)),
-            pixel(@ceil((r.x + r.w) * s)),
-            pixel(@ceil((r.y + r.h) * s)),
+            pixel(@floor(r.x * s)), pixel(@floor(r.y * s)),
+            pixel(@ceil((r.x + r.w) * s)), pixel(@ceil((r.y + r.h) * s)),
         };
     }
 
@@ -841,13 +800,9 @@ pub const Canvas = struct {
     pub fn buffers(c: *Canvas) []const zui.Buffer {
         const t = c.target;
         for (t.exports, c.exported[0..t.exports.len]) |b, *out| out.* = .{
-            .fd = b.fd,
-            .width = b.image.width,
-            .height = b.image.height,
-            .stride = b.stride,
-            .offset = b.offset,
-            .modifier = b.modifier,
-            .format = exports.fourcc,
+            .fd = b.fd, .width = b.image.width, .height = b.image.height,
+            .stride = b.stride, .offset = b.offset,
+            .modifier = b.modifier, .format = exports.fourcc,
         };
         return c.exported[0..t.exports.len];
     }
@@ -939,10 +894,7 @@ pub const Canvas = struct {
         }
         for (std.enums.values(Record)) |table| try c.write(table);
         for (&c.scenes) |*s| {
-            if (s.fresh and !s.keeps) {
-                s.now.instances.clearRetainingCapacity();
-                s.now.gradients.clearRetainingCapacity();
-            }
+            if (s.fresh and !s.keeps) s.now.gradients.clearRetainingCapacity();
             s.fresh = false;
             s.moved = false;
         }
@@ -952,32 +904,31 @@ pub const Canvas = struct {
     fn write(c: *Canvas, table: Record) !void {
         const store = &c.stores[@backingInt(table)];
         var counts = store.used;
-        var parts: [4]?[]const u8 = undefined;
+        var parts: [4]?[]const u8 = @splat(null);
         var fresh: [4]bool = undefined;
-        for (&parts, &counts, &fresh, 0..) |*part, *count, *rewritten, index| {
-            part.* = c.content(index, table);
-            rewritten.* = part.* != null;
-            if (part.*) |bytes| count.* = @intCast(bytes.len / strides[@backingInt(table)]);
+        const bytes = std.mem.sliceAsBytes;
+        const moving = table == .transforms or table == .motions;
+        for (&c.scenes, &parts, &counts, &fresh, 0..) |*s, *part, *count, *rewritten, index| {
+            rewritten.* = if (moving) s.moved else s.fresh;
+            if (table == .instances) {
+                count.* = @intCast(s.now.instances.items.len);
+                continue;
+            }
+            if (!rewritten.*) continue;
+            part.* = switch (table) {
+                .instances => unreachable,
+                .transforms => bytes(c.transforms[index].items),
+                .clips => bytes(s.now.clips.items),
+                .gradients => bytes(s.now.gradients.items),
+                .motions => bytes(c.motions[index].items),
+            };
+            count.* = @intCast(part.*.?.len / strides[@backingInt(table)]);
         }
         try c.fit(table, counts, fresh);
         for (parts, counts, 0..) |part, count, index| {
             store.used[index] = count;
-            if (part) |bytes| try c.put(table, index, bytes);
+            if (part) |data| try c.put(table, store.base[index], data);
         }
-    }
-
-    fn content(c: *const Canvas, index: usize, table: Record) ?[]const u8 {
-        const s = &c.scenes[index];
-        const bytes = std.mem.sliceAsBytes;
-        const moving = table == .transforms or table == .motions;
-        if (!(if (moving) s.moved else s.fresh)) return null;
-        return switch (table) {
-            .instances => bytes(s.now.instances.items),
-            .transforms => bytes(c.transforms[index].items),
-            .clips => bytes(s.now.clips.items),
-            .gradients => bytes(s.now.gradients.items),
-            .motions => bytes(c.motions[index].items),
-        };
     }
 
     fn guard(
@@ -996,7 +947,7 @@ pub const Canvas = struct {
         c.target.device.d.vkCmdPipelineBarrier(buffer, from, to, 0, 1, &info, 0, null, 0, null);
     }
 
-    fn put(c: *Canvas, table: Record, index: usize, bytes: []const u8) !void {
+    fn put(c: *Canvas, table: Record, at: u64, bytes: []const u8) !void {
         if (bytes.len == 0) return;
         const store = &c.stores[@backingInt(table)];
         try c.startCopy();
@@ -1004,12 +955,54 @@ pub const Canvas = struct {
         @memcpy(span.bytes[0..bytes.len], bytes);
         const stride = strides[@backingInt(table)];
         const region = vk.VkBufferCopy{
-            .srcOffset = span.offset,
-            .dstOffset = @as(u64, store.base[index]) * stride,
-            .size = bytes.len,
+            .srcOffset = span.offset, .dstOffset = at * stride, .size = bytes.len,
         };
         const buffer = try c.target.commands();
         c.target.device.d.vkCmdCopyBuffer(buffer, span.buffer, store.buffer.handle, 1, &region);
+    }
+
+    fn ship(c: *Canvas, one: ?usize, areas: []const zui.Rect, from: ?u16) !void {
+        c.copying = false;
+        const lo = one orelse 0;
+        const hi = if (one) |i| i + 1 else c.scenes.len;
+        for (areas) |area| {
+            for (lo..hi) |index| try c.shipScene(index, area, from);
+        }
+        if (c.copying) try c.guard(transfer, transfer_write, shader_stages, shader_read);
+    }
+
+    fn shipScene(c: *Canvas, index: usize, area: zui.Rect, from: ?u16) !void {
+        const s = &c.scenes[index];
+        const total = s.now.instances.items.len;
+        if (total == 0) return;
+        const mark = c.steps.items.len;
+        defer c.steps.shrinkRetainingCapacity(mark);
+        try s.steps(area, from, &c.steps);
+        const base = c.stores[@backingInt(Record.instances)].base[index];
+        for (c.steps.items[mark..]) |step| {
+            const range = switch (step) { .draw => |r| r, .layer => continue };
+            if (range.count == 0) continue;
+            var p: usize = range.first >> 8;
+            const last = @as(usize, range.first) + range.count - 1;
+            const p1 = @min(last >> 8, (total - 1) >> 8);
+            while (p <= p1) {
+                if ((s.sent.items[p >> 6] >> @intCast(p & 63)) & 1 != 0) {
+                    p += 1;
+                    continue;
+                }
+                var end_p = p + 1;
+                while (end_p <= p1) : (end_p += 1) {
+                    if ((s.sent.items[end_p >> 6] >> @intCast(end_p & 63)) & 1 != 0) break;
+                }
+                const first_i = p << 8;
+                const end_i = @min(end_p << 8, total);
+                const bytes = std.mem.sliceAsBytes(s.now.instances.items[first_i..end_i]);
+                try c.put(.instances, @as(u64, base) + first_i, bytes);
+                while (p < end_p) : (p += 1) {
+                    s.sent.items[p >> 6] |= @as(u64, 1) << @intCast(p & 63);
+                }
+            }
+        }
     }
 
     fn startCopy(c: *Canvas) !void {
@@ -1178,7 +1171,13 @@ pub const Canvas = struct {
         };
         const areas = if (t.whole) (&whole)[0..1] else t.damage[0..t.damaged];
         var logicals: [16]zui.Rect = undefined;
-        for (areas, logicals[0..areas.len]) |area, *rect| rect.* = logical(c, area);
+        const scale = c.size.scale;
+        for (areas, logicals[0..areas.len]) |area, *rect| rect.* = .{
+            .x = @as(f32, @floatFromInt(area.offset.x)) / scale,
+            .y = @as(f32, @floatFromInt(area.offset.y)) / scale,
+            .w = @as(f32, @floatFromInt(area.extent.width)) / scale,
+            .h = @as(f32, @floatFromInt(area.extent.height)) / scale,
+        };
         const rects = logicals[0..areas.len];
         var used: u16 = 0;
         for (&c.scenes) |*s| {
@@ -1209,16 +1208,14 @@ pub const Canvas = struct {
                 try c.paint(s, index, @intCast(at), shown);
             }
         }
+        try c.ship(null, rects, null);
         const clear = cleared(t.blended, background);
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
         for (areas, rects) |area, rect| {
             const buffer = try t.draw(&t.canvas, clear, area);
             for (&c.scenes, 0..) |*s, index| {
                 const pass: Pass = .{
-                    .buffer = buffer,
-                    .scene = index,
-                    .view = view,
-                    .origin = @splat(0),
+                    .buffer = buffer, .scene = index, .view = view, .origin = @splat(0),
                 };
                 try c.run(pass, s, rect, null, shown);
             }
@@ -1264,23 +1261,23 @@ pub const Canvas = struct {
             c.drop(layer.*);
             layer.* = .{ .image = image, .set = set, .box = box };
         }
+        const scale = c.size.scale;
+        const origin = [2]f32{ @floatFromInt(left), @floatFromInt(top) };
+        const area: zui.Rect = .{
+            .x = origin[0] / scale, .y = origin[1] / scale,
+            .w = @as(f32, @floatFromInt(size[0])) / scale,
+            .h = @as(f32, @floatFromInt(size[1])) / scale,
+        };
+        try c.ship(index, (&area)[0..1], at);
         const full = vk.VkRect2D{
             .offset = .{ .x = 0, .y = 0 },
             .extent = .{ .width = layer.image.width, .height = layer.image.height },
         };
         const buffer = try t.draw(&layer.image, .{ 0, 0, 0, 0 }, full);
         const pass: Pass = .{
-            .buffer = buffer,
-            .scene = index,
+            .buffer = buffer, .scene = index,
             .view = .{ @floatFromInt(layer.image.width), @floatFromInt(layer.image.height) },
-            .origin = .{ @floatFromInt(left), @floatFromInt(top) },
-        };
-        const scale = c.size.scale;
-        const area: zui.Rect = .{
-            .x = pass.origin[0] / scale,
-            .y = pass.origin[1] / scale,
-            .w = @as(f32, @floatFromInt(size[0])) / scale,
-            .h = @as(f32, @floatFromInt(size[1])) / scale,
+            .origin = origin,
         };
         try c.run(pass, s, area, at, shown);
         t.drawn();
@@ -1316,10 +1313,8 @@ pub const Canvas = struct {
         const wide: f32 = @floatFromInt(layer.image.width);
         const most = layer.limit(layer.image);
         const values: pipes.Filter = .{
-            .destination = .{ -1, -1, 2, 2 },
-            .edge_width = @splat(0),
-            .edge_box = .{ 0, 0, 1, 1 },
-            .layer_box = .{ 0, 0, 1, 1 },
+            .destination = .{ -1, -1, 2, 2 }, .edge_width = @splat(0),
+            .edge_box = .{ 0, 0, 1, 1 }, .layer_box = .{ 0, 0, 1, 1 },
             .filter_value = .{ 1, 1, 1, 0 },
             .blur = .{ reach / 12 / wide, 0, most[0], most[1] },
         };
@@ -1366,11 +1361,8 @@ pub const Canvas = struct {
         var bases: [4]u32 = undefined;
         for (&bases, c.stores[1..]) |*base, store| base.* = store.base[pass.scene];
         const push: pipes.Push = .{
-            .view = pass.view,
-            .origin = pass.origin,
-            .scale = c.size.scale,
-            .now = c.now,
-            .bases = bases,
+            .view = pass.view, .origin = pass.origin,
+            .scale = c.size.scale, .now = c.now, .bases = bases,
         };
         const size = @sizeOf(pipes.Push);
         d.vkCmdPushConstants(pass.buffer, p.program_layout, pipes.stages, 0, size, &push);
@@ -1390,11 +1382,9 @@ pub const Canvas = struct {
             .destination = .{
                 2 * (at[0] - pass.origin[0]) / pass.view[0] - 1,
                 2 * (at[1] - pass.origin[1]) / pass.view[1] - 1,
-                2 * size[0] / pass.view[0],
-                2 * size[1] / pass.view[1],
+                2 * size[0] / pass.view[0], 2 * size[1] / pass.view[1],
             },
-            .edge_width = n.fade orelse @splat(0),
-            .edge_box = .{ r.x, r.y, r.w, r.h },
+            .edge_width = n.fade orelse @splat(0), .edge_box = .{ r.x, r.y, r.w, r.h },
             .layer_box = .{ at[0] / scale, at[1] / scale, size[0] / scale, size[1] / scale },
             .filter_value = .{ 1, 1, 1, k.radius },
             .blur = if (n.blur > 0) .{ 0, spread, most[0], most[1] } else @splat(0),
@@ -1415,16 +1405,6 @@ fn layered(scenes: []const Scene) usize {
         for (s.now.nodes.items) |n| count += @intFromBool(n.layered());
     }
     return count;
-}
-
-fn logical(c: *const Canvas, area: vk.VkRect2D) zui.Rect {
-    const s = c.size.scale;
-    return .{
-        .x = @as(f32, @floatFromInt(area.offset.x)) / s,
-        .y = @as(f32, @floatFromInt(area.offset.y)) / s,
-        .w = @as(f32, @floatFromInt(area.extent.width)) / s,
-        .h = @as(f32, @floatFromInt(area.extent.height)) / s,
-    };
 }
 
 fn blocks(size: u32) u32 {
@@ -1877,4 +1857,88 @@ test "a new path gets a spot when paths still in use keep every path chunk busy"
             try std.testing.expect(try t.path(shape, @splat(k), .fill, 0) != null);
         }
     }
+}
+
+test "ship uploads only intersecting 256-instance pages, coalesces, and skips sent pages" {
+    const Mock = struct {
+        var copies: [4][2]u64 = undefined;
+        var count: usize = 0;
+        var barriers: usize = 0;
+        fn copy(
+            _: vk.VkCommandBuffer,
+            _: vk.VkBuffer,
+            _: vk.VkBuffer,
+            n: u32,
+            regions: [*c]const vk.VkBufferCopy,
+        ) callconv(.c) void {
+            for (regions[0..n]) |r| {
+                copies[count] = .{ r.dstOffset, r.size };
+                count += 1;
+            }
+        }
+        fn barrier(
+            _: vk.VkCommandBuffer,
+            _: vk.VkPipelineStageFlags,
+            _: vk.VkPipelineStageFlags,
+            _: vk.VkDependencyFlags,
+            _: u32,
+            _: [*c]const vk.VkMemoryBarrier,
+            _: u32,
+            _: [*c]const vk.VkBufferMemoryBarrier,
+            _: u32,
+            _: [*c]const vk.VkImageMemoryBarrier,
+        ) callconv(.c) void {
+            barriers += 1;
+        }
+    };
+    Mock.count = 0;
+    Mock.barriers = 0;
+    var device: gpu.Device = undefined;
+    device.d.vkCmdCopyBuffer = &Mock.copy;
+    device.d.vkCmdPipelineBarrier = &Mock.barrier;
+    const staging = try std.testing.allocator.alloc(u8, 64 << 10);
+    defer std.testing.allocator.free(staging);
+    var target: targets.Target = .{ .device = &device, .width = 8, .height = 8, .recording = true };
+    target.slots[0].staging = .{ .size = staging.len, .bytes = staging.ptr };
+    var t = try Textures.init(std.testing.allocator);
+    defer t.deinit();
+    var c: Canvas = undefined;
+    c.target = &target;
+    c.stores = @splat(.{});
+    c.stores[0].base[0] = 10;
+    c.steps = .empty;
+    defer c.steps.deinit(std.testing.allocator);
+    c.scenes[0] = Scene.init(std.testing.allocator, &t, 0);
+    defer c.scenes[0].deinit();
+    const fill: zui.Fill = .{ .color = @splat(1) };
+    const on: zui.Item = .{ .box = .{ .rect = .{ .w = 10, .h = 10 }, .fill = fill } };
+    const off: zui.Item = .{ .box = .{ .rect = .{ .x = 500, .w = 10, .h = 10 }, .fill = fill } };
+    const s = &c.scenes[0];
+    s.begin();
+    for (0..256) |_| s.item(0, on);
+    for (0..256) |_| s.item(0, off);
+    for (0..44) |_| s.item(0, on);
+    s.end();
+    const stride = @sizeOf(model.Instance);
+    const view: zui.Rect = .{ .w = 50, .h = 50 };
+    try c.ship(0, &.{view}, null);
+    try std.testing.expectEqual(2, Mock.count);
+    try std.testing.expectEqual([2]u64{ 10 * stride, 256 * stride }, Mock.copies[0]);
+    try std.testing.expectEqual([2]u64{ (10 + 512) * stride, 44 * stride }, Mock.copies[1]);
+    try std.testing.expectEqual(2, Mock.barriers);
+    try std.testing.expectEqual(@as(u64, 5), s.sent.items[0]);
+    try c.ship(0, &.{view}, null);
+    try std.testing.expectEqual(2, Mock.count);
+    const far: zui.Rect = .{ .x = 500, .w = 50, .h = 50 };
+    try c.ship(0, &.{far}, null);
+    try std.testing.expectEqual(3, Mock.count);
+    try std.testing.expectEqual([2]u64{ (10 + 256) * stride, 256 * stride }, Mock.copies[2]);
+    try std.testing.expectEqual(@as(u64, 7), s.sent.items[0]);
+    s.begin();
+    for (0..300) |_| s.item(0, on);
+    s.end();
+    try c.ship(0, &.{view}, null);
+    try std.testing.expectEqual(4, Mock.count);
+    try std.testing.expectEqual([2]u64{ 10 * stride, 300 * stride }, Mock.copies[3]);
+    try std.testing.expectEqual(@as(u64, 3), s.sent.items[0]);
 }
