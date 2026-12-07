@@ -9,7 +9,7 @@ const Rect = zui.Rect;
 const Tag = zui.Tag;
 
 pub const none: u16 = 0xffff;
-const mixed: u16 = none - 1;
+const varied: u16 = none - 1;
 const identity = [6]f32{ 1, 0, 0, 1, 0, 0 };
 
 pub const Kind = enum(u8) { box, shadow, mask, picture };
@@ -216,9 +216,9 @@ pub const Scene = struct {
             var group = slice[0].group;
             for (slice[1..]) |e| {
                 box = join(box, e.bounds);
-                if (e.group != group) group = mixed;
+                if (e.group != group) group = varied;
             }
-            if (group == mixed) {
+            if (group == varied) {
                 for (slice) |e| {
                     if (e.group != none) nodes[e.group].own = join(nodes[e.group].own, e.bounds);
                 }
@@ -311,7 +311,7 @@ pub const Scene = struct {
             }
             if (!gone) { at += 1; continue; }
             const now = &s.now;
-            if (now.nodes.items.len + last - at >= mixed) return error.OutOfMemory;
+            if (now.nodes.items.len + last - at >= varied) return error.OutOfMemory;
             const base: u16 = @intCast(now.nodes.items.len);
             const shift: u32 = @intCast(now.instances.items.len);
             const item_shift: u32 = @intCast(now.items.items.len);
@@ -516,7 +516,7 @@ pub const Scene = struct {
             const clear = next >= nodes.len or nodes[next].item_first >= at + 64;
             if (aligned and clear) {
                 const c = s.now.chunks.items[at >> 6];
-                const keep = c.group == mixed or
+                const keep = c.group == varied or
                     meets(if (direct) c.bounds else boundsOf(delta, c.bounds), box);
                 if (!keep) { try s.flush(out, &run); at += 64; continue; }
             }
@@ -534,7 +534,7 @@ pub const Scene = struct {
         s: *const Scene, epoch_ns: u64,
         transforms: *std.ArrayList(TransformRecord), motions: *std.ArrayList(MotionRecord),
     ) !void {
-        if (s.now.nodes.items.len + s.owned.items.len >= mixed) return error.OutOfMemory;
+        if (s.now.nodes.items.len + s.owned.items.len >= varied) return error.OutOfMemory;
         transforms.clearRetainingCapacity();
         motions.clearRetainingCapacity();
         var extra: u16 = @intCast(s.now.nodes.items.len);
@@ -733,7 +733,7 @@ pub const Scene = struct {
     fn open(s: *Scene, tag: Tag, g: zui.Group) !void {
         const parent = s.stack.last() orelse none;
         const index = s.now.nodes.items.len;
-        if (index >= mixed) return error.OutOfMemory;
+        if (index >= varied) return error.OutOfMemory;
         const up = s.now.node(parent);
         const moved = tag != 0 or !std.meta.eql(g.transform, identity);
         var made: Node = .{
