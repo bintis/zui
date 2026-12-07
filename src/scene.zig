@@ -631,7 +631,7 @@ pub const Scene = struct {
 
     fn prune(s: *Scene) void {
         var kept: usize = 0;
-        for (s.owned.items) |o| if (s.known(o.tag)) { s.owned.items[kept] = o; kept += 1; }
+        for (s.owned.items) |o| if (s.known(o.tag)) { s.owned.items[kept] = o; kept += 1; };
         s.owned.shrinkRetainingCapacity(kept);
     }
 
