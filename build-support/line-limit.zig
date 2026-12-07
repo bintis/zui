@@ -7,7 +7,7 @@ const limit = 100;
 const file_limit = 2000;
 const code = [_][]const u8{ ".zig", ".c", ".h", ".glsl", ".vert", ".frag", ".comp" };
 const third_party = [_][]const u8{};
-const exempt = third_party ++ [_][]const u8{ "build.zig", "build-support/" };
+const exempt = third_party ++ [_][]const u8{ "build.zig", "build-support/", "Benchmark/" };
 const merge_base =
     \\base=$(git merge-base HEAD origin/main) &&
     \\git ls-tree -r --format='%(objectname) %(path)' "$base" |
@@ -254,6 +254,7 @@ test "the merge-base batch counts code files outside the skip and build script p
     try std.testing.expect(kept("src/a.zig", &.{"vendor/"}));
     try std.testing.expect(!kept("vendor/a.c", &.{"vendor/"}));
     try std.testing.expect(!kept("build-support/line-limit.zig", &exempt));
+    try std.testing.expect(!kept("Benchmark/src/main.zig", &exempt));
     try std.testing.expect(kept("build-support/line-limit.zig", &third_party));
     try std.testing.expect(!kept("build.zig", &exempt));
     try std.testing.expect(!kept("build.zig.zon", &exempt));

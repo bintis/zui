@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Bintis@Xiryn
+// SPDX-License-Identifier: MIT
+const std = @import("std");
+const Build = std.Build;
+
+const Protocol = struct { rel: []const u8, name: []const u8 };
+
+const protocols = [_]Protocol{
+    .{ .rel = "stable/xdg-shell/xdg-shell.xml", .name = "xdg-shell" },
+    .{
+        .rel = "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
+        .name = "xdg-decoration-unstable-v1",
+    },
+};
+
+const gui_libs = [_][]const u8{
+    "wayland-client",
+    "freetype2",
+    "harfbuzz",
+    "fontconfig",
+    "xkbcommon",
+};
+
+fn pkgQuery(b: *Build, flag: []const u8, pkgs: []const []const u8) []const u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    argv.append(b.allocator, "pkg-config") catch @panic("oom");
+    argv.append(b.allocator, flag) catch @panic("oom");
+    for (pkgs) |p| argv.append(b.allocator, p) catch @panic("oom");
+    return b.run(argv.items);
+}
+
+fn addPkgConfig(
+    b: *Build,
+    c_step: ?*Build.Step.TranslateC,
+    mod: ?*Build.Module,
+    pkgs: []const []const u8,
+) void {
+    var it_i = std.mem.tokenizeAny(u8, pkgQuery(b, "--cflags-only-I", pkgs), " \t\r\n");
+    while (it_i.next()) |flag| if (std.mem.startsWith(u8, flag, "-I")) {
+        const dir: Build.LazyPath = .{ .cwd_relative = flag[2..] };
+        if (c_step) |cs| cs.addIncludePath(dir);
+        if (mod) |m| m.addIncludePath(dir);
+    };
+    if (mod) |m| {
+        var it_l = std.mem.tokenizeAny(u8, pkgQuery(b, "--libs-only-L", pkgs), " \t\r\n");
+        while (it_l.next()) |flag| if (std.mem.startsWith(u8, flag, "-L")) {
+            const dir: Build.LazyPath = .{ .cwd_relative = flag[2..] };
+            m.addLibraryPath(dir);
+            m.addRPath(dir);
+        };
+        var it_n = std.mem.tokenizeAny(u8, pkgQuery(b, "--libs-only-l", pkgs), " \t\r\n");
+        while (it_n.next()) |flag| if (std.mem.startsWith(u8, flag, "-l")) {
+            m.linkSystemLibrary(flag[2..], .{ .preferred_link_mode = .dynamic });
+        };
+    }
+}
+
+fn scanProtocol(b: *Build, p: Protocol, kind: []const u8, suffix: []const u8) Build.LazyPath {
+    const wp = b.graph.environ_map.get("ZUI_WAYLAND_PROTOCOLS") orelse
+        "/usr/share/wayland-protocols";
+    const xml: Build.LazyPath = .{ .cwd_relative = b.pathJoin(&.{ wp, p.rel }) };
+    const run = b.addSystemCommand(&.{ "wayland-scanner", kind });
+    run.addFileArg(xml);
+    return run.addOutputFileArg(b.fmt("{s}{s}", .{ p.name, suffix }));
+}
+
+fn zuiPath(b: *Build, sub: []const u8) Build.LazyPath {
+    if (b.graph.environ_map.get("ZUI_ROOT")) |root| {
+        if (root.len > 0) return .{ .cwd_relative = b.pathJoin(&.{ root, sub }) };
+    }
+    return b.path(b.fmt("../{s}", .{sub}));
+}
+
+fn buildZuiModule(
+    b: *Build,
+    target: Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+) *Build.Module {
+    const zui_mod = b.createModule(.{
+        .root_source_file = zuiPath(b, "src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const vk_c = b.addTranslateC(.{
+        .root_source_file = zuiPath(b, "src/gpu/vulkan.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    if (b.graph.environ_map.get("RYN_VULKAN_INCLUDE")) |inc| {
+        if (inc.len > 0) vk_c.addIncludePath(.{ .cwd_relative = inc });
+    }
+    zui_mod.addImport("vulkan", vk_c.createModule());
+    addPkgConfig(b, null, zui_mod, &.{"freetype2"});
+    return zui_mod;
+}
+
+pub fn build(b: *Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const zui_mod = buildZuiModule(b, target, optimize);
+    const tc = b.addTranslateC(.{
+        .root_source_file = b.path("src/c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    addPkgConfig(b, tc, null, &gui_libs);
+
+    var sources: [protocols.len]Build.LazyPath = undefined;
+    for (protocols, 0..) |p, i| {
+        const hdr = scanProtocol(b, p, "client-header", "-client-protocol.h");
+        tc.addIncludePath(hdr.dirname());
+        sources[i] = scanProtocol(b, p, "private-code", ".c");
+    }
+
+    const app_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = optimize != .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zui", .module = zui_mod },
+            .{ .name = "c", .module = tc.createModule() },
+        },
+    });
+    addPkgConfig(b, null, app_mod, &gui_libs);
+    for (sources) |s| app_mod.addCSourceFile(.{ .file = s, .flags = &.{"-std=c11"} });
+    if (b.graph.environ_map.get("ZUI_VULKAN_LOADER_LIB")) |vl| {
+        if (vl.len > 0) app_mod.addRPath(.{ .cwd_relative = vl });
+    }
+    if (b.graph.environ_map.get("ZUI_DRIVER_LIB")) |dl| {
+        if (dl.len > 0) app_mod.addRPath(.{ .cwd_relative = dl });
+    }
+
+    const exe = b.addExecutable(.{ .name = "zui-bench", .root_module = app_mod });
+    b.installArtifact(exe);
+
+    const spec_mod = b.createModule(.{
+        .root_source_file = b.path("src/spec.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui_mod }},
+    });
+    const tests = b.addTest(.{ .root_module = spec_mod });
+    b.step("test", "Run spec unit tests").dependOn(&b.addRunArtifact(tests).step);
+}
