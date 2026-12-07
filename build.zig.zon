@@ -6,5 +6,5 @@
     .fingerprint = 0xc00160db5a1c3e97,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},
-    .paths = .{ "build.zig", "build.zig.zon", "src", "LICENSE" },
+    .paths = .{ "build.zig", "build.zig.zon", "build-support", "src", "LICENSE" },
 }
