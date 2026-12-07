@@ -34,3 +34,9 @@ ln -s /path/to/zui/Benchmark /path/to/gui-bench/apps/zui
 ```
 
 `./env.sh` resolves `ZUI_ROOT` physically through symlinks (or honors an explicit `ZUI_ROOT=/path/to/zui`), so `gui-bench` can invoke `./build.sh` and benchmark `target/release/zui-bench` / `target/min/zui-bench` directly.
+
+## Origin & License
+
+- **Benchmark specification & dataset (`src/spec.zig`)**: Ported from `apps/shared/dashboard.rs` and `apps/shared/cli.rs` of [`zortax/gui-bench`](https://github.com/zortax/gui-bench) and [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) under **Apache-2.0** (see [`./LICENSE-APACHE`](./LICENSE-APACHE) and [`./NOTICE`](./NOTICE)), with `zui`-specific Zig modifications (static buffers and 32-bit packed LSD radix sort) under `MIT AND Apache-2.0`.
+- **First-party `zui` harness**: The Wayland + Vulkan host, text shaping/caching engine, retained scene builder, and build scripts in `Benchmark/` (`build.zig`, `build.sh`, `env.sh`, `src/c.h`, `src/main.zig`, `src/window.zig`, `src/text.zig`, `src/dashboard.zig`) are licensed under **[MIT](../LICENSE)**.
+- **Core `zui` library**: `../src/` and the published `zui` source release archives do **not** include `Benchmark/` and remain pure **[MIT](../LICENSE)**.

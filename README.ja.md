@@ -78,4 +78,5 @@ zig build test
 
 ## ライセンス
 
-[MIT](./LICENSE)
+- `zui` コアライブラリおよびソースリリースパッケージ：[MIT](./LICENSE)。
+- [`./Benchmark`](./Benchmark) ベンチマークプログラム：ファーストパーティの `zui` Wayland/Vulkan ハーネスコードは [MIT](./LICENSE)。ベンチマーク仕様および決定論的データセット（`Benchmark/src/spec.zig`）は [`zortax/gui-bench`](https://github.com/zortax/gui-bench) / [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) の `apps/shared/dashboard.rs` および `cli.rs` から移植されており、[Apache-2.0](./Benchmark/LICENSE-APACHE) に従います（詳細は [Benchmark/NOTICE](./Benchmark/NOTICE) および [Benchmark/README.md](./Benchmark/README.md) を参照）。

@@ -78,4 +78,5 @@ zig build test
 
 ## 许可证
 
-[MIT](./LICENSE)
+- `zui` 核心库与源码发布包：[MIT](./LICENSE)。
+- [`./Benchmark`](./Benchmark) 基准测试程序：第一方 `zui` Wayland/Vulkan 宿主代码采用 [MIT](./LICENSE)；基准场景规范与确定性数据集（`Benchmark/src/spec.zig`）移植自 [`zortax/gui-bench`](https://github.com/zortax/gui-bench) / [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) 的 `apps/shared/dashboard.rs` 与 `cli.rs`（遵循 [Apache-2.0](./Benchmark/LICENSE-APACHE)，详见 [Benchmark/NOTICE](./Benchmark/NOTICE) 与 [Benchmark/README.md](./Benchmark/README.md)）。

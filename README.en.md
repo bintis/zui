@@ -78,4 +78,5 @@ The project version is managed centrally in [build.zig.zon](./build.zig.zon) (`.
 
 ## License
 
-[MIT](./LICENSE)
+- `zui` core library and source release archives: [MIT](./LICENSE).
+- [`./Benchmark`](./Benchmark) benchmark suite: first-party `zui` Wayland/Vulkan harness code is licensed under [MIT](./LICENSE); the benchmark scenario specification and deterministic dataset (`Benchmark/src/spec.zig`) are ported from `apps/shared/dashboard.rs` and `cli.rs` of [`zortax/gui-bench`](https://github.com/zortax/gui-bench) / [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) under [Apache-2.0](./Benchmark/LICENSE-APACHE) (see [Benchmark/NOTICE](./Benchmark/NOTICE) and [Benchmark/README.md](./Benchmark/README.md)).

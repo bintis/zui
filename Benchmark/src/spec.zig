@@ -1,5 +1,5 @@
-// Copyright (c) 2026 Bintis@Xiryn
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Bintis@Xiryn and gui-bench contributors
+// SPDX-License-Identifier: MIT AND Apache-2.0
 const std = @import("std");
 const zui = @import("zui");
 
