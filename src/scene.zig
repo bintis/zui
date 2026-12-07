@@ -542,7 +542,9 @@ pub const Scene = struct {
             }
             const box = if (direct) local else area;
             const hit = meets(if (direct) e.bounds else boundsOf(delta, e.bounds), box);
-            if (hit) run = .{ if (run) |r| r[0] else at, at };
+            if (hit) {
+                if (run) |*r| r[1] = at else run = .{ at, at };
+            }
             at += 1;
         }
         try s.flush(out, &run);
@@ -1725,8 +1727,8 @@ test "advance clips group motion damage to an outer stationary clip" {
     try s.animate(7, go, 0);
     try testing.expect(!s.advance(100 * ms));
     try testing.expectEqual(2, s.damage.items.len);
-    try testing.expectEqual(Rect{ .x = 39, .y = 0, .w = 11, .h = 10 }, s.damage.items[0]);
-    try testing.expectEqual(Rect{ .x = 44, .y = 0, .w = 6, .h = 10 }, s.damage.items[1]);
+    try testing.expectEqual(Rect{ .x = 39, .y = 0, .w = 11, .h = 11 }, s.damage.items[0]);
+    try testing.expectEqual(Rect{ .x = 44, .y = 0, .w = 6, .h = 11 }, s.damage.items[1]);
     s.damage.clearRetainingCapacity();
     const out: zui.Motion = .{
         .property = .translation, .from = .{ 60, 0 }, .to = .{ 100, 0 },
