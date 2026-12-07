@@ -179,8 +179,8 @@ pub const Atlas = struct {
 
     pub fn trim(a: *Atlas) void {
         a.textures.sweep();
-        for (a.textures.slots, 0..) |slots, index| {
-            if (slots.class == canvas.empty and a.held[index] != canvas.empty) a.park(index) catch {};
+        for (a.textures.slots, a.held, 0..) |slots, held, index| {
+            if (slots.class == canvas.empty and held != canvas.empty) a.park(index) catch {};
         }
         a.collect();
     }
@@ -203,9 +203,6 @@ pub const Atlas = struct {
         a.parked.shrinkRetainingCapacity(kept);
     }
 
-    /// Moves the image of an array to the parked list and empties the array. Every seated canvas
-    /// can still use the image in recorded or submitted work, so collect frees it only after
-    /// the fence of each of these canvases signals.
     fn park(a: *Atlas, index: usize) !void {
         const image = a.arrays[index];
         if (image.handle != null) {
