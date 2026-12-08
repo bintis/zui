@@ -7,7 +7,7 @@ Wayland + Vulkan benchmark application implementing the [`huacnlee/gui-bench`](h
 - Zig `0.17.1+`
 - `pkg-config`, `wayland-client`, `wayland-protocols`, `wayland-scanner`
 - `freetype2`, `harfbuzz`, `fontconfig`, `xkbcommon`
-- Vulkan headers (`RYN_VULKAN_INCLUDE` if outside `/usr/include`) and Vulkan loader (`libvulkan.so.1`)
+- Vulkan headers (`ZUI_VULKAN_INCLUDE` if outside `/usr/include`) and Vulkan loader (`libvulkan.so.1`)
 
 On NixOS, `./env.sh` automatically discovers required packages from `/nix/store` and caches the resolved environment in `.env-cache.sh` (gitignored). On standard Linux distributions, `./env.sh` uses the system `pkg-config` environment directly.
 

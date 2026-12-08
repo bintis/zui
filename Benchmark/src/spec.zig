@@ -576,11 +576,92 @@ fn scatterIdx256(keys: []const u32, src: []const u32, dst: []u32, pos: *[256]u32
     }
 }
 
+fn scatterPacked1024(src: []const u32, dst: []u32, pos: *[1024]u32) void {
+    var buf: [1024][8]u32 = undefined;
+    var cnt: [1024]u8 = @splat(0);
+    for (src) |v| {
+        const b: usize = v >> 20;
+        const c = cnt[b];
+        buf[b][c] = v & 0xfffff;
+        if (c == 7) {
+            const at = pos[b];
+            @memcpy(dst[at .. at + 8], &buf[b]);
+            pos[b] = at + 8;
+            cnt[b] = 0;
+        } else {
+            cnt[b] = c + 1;
+        }
+    }
+    for (0..1024) |b| {
+        const c = cnt[b];
+        if (c > 0) @memcpy(dst[pos[b] .. pos[b] + c], buf[b][0..c]);
+    }
+}
+
 pub fn sortByU32KeyDesc(keys: []const u32, out: []u32, scratch: []u32) void {
     const n = keys.len;
     if (n <= 1) {
         if (n == 1) out[0] = 0;
         return;
+    }
+    if (n <= (1 << 20)) {
+        var c0: [1024]u32 = @splat(0);
+        var c1: [1024]u32 = @splat(0);
+        var max_k: u32 = 0;
+        for (keys) |k| {
+            if (k > max_k) max_k = k;
+            if (k < (1 << 20)) {
+                c0[k & 1023] += 1;
+                c1[k >> 10] += 1;
+            }
+        }
+        if (max_k < (1 << 20)) {
+            descPrefixN(1024, &c0);
+            if (max_k < 1024) {
+                var buf: [1024][8]u32 = undefined;
+                var cnt: [1024]u8 = @splat(0);
+                for (keys, 0..) |k, i| {
+                    const b: usize = k & 1023;
+                    const c = cnt[b];
+                    buf[b][c] = @intCast(i);
+                    if (c == 7) {
+                        const at = c0[b];
+                        @memcpy(out[at .. at + 8], &buf[b]);
+                        c0[b] = at + 8;
+                        cnt[b] = 0;
+                    } else {
+                        cnt[b] = c + 1;
+                    }
+                }
+                for (0..1024) |b| {
+                    const c = cnt[b];
+                    if (c > 0) @memcpy(out[c0[b] .. c0[b] + c], buf[b][0..c]);
+                }
+                return;
+            }
+            descPrefixN(1024, &c1);
+            var buf: [1024][8]u32 = undefined;
+            var cnt: [1024]u8 = @splat(0);
+            for (keys, 0..) |k, i| {
+                const b: usize = k & 1023;
+                const c = cnt[b];
+                buf[b][c] = ((k >> 10) << 20) | @as(u32, @intCast(i));
+                if (c == 7) {
+                    const at = c0[b];
+                    @memcpy(scratch[at .. at + 8], &buf[b]);
+                    c0[b] = at + 8;
+                    cnt[b] = 0;
+                } else {
+                    cnt[b] = c + 1;
+                }
+            }
+            for (0..1024) |b| {
+                const c = cnt[b];
+                if (c > 0) @memcpy(scratch[c0[b] .. c0[b] + c], buf[b][0..c]);
+            }
+            scatterPacked1024(scratch[0..n], out[0..n], &c1);
+            return;
+        }
     }
     var h0: [256]u32 = @splat(0);
     var h1: [256]u32 = @splat(0);

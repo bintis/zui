@@ -1,6 +1,6 @@
 <div align="center">
 
-[简体中文](./README.md) | **日本語** | [English](./README.en.md)
+[English](./README.md) | **日本語** | [简体中文](./README.zh-CN.md)
 
 # zui
 
@@ -21,6 +21,7 @@ Zig で書かれた、Blazing Fast かつ超低メモリ消費、240Hz アプリ
 - **低メモリ・低 VRAM 消費**：必要に応じて拡張されるテクスチャ配列チャンク、キャンバス間で共有可能な `Atlas`、ステージングバッファとオフスクリーンレイヤーの自動解放（`trim`）。
 - **コア描画機能**：角丸矩形、グラデーション、ドロップシャドウ、FreeType によるベクターパスラスタライズ、グリフアトラス、オフスクリーンフェード／ブラーレイヤー、グループアニメーション（cubic / spring / decay）、ヒットテスト。
 - **クロスプラットフォーム**：単一の Vulkan バックエンドで Linux（Wayland）、Windows、macOS（MoltenVK）に対応。
+- **レイヤードなエコシステム**：`zui` はシングルスレッド・ノンブロッキングな GPU 描画基盤に特化し、ネイティブウィンドウ・HarfBuzz 組版・Flex / 仮想リストレイアウト・ウィジェット・システムトレイ・ダイアログ・WebView・国際化・ターミナルキャンバスなどの上位ツールキットは [`zui-kit`](https://github.com/bintis/zui-kit) で提供。
 
 ## ベンチマーク（`gui-bench`）
 
@@ -56,13 +57,13 @@ Zig で書かれた、Blazing Fast かつ超低メモリ消費、240Hz アプリ
 [GitHub Releases](https://github.com/bintis/zui/releases/latest) からソースパッケージ（`.tar.gz` / `.zip`）をダウンロードするか、`zig fetch` で依存関係に追加してください：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.1/zui-0.1.1.tar.gz
+zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.2.tar.gz
 ```
 
 動作要件：
 - Zig `0.17.1+`
-- Vulkan ヘッダ（必要に応じて環境変数 `RYN_VULKAN_INCLUDE` でパスを指定）
-- FreeType（Linux ではシステムの `freetype` をリンク。Windows / macOS では `RYN_FREETYPE` で静的ライブラリディレクトリを指定可能）
+- Vulkan ヘッダ（必要に応じて環境変数 `ZUI_VULKAN_INCLUDE` でパスを指定）
+- FreeType（Linux ではシステムの `freetype` をリンク。Windows / macOS では `ZUI_FREETYPE` で静的ライブラリディレクトリを指定可能）
 
 ユニットテストの実行（GPU 不要）：
 
@@ -72,9 +73,22 @@ zig build test
 
 インターフェース仕様の詳細は [SPEC.md](./SPEC.md) を参照してください。
 
+## 関連プロジェクト
+
+- [**`zui-kit`**](https://github.com/bintis/zui-kit)：`zui` の上に構築された MIT ライセンスのクロスプラットフォーム再利用可能 Zig UI コンポーネント＆アプリケーションツールキット。Wayland / Win32 / AppKit ウィンドウと背景ブラー、HarfBuzz + FreeType 組版、Unicode 17.0.0、Flex / Grid / 仮想リストレイアウトと FLIP モーション、標準ウィジェット＆拡張ビュー（ガラス表現、リッチテキスト、Markdown、チャート、コード / Diff、ターミナル）、システムトレイ、ファイルダイアログ、デスクトップ背景レイヤー（`backdrop`）、ネイティブ WebView、純 Zig D-Bus、CLDR / ICU4X 国際化、Linux ターミナルキャンバス（`tui`）を提供。
+
 ## バージョン管理
 
 バージョン番号は [build.zig.zon](./build.zig.zon) の `.version` で一元管理されています。`main` ブランチでバージョンを更新するか、対応する `v*` タグのプッシュまたは手動実行を行うと、GitHub Actions が自動的にソースパッケージを作成して Release を公開します。
+
+## コントリビューション
+
+コントリビューションを心より歓迎します！`zui` の 240Hz 描画性能・省メモリ性・設計の明快さを維持するため、Pull Request を送る際は以下の点にご協力をお願いします：
+
+- **まずは Issue で相談（AI 支援コードも歓迎）**：AI 支援・AI 生成コードを一律に拒否することはありません。生産性を高めるツールの活用は歓迎しますが、描画 API や内部設計が急速に変化しているため、大きな機能追加や改修の前に、**まず Issue を立てて設計方針やスコープを相談**していただけるとスムーズです（提出コードの理解・検証・品質には投稿者ご自身が責任を持ってください）。
+- **エレガントで再利用可能なコード**：シングルスレッド・ノンブロッキングなホットパスにふさわしい、簡潔で再利用性の高い Zig コードを心がけてください。既存のプリミティブやデータ構造を活かし、重複ヘルパーや場当たり的な回避策の追加は避けてください。
+- **`zig build test` と Zig Lint（`zig build check`）の通過**：PR 作成前にローカルで `zig build test` および `zig build check`（Windows / macOS クロスコンパイル検証、2 行の MIT SPDX ヘッダ、`.zig` 1 行 100 コードポイント以下・1 ファイル 2000 行以下、インラインコメント禁止、コードサイズ規律）が通ることを確認してください。
+- **本体での 240Hz ゲートおよび Lint 検証**：極小のメモリ／VRAM 消費で全コア操作を 240Hz の 1 フレーム予算（`<= 4.16 ms`）に収めることは必須要件です。マージにあたっては Zig lint に加え、[`./Benchmark`](./Benchmark)（`gui-bench`）および上流ホストアプリケーション本体での **240Hz パフォーマンス＆受け入れゲート**を通過する必要があります。
 
 ## ライセンス
 

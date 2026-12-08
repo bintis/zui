@@ -86,7 +86,7 @@ jobs:
             SPEC.md \
             README.md \
             README.ja.md \
-            README.en.md \
+            README.zh-CN.md \
             "$stage/"
           tar -C dist -czf "zui-${VERSION}.tar.gz" "zui-${VERSION}"
           (cd dist && zip -rq "../zui-${VERSION}.zip" "zui-${VERSION}")

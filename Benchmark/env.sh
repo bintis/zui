@@ -10,7 +10,7 @@ deps_ready() {
     command -v pkg-config >/dev/null 2>&1 || return 1
     command -v wayland-scanner >/dev/null 2>&1 || return 1
     pkg-config --exists wayland-client freetype2 harfbuzz fontconfig xkbcommon 2>/dev/null || return 1
-    [[ -n "${RYN_VULKAN_INCLUDE:-}" || -f /usr/include/vulkan/vulkan.h ]] || return 1
+    [[ -n "${ZUI_VULKAN_INCLUDE:-}" || -f /usr/include/vulkan/vulkan.h ]] || return 1
 }
 
 if [[ ! -d /nix/store ]] || deps_ready; then
@@ -159,7 +159,7 @@ fi
 {
     [[ -n "$pc" ]] && printf 'export PKG_CONFIG_PATH="%s${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"\n' "$pc"
     [[ -n "$ws_bin" ]] && printf 'export PATH="%s:$PATH"\n' "$ws_bin"
-    [[ -n "$vk_inc" ]] && printf 'export RYN_VULKAN_INCLUDE="%s"\n' "$vk_inc"
+    [[ -n "$vk_inc" ]] && printf 'export ZUI_VULKAN_INCLUDE="%s"\n' "$vk_inc"
     [[ -n "$vk_lib" ]] && printf 'export ZUI_VULKAN_LOADER_LIB="%s"\n' "$vk_lib"
     [[ -n "$wp" ]] && printf 'export ZUI_WAYLAND_PROTOCOLS="%s"\n' "$wp"
     [[ -n "$driver_lib" ]] && printf 'export ZUI_DRIVER_LIB="%s"\n' "$driver_lib"

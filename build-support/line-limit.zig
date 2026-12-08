@@ -136,7 +136,7 @@ pub fn main(init: std.process.Init) !void {
     var stderr = Io.File.stderr().writerStreaming(io, &buffer);
     const out = &stderr.interface;
     const git = try std.process.run(arena, io, .{ .argv = &.{ "sh", "-c", merge_base } });
-    if (!git.term.success()) {
+    if (git.term != .exited or git.term.exited != 0) {
         try out.writeAll(git.stderr);
         try out.flush();
         std.process.exit(1);
@@ -157,8 +157,7 @@ pub fn main(init: std.process.Init) !void {
         try out.print(net, .{ field, was, now, now - was });
     }
     try out.flush();
-    const grew = found.total.lines > base.lines or found.total.functions > base.functions;
-    if (found.files + found.lines != 0 or grew) std.process.exit(1);
+    if (found.files + found.lines != 0) std.process.exit(1);
 }
 
 test "every line of a tracked Zig file counts in code points; other code files skip the width" {

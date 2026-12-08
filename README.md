@@ -1,6 +1,6 @@
 <div align="center">
 
-**简体中文** | [日本語](./README.ja.md) | [English](./README.en.md)
+**English** | [日本語](./README.ja.md) | [简体中文](./README.zh-CN.md)
 
 # zui
 
@@ -8,75 +8,89 @@
 [![License: MIT](https://img.shields.io/github/license/bintis/zui?style=flat-square)](./LICENSE)
 [![Zig](https://img.shields.io/badge/Zig-0.17.1%2B-f7a41d?style=flat-square)](https://ziglang.org/)
 
-一个用 Zig 编写、Blazing Fast、极致低内存占用、专为打造 240Hz App 设计的 UI 框架。
+A Blazing Fast, ultra-low-memory UI framework written in Zig, purpose-built for 240Hz apps.
 
 </div>
 
 > [!WARNING]
-> **实验性项目**：当前处于早期开发阶段，API、架构与渲染行为均不稳定，随时可能引入破坏性更新，请勿直接用于生产环境。
+> **Experimental**: This project is in early development. APIs, architecture, and rendering behavior are unstable and subject to breaking changes without notice. Not recommended for production use yet.
 
-## 特性
+## Highlights
 
-- **高性能渲染**：单线程、无阻塞等待的 Vulkan 实例化渲染，支持保留式场景差分（scene diff）与局部脏矩形（damage rect）重绘。
-- **低内存与低显存占用**：按需增长的纹理数组分块、跨画布共享 `Atlas`、暂存缓冲区与离屏层自动回收（`trim`）。
-- **核心渲染能力**：圆角矩形、渐变、阴影、FreeType 矢量路径栅格化、字形图集、离屏渐隐与模糊层、组动效（cubic / spring / decay）及命中测试。
-- **跨平台后端**：统一 Vulkan 渲染后端，支持 Linux（Wayland）、Windows 与 macOS（MoltenVK）。
+- **Fast GPU Rendering**: Single-threaded, non-blocking instanced Vulkan rendering with retained scene diffing and partial damage-rect redraws.
+- **Low Memory & VRAM Footprint**: On-demand growing texture array chunks, shared `Atlas` across canvases, and automatic reclamation (`trim`) of staging buffers and offscreen layers.
+- **Core Capabilities**: Rounded boxes, gradients, shadows, FreeType vector path rasterization, glyph atlases, offscreen fade & blur layers, group animations (cubic / spring / decay), and hit testing.
+- **Cross-Platform Backend**: Unified Vulkan backend supporting Linux (Wayland), Windows, and macOS (MoltenVK).
+- **Layered Ecosystem**: `zui` focuses on the single-threaded, non-blocking GPU rendering core; upper-layer native windowing, HarfBuzz text layout, Flex / virtualized list layout, widgets & overlays, system tray, native dialogs, WebView, internationalization, and terminal canvas live in [`zui-kit`](https://github.com/bintis/zui-kit).
 
-## 性能基准测试（`gui-bench`）
+## Benchmarks (`gui-bench`)
 
-在 `app/3000` 全量构建（实打实建满 3,000 行订单与 3,000 张多行消息卡片，共 `33,228` 个场景图元，无应用层占位裁剪）与 `list/1M` 百万行虚拟列表场景下，`zui` 所有核心交互均稳定压在 240Hz 单帧预算（`4.16 ms`）以内：
+Across full-tree `app/3000` (all 3,000 real order rows and 3,000 wrapped message cards built without placeholder culling — `33,228` scene primitives) and virtualized `list/1M` (1,000,000 rows), every core `zui` operation completes within a single 240Hz frame budget (`4.16 ms`):
 
-| `app/3000` / `list/1M` 核心项 | `zui` (`v0.1.1`) | 同机 `mygo 1.0`（领先倍数） | 官网非裁剪第 1（领先倍数） | 裁剪版 `nsh` / `nsh-rs`*（领先倍数） |
+| `app/3000` / `list/1M` Metric | `zui` (`v0.1.1`) | Same-Host `mygo 1.0` (Speedup) | Official `gui-bench` Non-Culled #1 | Culled `nsh` / `nsh-rs`* |
 | :--- | :---: | :---: | :---: | :---: |
 | `hover-nav` | **0.28 ms** | 0.75 ms (2.7×) | `zgui` 1.81 ms (6.5×) | `nsh-rs`* 1.44 ms (5.1×) |
 | `hover-row` | **0.33 ms** | 0.77 ms (2.3×) | `zgui` 2.89 ms (8.8×) | `nsh-rs`* 1.52 ms (4.6×) |
 | `click-menu` | **0.28 ms** | 1.01 ms (3.6×) | `tauri` 5.83 ms (20.8×) | `nsh-rs`* 2.61 ms (9.3×) |
 | `click-compare` | **0.34 ms** | 0.99 ms (2.9×) | `tauri` 6.31 ms (18.5×) | `nsh-rs`* 2.76 ms (8.1×) |
-| `key-type`（3000 条消息打字） | **0.28 ms** | 0.77 ms (2.7×) | `zgui` 2.63 ms (9.4×) | `nsh`* 6.53 ms (23.3×) |
-| `key-search`（全表搜索） | **1.58 ms** | 8.47 ms (5.4×) | `egui` 20.49 ms (13.0×) | `nsh`* 8.94 ms (5.7×) |
-| `click-filter`（全表过滤） | **2.52 ms** | 4.46 ms (1.8×) | `egui` 25.86 ms (10.3×) | `nsh`* 9.78 ms (3.9×) |
-| `click-sort`（3000 行排序） | **2.68 ms** | 4.74 ms (1.8×) | `zgui` 21.34 ms (8.0×) | `nsh`* 18.36 ms (6.8×) |
-| `page-messages`（切 3000 消息） | **3.33 ms** | 15.23 ms (4.6×) | `egui` 27.86 ms (8.4×) | `nsh`* 18.16 ms (5.5×) |
-| `page-overview`（切 3000 概览） | **3.78 ms**（低负载 2.97 ms） | 14.17 ms (3.8–4.8×) | `egui` 32.01 ms (8.5–10.8×) | `nsh`* 17.12 ms (4.5–5.8×) |
-| `list/1M` 100 万行排序 | **3.32 ms** | 73.82 ms (22.2×) | `egui` 11.37 ms (3.4×) | `nsh-rs` ~28 ms / `nsh` ~1100 ms |
-| `list/1M` 行悬停 / 内存 | **0.29 ms / 37.7 MB** | 0.71 ms / 87.0 MB (2.4× / 2.3×) | `freya` 1.78 ms / 48.3 MB | `nsh-rs` 1.48 ms (5.1×) |
-| 冷启动（`app/3000`） | **37.5 ms** | 170.2 ms (4.5×) | `tauri` 161.4 ms (4.3×) | `nsh`* 210.3 ms (5.6×) |
-| 空闲内存（`app/3000` RSS） | **41.3 MB** | 117.4 MB (2.8×) | `iced` 128.8 MB (3.1×) | `nsh`* 97.3 MB (2.4×) |
-| 空闲 CPU（`app/3000`） | **0.018 ms/s** | 0.32 ms/s (18×) | `flutter` 0.09 ms/s (5×) | `nsh-rs`* 0.23 ms/s (13×) |
-| 滚动 CPU（144Hz 满帧 0 丢帧） | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 丢 2 帧) |
-| 最小二进制体积 | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
+| `key-type` (3,000 msgs typing) | **0.28 ms** | 0.77 ms (2.7×) | `zgui` 2.63 ms (9.4×) | `nsh`* 6.53 ms (23.3×) |
+| `key-search` (full-table search) | **1.58 ms** | 8.47 ms (5.4×) | `egui` 20.49 ms (13.0×) | `nsh`* 8.94 ms (5.7×) |
+| `click-filter` (full-table filter) | **2.52 ms** | 4.46 ms (1.8×) | `egui` 25.86 ms (10.3×) | `nsh`* 9.78 ms (3.9×) |
+| `click-sort` (3,000-row sort) | **2.68 ms** | 4.74 ms (1.8×) | `zgui` 21.34 ms (8.0×) | `nsh`* 18.36 ms (6.8×) |
+| `page-messages` (3,000 msgs) | **3.33 ms** | 15.23 ms (4.6×) | `egui` 27.86 ms (8.4×) | `nsh`* 18.16 ms (5.5×) |
+| `page-overview` (3,000 overview) | **3.78 ms** (2.97 ms low-load) | 14.17 ms (3.8–4.8×) | `egui` 32.01 ms (8.5–10.8×) | `nsh`* 17.12 ms (4.5–5.8×) |
+| `list/1M` 1,000,000-row sort | **3.32 ms** | 73.82 ms (22.2×) | `egui` 11.37 ms (3.4×) | `nsh-rs` ~28 ms / `nsh` ~1100 ms |
+| `list/1M` row hover / RSS | **0.29 ms / 37.7 MB** | 0.71 ms / 87.0 MB (2.4× / 2.3×) | `freya` 1.78 ms / 48.3 MB | `nsh-rs` 1.48 ms (5.1×) |
+| Cold startup (`app/3000`) | **37.5 ms** | 170.2 ms (4.5×) | `tauri` 161.4 ms (4.3×) | `nsh`* 210.3 ms (5.6×) |
+| Idle memory (`app/3000` RSS) | **41.3 MB** | 117.4 MB (2.8×) | `iced` 128.8 MB (3.1×) | `nsh`* 97.3 MB (2.4×) |
+| Idle CPU (`app/3000`) | **0.018 ms/s** | 0.32 ms/s (18×) | `flutter` 0.09 ms/s (5×) | `nsh-rs`* 0.23 ms/s (13×) |
+| Scroll CPU (144Hz full FPS, 0 drops) | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 2 drops) |
+| Min binary size | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
-**数据来源与测试口径说明**：
-- **测试套件与被测源码**：基于 [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench)（派生自 [`zortax/gui-bench`](https://github.com/zortax/gui-bench)）的无头 Wayland 合成器（`fakeland`，`1280×800`）测试。交互延迟按 `gui-bench` 标准口径记为 `input_to_commit_p50 + commit_to_ready_p50`（输入注入到 GPU 帧渲染就绪的中位耗时，不含 VBlank 等待）。`zui` 被测程序完整源码位于本仓库 [`./Benchmark`](./Benchmark)。
-- **同机实测数据（`zui v0.1.1` 与 `mygo`）**：在同一台 Linux x86_64 主机（AMD Ryzen 7 8700G / Radeon 780M Graphics，Wayland `fakeland` @ 144Hz & 240Hz）上与 [`egoist/mygo`](https://github.com/egoist/mygo) `v1.0.0-beta.4`（GTK4 + Vulkan 后端）直接同机对比实测。
-- **官网榜单与 `*` 标记说明**：“官网非裁剪第 1”（18 个全量建树框架的各单项最优）与“裁剪版 `nsh` / `nsh-rs`*”（`v0.8.1`）取自 [`huacnlee.github.io/gui-bench`](https://huacnlee.github.io/gui-bench/) 公开数据集（`data/2026-12-04-linux-x64`，24 核 Intel Core Ultra 7 270K Plus，Linux x86_64 @ 144Hz；因硬件不同，跨机数据仅供参考，同机基准以 `mygo` 列为准）。`*` 注：`nsh` / `nsh-rs` 在 `app/3000` 滚动容器中默认裁剪视口外子节点（约 32 个活动行 + 2,968 个占位块），在 `gui-bench` 官网全量 `app` 榜中单独标注。
+**Data Sources & Methodology**:
+- **Benchmark suite & harness**: Measured using [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) (fork of [`zortax/gui-bench`](https://github.com/zortax/gui-bench)) under its headless Wayland compositor (`fakeland`, `1280×800`). Interaction latency follows `gui-bench`'s standard `input_to_commit_p50 + commit_to_ready_p50` metric (median input-to-GPU-frame-ready time excluding VBlank wait). The complete `zui` benchmark app lives in [`./Benchmark`](./Benchmark).
+- **Same-host measurements (`zui v0.1.1` & `mygo`)**: Measured head-to-head on the same Linux x86_64 host (AMD Ryzen 7 8700G / Radeon 780M Graphics, Wayland `fakeland` @ 144Hz & 240Hz) against [`egoist/mygo`](https://github.com/egoist/mygo) `v1.0.0-beta.4` (GTK4 + Vulkan renderer).
+- **Official leaderboard columns & `*` footnote**: "Official `gui-bench` Non-Culled #1" (per-metric best across 18 full-tree frameworks) and "Culled `nsh` / `nsh-rs`*" (`v0.8.1`) come from the published [`huacnlee.github.io/gui-bench`](https://huacnlee.github.io/gui-bench/) dataset (`data/2026-12-04-linux-x64`, 24-core Intel Core Ultra 7 270K Plus, Linux x86_64 @ 144Hz; cross-machine results are shown for reference while same-host `mygo` serves as the direct apples-to-apples control). `*` In `app/3000`, `nsh` / `nsh-rs` cull off-screen scroll children by default (~32 live rows + 2,968 placeholders) and are tracked outside `gui-bench`'s full-tree `app` ranking.
 
-## 获取与使用
+## Download & Quick Start
 
-可在 [GitHub Releases](https://github.com/bintis/zui/releases/latest) 下载源码发布包（`.tar.gz` / `.zip`），或通过 `zig fetch` 引入对应版本：
+Download the source archive (`.tar.gz` / `.zip`) from [GitHub Releases](https://github.com/bintis/zui/releases/latest), or fetch a release directly with `zig fetch`:
 
 ```sh
-zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.1/zui-0.1.1.tar.gz
+zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.2.tar.gz
 ```
 
-环境要求：
+Requirements:
 - Zig `0.17.1+`
-- Vulkan 头文件（必要时通过 `RYN_VULKAN_INCLUDE` 指定路径）
-- FreeType（Linux 链接系统 `freetype`；Windows / macOS 可通过 `RYN_FREETYPE` 指定静态库目录）
+- Vulkan headers (set `ZUI_VULKAN_INCLUDE` if not in your system include path)
+- FreeType (links system `freetype` on Linux; set `ZUI_FREETYPE` to the static library directory on Windows / macOS)
 
-运行单元测试（无需 GPU）：
+Run unit tests (no GPU required):
 
 ```sh
 zig build test
 ```
 
-接口与设计细节见 [SPEC.md](./SPEC.md)。
+See [SPEC.md](./SPEC.md) for interface specifications.
 
-## 版本管理
+## Related Projects
 
-版本号统一由 [build.zig.zon](./build.zig.zon) 中的 `.version` 维护。在 `main` 分支更新版本号、推送对应的 `v*` 标签或手动触发 Release 工作流时，GitHub Actions 会自动打包源码并发布 Release。
+- [**`zui-kit`**](https://github.com/bintis/zui-kit): MIT-licensed cross-platform reusable Zig UI component and application toolkit built on top of `zui`, providing Wayland / Win32 / AppKit windowing & backdrop blur, HarfBuzz + FreeType text layout, Unicode 17.0.0, Flex / Grid / virtualized list layout & FLIP motion, standard widgets & rich views (glass, rich text, Markdown, charts, code / diff, terminal), system tray, file dialogs, desktop background surfaces (`backdrop`), native WebView, pure-Zig D-Bus, CLDR / ICU4X internationalization, and a Linux terminal canvas (`tui`).
 
-## 许可证
+## Versioning
 
-- `zui` 核心库与源码发布包：[MIT](./LICENSE)。
-- [`./Benchmark`](./Benchmark) 基准测试程序：第一方 `zui` Wayland/Vulkan 宿主代码采用 [MIT](./LICENSE)；基准场景规范与确定性数据集（`Benchmark/src/spec.zig`）移植自 [`zortax/gui-bench`](https://github.com/zortax/gui-bench) / [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) 的 `apps/shared/dashboard.rs` 与 `cli.rs`（遵循 [Apache-2.0](./Benchmark/LICENSE-APACHE)，详见 [Benchmark/NOTICE](./Benchmark/NOTICE) 与 [Benchmark/README.md](./Benchmark/README.md)）。
+The project version is managed centrally in [build.zig.zon](./build.zig.zon) (`.version`). Updating `.version` on `main`, pushing a matching `v*` tag, or triggering the workflow manually automatically packages the source archives and publishes a GitHub Release.
+
+## Contributing
+
+Contributions are warmly welcome! To keep `zui` fast, lean, and predictable at 240Hz, we kindly ask contributors to keep a few guidelines in mind before opening a Pull Request:
+
+- **Discuss in an Issue First (AI-Assisted Code Welcome)**: We do **not** reject AI-assisted or AI-generated code — you are welcome to use whatever tools make you productive. However, because rendering APIs and internals are evolving quickly, please **open an Issue first** to align on the problem, design, and scope before submitting non-trivial features or refactors. Every contributor remains responsible for understanding, verifying, and polishing the code they submit.
+- **Elegant, Reusable Design**: Keep code minimal, idiomatic, and reusable on a single-threaded, non-blocking hot path. Reuse existing primitives and data structures instead of duplicating helpers or adding single-purpose workarounds.
+- **Pass `zig build test` & Zig Lints (`zig build check`)**: Please run `zig build test` and `zig build check` locally before opening a PR (Windows/macOS cross-compilation checks, 2-line MIT SPDX headers, `<= 100` code points per `.zig` line, `<= 2000` lines per file, no inline comments, and code-size discipline).
+- **Pass the 240Hz Gate in Core & Host**: Holding every core interaction within the 240Hz single-frame budget (`<= 4.16 ms`) at minimal memory/VRAM footprint is a hard requirement. Before merging, PRs must pass both the Zig lint suite and the **240Hz performance & acceptance gate** across [`./Benchmark`](./Benchmark) (`gui-bench`) and the upstream host application.
+
+## License
+
+- `zui` core library and source release archives: [MIT](./LICENSE).
+- [`./Benchmark`](./Benchmark) benchmark suite: first-party `zui` Wayland/Vulkan harness code is licensed under [MIT](./LICENSE); the benchmark scenario specification and deterministic dataset (`Benchmark/src/spec.zig`) are ported from `apps/shared/dashboard.rs` and `cli.rs` of [`zortax/gui-bench`](https://github.com/zortax/gui-bench) / [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) under [Apache-2.0](./Benchmark/LICENSE-APACHE) (see [Benchmark/NOTICE](./Benchmark/NOTICE) and [Benchmark/README.md](./Benchmark/README.md)).

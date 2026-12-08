@@ -563,6 +563,7 @@ pub const App = struct {
 
         if (self.dirty_body) {
             const s1 = canvas.scene(1);
+            s1.diff = false;
             s1.begin();
             s1.push(0, .{ .clip = clip });
             s1.push(SCROLL_TAG, .{});
@@ -597,6 +598,7 @@ pub const App = struct {
             s1.pop();
             s1.pop();
             s1.end();
+            canvas.damage(clip.rect);
         }
 
         const max_s = @max(0.0, self.content_height - @as(f64, @max(1.0, content_vp_h)));
@@ -1428,17 +1430,16 @@ pub const App = struct {
             spec.rgb(spec.PRIMARY_TEXT),
         };
         var m0: usize = 0;
-        while (m0 < self.messages.len) : (m0 += 16) {
-            const m1 = @min(m0 + 16, self.messages.len);
+        while (m0 < self.messages.len) : (m0 += 8) {
+            const m1 = @min(m0 + 8, self.messages.len);
             text.beginGroup(&colors);
             for (m0..m1) |i| {
                 const msg = &self.messages[i];
                 if (i > 0) y += spec.MESSAGE_GAP;
                 const body = msg.bodyText();
                 const fs = spec.FONT_SIZE;
-                text.wrapLines(atlas, body, body_max_w, fs, .regular, &self.msg_lines);
-                const lines = self.msg_lines.items;
-                const text_h = spec.MESSAGE_LINE * @as(f32, @floatFromInt(1 + lines.len));
+                const spans = text.wrapSpans(atlas, body, body_max_w, fs, .regular);
+                const text_h = spec.MESSAGE_LINE * @as(f32, @floatFromInt(1 + spans.len));
                 const inner_h = @max(spec.MESSAGE_AVATAR, text_h);
                 const card_h = inner_h + 2.0 * spec.MESSAGE_PAD_Y;
                 const rect: zui.Rect = .{ .x = card_x, .y = y, .w = content_w, .h = card_h };
@@ -1483,14 +1484,14 @@ pub const App = struct {
                     .semibold,
                     .start,
                 );
-                for (lines, 0..) |line, li| {
+                for (spans, 0..) |sp, li| {
                     const ly = ty + spec.MESSAGE_LINE * @as(f32, @floatFromInt(1 + li));
                     _ = text.drawSlot(
                         0,
                         atlas,
                         s,
                         .{ .x = tx, .y = ly, .w = body_max_w, .h = spec.MESSAGE_LINE },
-                        line,
+                        body[sp.start..sp.end],
                         spec.FONT_SIZE,
                         .regular,
                         .start,

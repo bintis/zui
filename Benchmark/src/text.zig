@@ -28,10 +28,12 @@ const CachedRun = struct {
     single_page: bool,
 };
 
-const WrapSpan = struct { start: u16, end: u16 };
+pub const WrapSpan = struct { start: u16, end: u16 };
 const CachedWrap = struct { start: u32, len: u16 };
-const L1_SIZE: usize = 32768;
+const L1_SIZE: usize = 8192;
 const L1_MASK: usize = L1_SIZE - 1;
+const WRAP_L1_SIZE: usize = 4096;
+const WRAP_L1_MASK: usize = WRAP_L1_SIZE - 1;
 const GROUP_SLOTS: usize = 7;
 
 const FontSlot = struct {
@@ -68,6 +70,8 @@ pub const TextEngine = struct {
     run_quads: std.ArrayList(zui.Quad) = .empty,
     run_pages: std.ArrayList(u32) = .empty,
     wraps: std.AutoHashMapUnmanaged(u64, CachedWrap) = .empty,
+    wrap_l1_keys: [WRAP_L1_SIZE]u64 = @splat(0),
+    wrap_l1_vals: [WRAP_L1_SIZE]CachedWrap = undefined,
     wrap_spans: std.ArrayList(WrapSpan) = .empty,
     quads: std.ArrayList(zui.Quad) = .empty,
     batching: bool = false,
@@ -112,6 +116,7 @@ pub const TextEngine = struct {
             self.run_quads.clearRetainingCapacity();
             self.run_pages.clearRetainingCapacity();
             self.wraps.clearRetainingCapacity();
+            self.wrap_l1_keys = @splat(0);
             self.wrap_spans.clearRetainingCapacity();
         }
     }
@@ -200,10 +205,12 @@ pub const TextEngine = struct {
                             } else if (first_page.? != g.page) {
                                 single_page = false;
                             }
+                            const raw_x = pen_x + ox + @as(f32, @floatFromInt(g.left)) * inv_s;
+                            const raw_y = -oy - @as(f32, @floatFromInt(g.top)) * inv_s;
                             self.run_quads.append(self.gpa, .{
                                 .dest = .{
-                                    .x = pen_x + ox + @as(f32, @floatFromInt(g.left)) * inv_s,
-                                    .y = -oy - @as(f32, @floatFromInt(g.top)) * inv_s,
+                                    .x = if (self.scale == 1.0) @round(raw_x) else raw_x,
+                                    .y = if (self.scale == 1.0) @round(raw_y) else raw_y,
                                     .w = @as(f32, @floatFromInt(g.w)) * inv_s,
                                     .h = @as(f32, @floatFromInt(g.h)) * inv_s,
                                 },
@@ -247,25 +254,28 @@ pub const TextEngine = struct {
         return self.getOrShapeRun(atlas, text, px, weight).width;
     }
 
-    pub fn wrapLines(
+    pub fn wrapSpans(
         self: *TextEngine,
         atlas: *zui.Atlas,
         text: []const u8,
         max_w: f32,
         size_lp: f32,
         weight: Weight,
-        out: *std.ArrayList([]const u8),
-    ) void {
-        out.clearRetainingCapacity();
-        if (text.len == 0) return;
+    ) []const WrapSpan {
+        if (text.len == 0) return &.{};
         const px: u16 = @max(6, @as(u16, @intFromFloat(@round(size_lp * self.scale))));
         const wb: u32 = @bitCast(max_w);
-        const wkey = runKey(text, px, weight) ^ (@as(u64, wb) *% 0x9e3779b97f4a7c15);
+        const raw_k = runKey(text, px, weight) ^ (@as(u64, wb) *% 0x9e3779b97f4a7c15);
+        const wkey = if (raw_k == 0) 1 else raw_k;
+        const wslot: usize = @intCast(wkey & WRAP_L1_MASK);
+        if (self.wrap_l1_keys[wslot] == wkey) {
+            const hit = self.wrap_l1_vals[wslot];
+            return self.wrap_spans.items[hit.start .. hit.start + hit.len];
+        }
         if (self.wraps.get(wkey)) |hit| {
-            const spans = self.wrap_spans.items[hit.start .. hit.start + hit.len];
-            out.ensureUnusedCapacity(self.gpa, spans.len) catch {};
-            for (spans) |sp| out.append(self.gpa, text[sp.start..sp.end]) catch {};
-            return;
+            self.wrap_l1_keys[wslot] = wkey;
+            self.wrap_l1_vals[wslot] = hit;
+            return self.wrap_spans.items[hit.start .. hit.start + hit.len];
         }
         const span_start: u32 = @intCast(self.wrap_spans.items.len);
         const space_w = self.measure(atlas, " ", size_lp, weight);
@@ -288,7 +298,6 @@ pub const TextEngine = struct {
                 line_end = w_end;
                 line_w += space_w + ww;
             } else {
-                out.append(self.gpa, text[line_start..line_end]) catch {};
                 self.wrap_spans.append(self.gpa, .{
                     .start = @intCast(line_start),
                     .end = @intCast(line_end),
@@ -299,16 +308,34 @@ pub const TextEngine = struct {
             }
         }
         if (line_end > line_start) {
-            out.append(self.gpa, text[line_start..line_end]) catch {};
             self.wrap_spans.append(self.gpa, .{
                 .start = @intCast(line_start),
                 .end = @intCast(line_end),
             }) catch {};
         }
+        const len: u16 = @intCast(self.wrap_spans.items.len - span_start);
+        const cw: CachedWrap = .{ .start = span_start, .len = len };
         if (text.len <= std.math.maxInt(u16)) {
-            const len: u16 = @intCast(self.wrap_spans.items.len - span_start);
-            self.wraps.put(self.gpa, wkey, .{ .start = span_start, .len = len }) catch {};
+            self.wraps.put(self.gpa, wkey, cw) catch {};
+            self.wrap_l1_keys[wslot] = wkey;
+            self.wrap_l1_vals[wslot] = cw;
         }
+        return self.wrap_spans.items[span_start .. span_start + len];
+    }
+
+    pub fn wrapLines(
+        self: *TextEngine,
+        atlas: *zui.Atlas,
+        text: []const u8,
+        max_w: f32,
+        size_lp: f32,
+        weight: Weight,
+        out: *std.ArrayList([]const u8),
+    ) void {
+        out.clearRetainingCapacity();
+        const spans = self.wrapSpans(atlas, text, max_w, size_lp, weight);
+        out.ensureUnusedCapacity(self.gpa, spans.len) catch {};
+        for (spans) |sp| out.appendAssumeCapacity(text[sp.start..sp.end]);
     }
 
     pub fn beginGroup(self: *TextEngine, colors: []const zui.Color) void {
@@ -375,8 +402,8 @@ pub const TextEngine = struct {
                 for (src, dst) |q, *out_q| {
                     out_q.* = .{
                         .dest = .{
-                            .x = @round(q.dest.x) + ox,
-                            .y = @round(q.dest.y) + oy,
+                            .x = q.dest.x + ox,
+                            .y = q.dest.y + oy,
                             .w = q.dest.w,
                             .h = q.dest.h,
                         },
@@ -508,8 +535,8 @@ pub const TextEngine = struct {
                 for (src, dst) |q, *out_q| {
                     out_q.* = .{
                         .dest = .{
-                            .x = @round(q.dest.x) + ox,
-                            .y = @round(q.dest.y) + oy,
+                            .x = q.dest.x + ox,
+                            .y = q.dest.y + oy,
                             .w = q.dest.w,
                             .h = q.dest.h,
                         },

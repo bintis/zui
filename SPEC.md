@@ -2,7 +2,6 @@
 
 状态：P0，P3（保留式场景，组动效）。只有主管改本文件。施工线需要不同的接口时，在交接说明中写出。
 文体：ASD-STE100 风格的中文。未做正式 ASD-STE100 检查。
-设计背景：Ryn 仓库 `docs/tasks/plans/ZUI_RENDER_PLAN.md`（第 3–7、10 节）。本文件与该设计不同时，以本文件为准。
 
 ## 1. 范围（P0）
 
@@ -15,13 +14,17 @@
 | 路径 | 内容 |
 |---|---|
 | `build.zig`、`build.zig.zon` | 模块 `zui`（根 `src/root.zig`，`link_libc`），单元测试步骤 `test`。步骤 `check-windows` 把 zui 和它的测试编译到 `x86_64-windows-gnu`，只编译，不运行。步骤 `check-macos` 把它们编译到 `aarch64-macos`，只编译，不运行。步骤 `check` 依赖这两个步骤 |
-| `src/root.zig` | 第 3 节的公开声明 |
-| `src/gpu/` | Vulkan 设备。从 Ryn `presenter/pixelcanvas/device/` 的 `device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig` 复制（版权人相同，许可证改为 MIT）。Vulkan 声明在构建时由 `src/gpu/vulkan.h` 翻译（`addTranslateC`，模块名 `vulkan`，头文件目录来自 `RYN_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library` 用 Zig 0.17.1 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`，因为 Zig 0.17.1 的 `std.DynLib` 不支持 Windows。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它。不复制 `painter.zig`（NanoVG 翻译） |
-| `src/canvas.zig` | `Canvas`：数组、上传、帧流程 |
-| `src/scene.zig` | `Scene`：实例写入、差异、组、动效、命中测试 |
-| `src/motion.zig` | 曲线公式。从 Ryn `presenter/layout/motion.zig` 的 `sample` 复制（版权人相同） |
-| `src/path.zig` | 路径 → `FT_Outline` → 覆盖率位图（FreeType 的 `extern` 声明在本文件中，所以 zui 不需要 FreeType 头文件）。FreeType 库由调用方提供。Linux 目标链接系统的 `freetype`。Windows 和 macOS 目标链接 `RYN_FREETYPE` 目录下的 `lib/libfreetype.a`、`lib/libbrotlidec.a`、`lib/libbrotlicommon.a`（与 Ryn 在 Linux 上用的目录结构相同）。zui 没有自己的路径栅格器 |
-| `src/shaders/` | `zui.vert`、`zui.frag`、`filter.vert`、`filter.frag`（filter 从 Ryn 复制）和主管生成的 `.spv` |
+| `src/root.zig` | 第 3 节的公开声明与类型导出 |
+| `src/features.zig` | 编译期特性开关 `Features`（通过消费方根模块 `pub const zui_features` 裁剪未启用的着色器、管线与表面通道，默认全开） |
+| `src/minimal_check.zig` | 验证最小特性集下零着色器字节嵌入与编译期死代码消除的独立检查程序 |
+| `src/gpu/` | Vulkan 设备与交换链（`device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig`、`export.zig`、`import.zig`，许可证 MIT）。Vulkan 声明在构建时由 `src/gpu/vulkan.h` 翻译（`addTranslateC`，模块名 `vulkan`，头文件目录来自 `ZUI_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。`import.zig` 封装三端 Vulkan 外部内存纹理导入（Linux `dma-buf`、Windows `VK_KHR_external_memory_win32` DXGI Shared `HANDLE`、macOS `VK_EXT_metal_objects` `IOSurface`/Metal）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library` 用 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它 |
+| `src/glass.zig` | Liquid Glass（含最多 8 面板 `smin` 融合）、`ProgressiveBlur`、`ThemeWave` 数据结构与 `GpuParams`（384 字节）/ `Push`（32 字节）打包 |
+| `src/surface.zig` | 全分辨率（`>1024px`）纹理槽选项、双缓冲即时流式表面与跨平台外部纹理描述符（`SurfaceOptions`、`ExternalFormat`、`ExternalHandle`、`ExternalTexture`） |
+| `src/canvas.zig`、`src/canvas_test.zig` | `Canvas`：数组、全分辨率/流式/外部纹理上传、效果合成、帧流程与单元测试 |
+| `src/scene.zig` | `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试 |
+| `src/motion.zig` | 曲线公式（cubic、spring、decay） |
+| `src/path.zig` | 路径 → `FT_Outline` → 覆盖率位图（FreeType 的 `extern` 声明在本文件中，所以 zui 不需要 FreeType 头文件）。FreeType 库由调用方提供。Linux 目标链接系统的 `freetype`。Windows 和 macOS 目标链接 `ZUI_FREETYPE` 目录下的 `lib/libfreetype.a`、`lib/libbrotlidec.a`、`lib/libbrotlicommon.a`。zui 没有自己的路径栅格器 |
+| `src/shaders/` | `zui.vert`、`zui.frag`、`filter.vert`、`filter.frag`、`glass.frag` 和预编译的 `.spv`（`glass.frag.spv` 按 `zui_features` 编译期惰性嵌入与创建） |
 
 ## 3. 公开声明（`src/root.zig`）
 
@@ -88,7 +91,19 @@ pub const Group = struct {
     fade: ?[4]f32 = null,
     exit: ?Motion = null,
     blur: f32 = 0,
+    backdrop_blur: f32 = 0,
+    glass: ?*const Glass = null,
+    progressive_blur: ?*const ProgressiveBlur = null,
+    theme_wave: ?*const ThemeWave = null,
 };
+
+pub const Features = struct {
+    glass: bool = true,
+    progressive_blur: bool = true,
+    theme_wave: bool = true,
+    full_res_surface: bool = true,
+    external_import: bool = true,
+}; // 消费方根模块可定义 `pub const zui_features: zui.Features = .{ ... };` 在编译期裁剪能力
 
 pub const Property = enum(u8) { translation, scale, opacity, tone };
 pub const Curve = union(enum) {
@@ -140,6 +155,10 @@ pub const Canvas = struct {
     pub fn damage(c: *Canvas, rect: Rect) void
     pub fn frame(c: *Canvas, now_ns: u64, background: Color) Frame
     pub fn picture(c: *Canvas, key: []const u8, pixels: Pixels) Allocator.Error!void
+    pub fn pictureFullRes(c: *Canvas, key: []const u8, pixels: Pixels, opts: SurfaceOptions) Allocator.Error!void
+    pub fn updateStream(c: *Canvas, key: []const u8, pixels: Pixels) Allocator.Error!void
+    pub fn importExternal(c: *Canvas, key: []const u8, desc: ExternalTexture) !void
+    pub fn dropPicture(c: *Canvas, key: []const u8) void
     pub fn pictureSize(c: *const Canvas, key: []const u8) ?[2]u32
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32
     pub fn pictureTrim(c: *Canvas, limit_bytes: u64) void
@@ -171,6 +190,8 @@ pub const Canvas = struct {
 - `rgba8` 像素是预乘 alpha 的 RGBA8，与彩色 glyph 页相同。
 - `pictureSize`：图片已经存入（`picture` 之后、没有被删除）时返回宽和高，不看是否已经上传；没有这个 key 时返回 null。没有副作用。
 - `pictureUse`：调用方要画这个图片时调用。图片还没有上传、并且这一帧的上传上限（2 MiB，第一次上传总是允许）还够时，zui 立即记录这次上传（块的图像还不存在时先创建它）（在同一个命令缓冲区中先于绘制），图片在这一帧就可以画。图片可以绘制时返回宽和高；否则返回 null。上限只计字节，不计时间。所以 CPU 负载不改变一帧上传的图片集合。字节从这一帧的第一次 `Scene.begin`、`pictureUse` 或 `frame` 开始计算。
+- `pictureFullRes` / `updateStream` / `importExternal` / `dropPicture`：绕过 1024px 降采样桶与 2 MiB 分帧限流，直接分配独立全分辨率 2D 纹理槽（支持双缓冲即时更新的 OSR 流式帧）或导入外部 GPU 共享内存纹理（Linux `dma-buf`、Windows DXGI Shared `HANDLE`、macOS `IOSurface`/Metal）。使用非正方形 UV 归一化，由 `dropPicture` 显式回收。
+- `backdrop_blur` / `glass` / `progressive_blur` / `theme_wave`：背景效果组在绘制组内项目之前拷贝裁剪区外扩像素并合成回目标；`glass` / `progressive_blur` / `theme_wave` 数据存放在 `Scene` 表外 `effects` 数组，不增加 `Instance`（保持 `@sizeOf(Instance) == 64`）与常规 `zui.vert`/`zui.frag` 主路径分支；当消费方通过 `root.zui_features` 关闭这些特性时，`glass.frag.spv` 与对应管线在编译期完全剔除。
 - `pictureTrim`：按整个图片块（包括备用块）计算显存字节数。总数超过上限时，按最近一次使用最早的顺序整块删除没有被当前重建使用的块（块中的图片一起删除）；备用块最后删除。
 - `glyphPage`：一个 `glyph_side` × `glyph_side` 的页。`colored = false` 是 R8 覆盖率，`true` 是预乘 RGBA8。没有空间时返回 null。
 - `glyphUpdate`：写入页中的一个区域。`row` 是 `pixels` 的行字节数。
@@ -184,6 +205,7 @@ pub const Canvas = struct {
 - 图片项目的图片还没有上传完时，不画任何东西，但这个图片按“最近显示”排在上传队列前面。上传完成后 `pictureUse` 不再是 null，调用方重画这个项目。
 - `push` 和 `pop` 成对。组嵌套：变换相乘，裁剪相交，`alpha` 和 `tone` 相乘。`fade` 不为 null 时，组画到离屏层，再按 `fade`（上、右、下、左的渐隐长度）合成。离屏层的范围是组的 `clip` 矩形；没有 `clip` 时是整个画面。
 - `blur` 大于 0 的组画到离屏层（与 `fade` 相同），模糊后再合成。`blur` 是逻辑像素，sigma 是 `blur` 的一半。`fade` 和 `blur` 可以一起用。层的模糊结果按组的 key（组和子树的内容、设备框、`blur`、实例字节）缓存；key 不变时不重画模糊。
+- `backdrop_blur` 大于 0 的组在绘制组内项目之前，拷贝当前渲染目标在裁剪矩形外扩 `backdrop_blur` 范围内的像素，按 `backdrop_blur` 逻辑像素模糊后按组裁剪（含圆角）、`alpha` 和 `tone` 合成回目标，再绘制组内项目。
 - `tone` 是 `[饱和度, 亮度]`，`{ 1, 1 }` 不改变颜色。组的 `tone` 乘到它的所有子项上。
 - `item` 的 `picture`：key 没有准备好时不画。`glyphs` 的 `source` 是页中的像素坐标。
 - `path`：按当前变换后的设备像素尺寸栅格化，结果按内容哈希加尺寸缓存。`id` 不为 0 时，缓存键是 `id` 加尺寸和描边参数，不哈希路径命令；调用方保证同一个 `id` 的命令和填充规则相同。路径已打开时，`arc` 先画一条直线到圆弧起点（与 NanoVG 相同）。zui 把 `cubic` 原样交给 FreeType，把 `arc` 拆成每段不超过 90° 的三次曲线；填充和描边都不先折成直线。
@@ -199,14 +221,14 @@ pub const Canvas = struct {
 按设计第 4 节，有以下不同：
 
 - 种类只有 `box`、`shadow`、`mask`、`picture`。字形和路径都是 `mask`。
-- 纹理放在固定大小的数组块中，每块属于一个类：glyph R8、彩色 glyph RGBA8、路径 R8（每块 4 层），`rgba8` 和 `bc7` 图片各有 128、256、512、1024 四个尺寸类（每块 64、64、16、8 层，带 mip）。一个类的所有块都满时，在空闲的描述符位置创建一个新块；旧块不复制、不改变。块中最后一层释放时（例如 `pictureTrim` 删除图片），块被释放。最多 64 个块。P0 的调用方只发 `rgba8`。路径最多用 2 个块；当前重建和上一次重建的全部路径加在一起必须放得进这 2 个块。块都在使用中时，放不下的路径在这次重建中不画，由调用方下一次重建（它自己的 damage 引起）再试。
+- 纹理放在固定大小的数组块中，每块属于一个类：glyph R8、彩色 glyph RGBA8、路径 R8（每块 4 层），`rgba8` 和 `bc7` 图片各有 128、256、512、1024 四个尺寸类（每块 64、64、16、8 层，带 mip），以及按需分配的独立全分辨率表面槽（`surface_class`）与外部内存导入槽（`external_class`）。一个类的所有块都满时，在空闲的描述符位置创建一个新块；旧块不复制、不改变。块中最后一层释放时（例如 `pictureTrim` 或 `dropPicture` 删除图片），块被释放。最多 64 个块。P0 的调用方只发 `rgba8`。路径默认最多用 2 个块；当空闲描述符槽位大于 8 时自动扩容至最多 16 个块，满足高频矢量路径场景同时保留纹理槽安全余量。
 - 组是变换记录加裁剪记录。组动效写在变换记录的 `motion` 字段。
 - 着色器只读 `uint` 并解包，不需要 16 位存储特性和 descriptor indexing。
 
 ## 6. 测试（`zig build test`，不用 GPU）
 
 1. 实例和记录的大小与字段偏移。
-2. 动效：与 Ryn `layout/motion.zig` 现有测试相同的时刻得到相同的值；替换动效时值和速度连续。
+2. 动效：cubic、spring、decay 曲线数值校验；替换动效时值和速度连续。
 3. 路径：凹形、带洞、nonzero 与 even-odd 结果不同的用例。
 4. 场景差异：只改一个项目时只有它的矩形进入 damage。
 5. 组动效：上一帧和本帧的包围盒都进入 damage；结束后没有 damage。

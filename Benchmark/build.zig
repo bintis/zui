@@ -88,7 +88,7 @@ fn buildZuiModule(
         .optimize = optimize,
         .link_libc = true,
     });
-    if (b.graph.environ_map.get("RYN_VULKAN_INCLUDE")) |inc| {
+    if (b.graph.environ_map.get("ZUI_VULKAN_INCLUDE")) |inc| {
         if (inc.len > 0) vk_c.addIncludePath(.{ .cwd_relative = inc });
     }
     zui_mod.addImport("vulkan", vk_c.createModule());
