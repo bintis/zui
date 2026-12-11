@@ -72,15 +72,21 @@ pub const Item = union(enum) {
         radii: [4]f32 = @splat(0),
         alpha: f32 = 1,
         flip_y: bool = false,
+        fade: [4]f32 = @splat(0),
     },
     glyphs: struct { page: u32, quads: []const Quad, color: Color },
     path: Path,
 };
 pub const Clip = struct { rect: Rect, radius: f32 = 0 };
 pub const Group = struct {
-    transform: [6]f32 = .{ 1, 0, 0, 1, 0, 0 }, clip: ?Clip = null, alpha: f32 = 1,
-    tone: [2]f32 = .{ 1, 1 }, fade: ?[4]f32 = null, exit: ?Motion = null,
-    blur: f32 = 0, backdrop_blur: f32 = 0,
+    transform: [6]f32 = .{ 1, 0, 0, 1, 0, 0 },
+    clip: ?Clip = null,
+    alpha: f32 = 1,
+    tone: [2]f32 = .{ 1, 1 },
+    fade: ?[4]f32 = null,
+    exit: ?Motion = null,
+    blur: f32 = 0,
+    backdrop_blur: f32 = 0,
     glass: ?*const Glass = null,
     progressive_blur: ?*const ProgressiveBlur = null,
     theme_wave: ?*const ThemeWave = null,
@@ -88,32 +94,65 @@ pub const Group = struct {
 
 pub const Property = enum(u8) { translation, scale, opacity, tone };
 pub const Curve = union(enum) {
-    cubic: [4]f32, spring: struct { stiffness: f32, damping: f32, mass: f32 },
+    cubic: [4]f32,
+    spring: struct { stiffness: f32, damping: f32, mass: f32 },
     decay: struct { time_constant_ms: f32 },
 };
 pub const Motion = struct {
-    property: Property, to: [2]f32, duration_ms: f32, delay_ms: f32 = 0, curve: Curve,
-    from: ?[2]f32 = null, repeat: u16 = 1, alternate: bool = false,
+    property: Property,
+    to: [2]f32,
+    duration_ms: f32,
+    delay_ms: f32 = 0,
+    curve: Curve,
+    from: ?[2]f32 = null,
+    repeat: u16 = 1,
+    alternate: bool = false,
 };
 
 pub const Present = enum(u8) { fifo, mailbox };
 pub const Options = struct { present: Present = .fifo, images: u32 = 0, spare: bool = false };
 pub const Format = enum(u8) { rgba8, bc7 };
 pub const Pixels = struct {
-    format: Format, width: u32, height: u32, levels: u8 = 1, bytes: []const u8, mips: bool = true,
+    format: Format,
+    width: u32,
+    height: u32,
+    levels: u8 = 1,
+    bytes: []const u8,
+    mips: bool = true,
 };
 pub const glyph_side: u32 = 1024;
 pub const Box = extern struct { x: i32, y: i32, w: u32, h: u32 };
 pub const Frame = struct {
-    drawn: bool, more: bool, instances: u32, draws: u32, rects: []const Box = &.{},
-    clear: bool = false, buffer: ?u8 = null, fence: i32 = -1,
+    drawn: bool,
+    more: bool,
+    instances: u32,
+    draws: u32,
+    rects: []const Box = &.{},
+    clear: bool = false,
+    buffer: ?u8 = null,
+    fence: i32 = -1,
+    step_ns: u64 = std.math.maxInt(u64),
 };
 pub const Buffer = struct {
-    fd: i32, width: u32, height: u32, stride: u32, offset: u32, modifier: u64, format: u32,
+    fd: i32,
+    width: u32,
+    height: u32,
+    stride: u32,
+    offset: u32,
+    modifier: u64,
+    format: u32,
 };
 pub const Memory = struct {
-    swapchain: u64 = 0, images: u32 = 0, canvas: u64 = 0, pictures: u64 = 0, glyphs: u64 = 0,
-    paths: u64 = 0, chunks: u32 = 0, layers: u64 = 0, records: u64 = 0, staging: u64 = 0,
+    swapchain: u64 = 0,
+    images: u32 = 0,
+    canvas: u64 = 0,
+    pictures: u64 = 0,
+    glyphs: u64 = 0,
+    paths: u64 = 0,
+    chunks: u32 = 0,
+    layers: u64 = 0,
+    records: u64 = 0,
+    staging: u64 = 0,
     taps: u64 = 0,
 };
 pub const Tap = struct { ns: u64, rects: []const Box, pixels: []const u8 };
@@ -137,6 +176,8 @@ pub const Sample = @import("motion.zig").Sample;
 pub const sample = @import("motion.zig").sample;
 pub const Canvas = @import("canvas.zig").Canvas;
 pub const Atlas = @import("atlas.zig").Atlas;
+pub const HostHeap = @import("gpu/device.zig").HostHeap;
+pub const pipeline_cache = @import("gpu/pipeline_cache.zig");
 
 test {
     _ = @import("motion.zig");
@@ -144,8 +185,12 @@ test {
     _ = @import("glass.zig");
     _ = @import("surface.zig");
     _ = @import("gpu/import.zig");
+    _ = @import("gpu/device.zig");
+    _ = @import("gpu/pipeline_cache.zig");
     _ = @import("scene.zig");
     _ = @import("canvas.zig");
     _ = @import("canvas_test.zig");
+    _ = @import("fade_test.zig");
     _ = @import("atlas.zig");
+    _ = @import("textures.zig");
 }

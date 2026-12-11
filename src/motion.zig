@@ -157,6 +157,37 @@ pub const Track = struct {
         return t.velocity[0] == 0 and t.velocity[1] == 0 and std.meta.eql(t.from, t.to);
     }
 
+    pub fn dueNs(t: Track, now_ns: u64) u64 {
+        if (t.repeat == 0) return std.math.maxInt(u64);
+        if (t.curve == .spring or now_ns < t.start_ns) return 0;
+        const span: u64 = @intFromFloat(@max(0, t.duration_ms) * std.time.ns_per_ms);
+        return @max(1, (t.start_ns +| span *| t.repeat) -| now_ns);
+    }
+
+    pub fn stepNs(t: Track, kind: zui.Property, seen: ?zui.Rect, box: ?zui.Rect, scale: f32) u64 {
+        const view = seen orelse return std.math.maxInt(u64);
+        const b = box orelse return std.math.maxInt(u64);
+        if (t.repeat != 0 or !(view.w > 0 and view.h > 0)) return std.math.maxInt(u64);
+        const control = switch (t.curve) {
+            .cubic => |given| given,
+            else => return 0,
+        };
+        const c: [4]f64 = .{ control[0], control[1], control[2], control[3] };
+        var steep: f64 = 0;
+        for (0..32) |k| {
+            const x = @as(f64, @floatFromInt(k)) / 32;
+            steep = @max(steep, @abs(bezier(c, x + 1.0 / 32.0) - bezier(c, x)) * 32);
+        }
+        const wide: f64 = switch (kind) {
+            .scale => @max(b.w, b.h) * scale,
+            .translation => scale,
+            .opacity, .tone => 255,
+        };
+        const gap: f64 = @max(@abs(t.to[0] - t.from[0]), @abs(t.to[1] - t.from[1]));
+        const span: f64 = t.duration_ms;
+        return @intFromFloat(span * std.time.ns_per_ms / @max(1, steep * gap * wide));
+    }
+
     pub fn still(t: Track, property: zui.Property) bool {
         return t.rested() and std.meta.eql(t.to, rest(property).to);
     }
@@ -259,4 +290,22 @@ test "a track that repeats for ever is never done" {
     t.go(0, level);
     try std.testing.expect(!t.at(10_000 * ms).done);
     try std.testing.expectApproxEqAbs(@as(f32, 1), t.at(10_000 * ms).value[1], 0.001);
+}
+
+test "a loop wakes at each device pixel, a bounded track never, another curve each cycle" {
+    const box: zui.Rect = .{ .w = 10, .h = 100 };
+    var t = Track.rest(.scale);
+    t.go(0, .{ .property = .scale, .to = .{ 1, 1 }, .duration_ms = 500, .curve = even });
+    t.from = .{ 1, 0.5 };
+    t.repeat = 0;
+    const step: f64 = @floatFromInt(t.stepNs(.scale, box, box, 2));
+    try std.testing.expectApproxEqAbs(@as(f64, 5e6), step, 1e3);
+    try std.testing.expectEqual(std.math.maxInt(u64), t.stepNs(.scale, .{ .w = 0 }, box, 2));
+    t.repeat = 1;
+    try std.testing.expectEqual(std.math.maxInt(u64), t.stepNs(.scale, box, box, 2));
+    try std.testing.expectEqual(400 * std.time.ns_per_ms, t.dueNs(100 * std.time.ns_per_ms));
+    t.repeat = 0;
+    t.curve = .{ .spring = .{ .stiffness = 100, .damping = 20, .mass = 1 } };
+    try std.testing.expectEqual(0, t.stepNs(.scale, box, box, 2));
+    try std.testing.expectEqual(std.math.maxInt(u64), t.dueNs(0));
 }

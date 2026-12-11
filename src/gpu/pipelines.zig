@@ -5,6 +5,7 @@ const vk = @import("vulkan");
 const gpu = @import("device.zig");
 const features = @import("../features.zig");
 const glass_mod = @import("../glass.zig");
+const pipeline_cache = @import("pipeline_cache.zig");
 const Device = gpu.Device;
 const check = gpu.check;
 const allocator = std.heap.c_allocator;
@@ -51,14 +52,18 @@ pub const Pipelines = struct {
     glass_layout: vk.VkPipelineLayout = null,
     program_pipeline: vk.VkPipeline = null,
     filter_pipeline: vk.VkPipeline = null,
-    glass_pipeline: vk.VkPipeline = null,
+    glass_pipelines: [2]vk.VkPipeline = .{ null, null },
     sampler: vk.VkSampler = null,
     pool: vk.VkDescriptorPool = null,
+    cache: vk.VkPipelineCache = null,
+    cache_saved: usize = 0,
+    cache_grew: bool = false,
 
     pub fn create(device: *Device, lean: bool) !*Pipelines {
         const self = try allocator.create(Pipelines);
         self.* = .{ .device = device };
         errdefer self.destroy();
+        self.cache = pipeline_cache.create(device, &self.cache_saved);
         const d = &device.d;
         var bindings: [stores + 1]Binding = undefined;
         for (bindings[0..stores], 0..) |*binding, index| {
@@ -77,22 +82,31 @@ pub const Pipelines = struct {
         };
         self.main_layout = try self.layout(&bindings);
         const texture = Binding{
-            .binding = 0, .descriptorType = sampled, .descriptorCount = 1, .stageFlags = fragment,
+            .binding = 0,
+            .descriptorType = sampled,
+            .descriptorCount = 1,
+            .stageFlags = fragment,
         };
         self.texture_layout = try self.layout((&texture)[0..1]);
         if (comptime features.needs_glass_pipeline) {
             const glass_bindings = [_]Binding{
                 .{
-                    .binding = 0, .descriptorType = sampled,
-                    .descriptorCount = 1, .stageFlags = fragment,
+                    .binding = 0,
+                    .descriptorType = sampled,
+                    .descriptorCount = 1,
+                    .stageFlags = fragment,
                 },
                 .{
-                    .binding = 1, .descriptorType = sampled,
-                    .descriptorCount = 1, .stageFlags = fragment,
+                    .binding = 1,
+                    .descriptorType = sampled,
+                    .descriptorCount = 1,
+                    .stageFlags = fragment,
                 },
                 .{
-                    .binding = 2, .descriptorType = storage,
-                    .descriptorCount = 1, .stageFlags = fragment,
+                    .binding = 2,
+                    .descriptorType = storage,
+                    .descriptorCount = 1,
+                    .stageFlags = fragment,
                 },
             };
             self.glass_set_layout = try self.layout(&glass_bindings);
@@ -140,9 +154,10 @@ pub const Pipelines = struct {
         const h = device.handle;
         if (self.program_pipeline != null) d.vkDestroyPipeline(h, self.program_pipeline, null);
         if (self.filter_pipeline != null) d.vkDestroyPipeline(h, self.filter_pipeline, null);
-        if (self.glass_pipeline != null) d.vkDestroyPipeline(h, self.glass_pipeline, null);
+        for (self.glass_pipelines) |made| if (made != null) d.vkDestroyPipeline(h, made, null);
         if (self.sampler != null) d.vkDestroySampler(h, self.sampler, null);
         if (self.pool != null) d.vkDestroyDescriptorPool(h, self.pool, null);
+        if (self.cache != null) d.vkDestroyPipelineCache(h, self.cache, null);
         if (self.glass_layout != null) d.vkDestroyPipelineLayout(h, self.glass_layout, null);
         if (self.filter_layout != null) d.vkDestroyPipelineLayout(h, self.filter_layout, null);
         if (self.program_layout != null) d.vkDestroyPipelineLayout(h, self.program_layout, null);
@@ -209,13 +224,21 @@ pub const Pipelines = struct {
         return self.filter_pipeline;
     }
 
-    pub fn glass(self: *Pipelines) !vk.VkPipeline {
+    pub fn glass(self: *Pipelines, keeps_alpha: bool) !vk.VkPipeline {
         if (comptime !features.needs_glass_pipeline) return error.VulkanFailed;
-        if (self.glass_pipeline == null) {
+        const made = &self.glass_pipelines[@intFromBool(keeps_alpha)];
+        if (made.* == null) {
             const strip = vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-            self.glass_pipeline = try self.buildPair("filter", "glass", self.glass_layout, strip);
+            const mask: vk.VkColorComponentFlags = if (keeps_alpha) 0x7 else 0xf;
+            made.* = try self.buildPair("filter", "glass", self.glass_layout, strip, mask);
         }
-        return self.glass_pipeline;
+        return made.*;
+    }
+
+    pub fn cacheData(self: *Pipelines) ?[]u8 {
+        if (!self.cache_grew) return null;
+        self.cache_grew = false;
+        return pipeline_cache.take(self.device, self.cache, &self.cache_saved);
     }
 
     fn build(
@@ -224,7 +247,7 @@ pub const Pipelines = struct {
         pipeline_layout: vk.VkPipelineLayout,
         topology: vk.VkPrimitiveTopology,
     ) !vk.VkPipeline {
-        return self.buildPair(name, name, pipeline_layout, topology);
+        return self.buildPair(name, name, pipeline_layout, topology, 0xf);
     }
 
     fn buildPair(
@@ -233,6 +256,7 @@ pub const Pipelines = struct {
         comptime frag: []const u8,
         pipeline_layout: vk.VkPipelineLayout,
         topology: vk.VkPrimitiveTopology,
+        mask: vk.VkColorComponentFlags,
     ) !vk.VkPipeline {
         const device = self.device;
         const d = &device.d;
@@ -281,7 +305,7 @@ pub const Pipelines = struct {
             .srcAlphaBlendFactor = vk.VK_BLEND_FACTOR_ONE,
             .dstAlphaBlendFactor = vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
             .alphaBlendOp = vk.VK_BLEND_OP_ADD,
-            .colorWriteMask = 0xf,
+            .colorWriteMask = mask,
         };
         const blending = vk.VkPipelineColorBlendStateCreateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
@@ -318,7 +342,8 @@ pub const Pipelines = struct {
             .layout = pipeline_layout,
         };
         var result: vk.VkPipeline = null;
-        try check(d.vkCreateGraphicsPipelines(device.handle, null, 1, &info, null, &result));
+        try check(d.vkCreateGraphicsPipelines(device.handle, self.cache, 1, &info, null, &result));
+        self.cache_grew = true;
         return result;
     }
 

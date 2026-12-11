@@ -18,9 +18,10 @@
 | `src/features.zig` | 编译期特性开关 `Features`（通过消费方根模块 `pub const zui_features` 裁剪未启用的着色器、管线与表面通道，默认全开） |
 | `src/minimal_check.zig` | 验证最小特性集下零着色器字节嵌入与编译期死代码消除的独立检查程序 |
 | `src/gpu/` | Vulkan 设备与交换链（`device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig`、`export.zig`、`import.zig`，许可证 MIT）。Vulkan 声明在构建时由 `src/gpu/vulkan.h` 翻译（`addTranslateC`，模块名 `vulkan`，头文件目录来自 `ZUI_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。`import.zig` 封装三端 Vulkan 外部内存纹理导入（Linux `dma-buf`、Windows `VK_KHR_external_memory_win32` DXGI Shared `HANDLE`、macOS `VK_EXT_metal_objects` `IOSurface`/Metal）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library` 用 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它 |
-| `src/glass.zig` | Liquid Glass（含最多 8 面板 `smin` 融合）、`ProgressiveBlur`、`ThemeWave` 数据结构与 `GpuParams`（384 字节）/ `Push`（32 字节）打包 |
+| `src/glass.zig` | Liquid Glass（含最多 8 面板 `smin` 融合）、`ProgressiveBlur`、`ThemeWave` 数据结构与 `GpuParams`（448 字节）/ `Push`（32 字节）打包，以及玻璃存储（`Stores`）的计划、复制、合成和释放 |
 | `src/surface.zig` | 全分辨率（`>1024px`）纹理槽选项、双缓冲即时流式表面与跨平台外部纹理描述符（`SurfaceOptions`、`ExternalFormat`、`ExternalHandle`、`ExternalTexture`） |
-| `src/canvas.zig`、`src/canvas_test.zig` | `Canvas`：数组、全分辨率/流式/外部纹理上传、效果合成、帧流程与单元测试 |
+| `src/canvas.zig`、`src/canvas_test.zig` | `Canvas`：上传命令、离屏层、效果合成、帧流程与单元测试 |
+| `src/textures.zig` | `Textures`：纹理块、图片、路径和字形页的位置，图片上限，上传队列 |
 | `src/scene.zig` | `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试 |
 | `src/motion.zig` | 曲线公式（cubic、spring、decay） |
 | `src/path.zig` | 路径 → `FT_Outline` → 覆盖率位图（FreeType 的 `extern` 声明在本文件中，所以 zui 不需要 FreeType 头文件）。FreeType 库由调用方提供。Linux 目标链接系统的 `freetype`。Windows 和 macOS 目标链接 `ZUI_FREETYPE` 目录下的 `lib/libfreetype.a`、`lib/libbrotlidec.a`、`lib/libbrotlicommon.a`。zui 没有自己的路径栅格器 |
@@ -78,7 +79,7 @@ pub const Ease = struct { duration_ms: f32, curve: Curve };
 pub const Item = union(enum) {
     box: struct { rect: Rect, radii: [4]f32 = @splat(0), fill: Fill, edge: ?Edge = null, ease: ?Ease = null },
     shadow: struct { rect: Rect, radii: [4]f32 = @splat(0), shadow: Shadow, ease: ?Ease = null },
-    picture: struct { key: []const u8, rect: Rect, fit: Fit = .fill, radii: [4]f32 = @splat(0), alpha: f32 = 1, flip_y: bool = false },
+    picture: struct { key: []const u8, rect: Rect, fit: Fit = .fill, radii: [4]f32 = @splat(0), alpha: f32 = 1, flip_y: bool = false, fade: [4]f32 = @splat(0) },
     glyphs: struct { page: u32, quads: []const Quad, color: Color },
     path: Path,
 };
@@ -133,6 +134,7 @@ pub const Frame = struct {
     draws: u32,
     rects: []const Box = &.{},
     clear: bool = false,
+    step_ns: u64 = std.math.maxInt(u64),
 };
 pub const Tap = struct { ns: u64, rects: []const Box, pixels: []const u8 };
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
@@ -162,11 +164,23 @@ pub const Canvas = struct {
     pub fn pictureSize(c: *const Canvas, key: []const u8) ?[2]u32
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32
     pub fn pictureTrim(c: *Canvas, limit_bytes: u64) void
+    pub fn rest(c: *Canvas) bool
+    pub fn largest(c: *const Canvas) [5]Layer
     pub fn glyphPage(c: *Canvas, colored: bool) ?u32
     pub fn glyphUpdate(c: *Canvas, page: u32, x: u32, y: u32, width: u32, height: u32, pixels: []const u8, row: u32) void
     pub fn glyphDrop(c: *Canvas, page: u32) void
+    pub fn warmGlass(c: *Canvas, see_through: bool) Error!void
     pub fn gpuTime(c: *Canvas) u64
     pub fn tapped(c: *Canvas) Error!?Tap
+};
+
+pub const HostHeap = struct {
+    bytes: std.atomic.Value(usize),
+    pub const countable: bool
+    pub var vulkan: HostHeap
+    pub var count_vulkan: bool
+    pub fn held(h: *HostHeap, block: ?*anyopaque, before: usize) ?*anyopaque
+    pub fn free(h: *HostHeap, block: ?*anyopaque) void
 };
 ```
 
@@ -183,8 +197,14 @@ pub const Canvas = struct {
 `Canvas`：
 
 - `open` 打开设备和 swap chain。每个进程一个设备。`Unavailable`：没有 Vulkan 或 surface 不能用。
+
+`HostHeap`：
+
+- `HostHeap` 计数 C 堆的块。`bytes` 是每个块的 `malloc_usable_size` 之和。`held` 加上新块的可用字节数，减去 `before`，然后返回这个块；块为 null 时不改变计数。`free` 减去块的可用字节数，然后释放这个块。计数用原子操作，驱动的线程也可以调用。
+- `countable` 为 false 时（C 库没有 `malloc_usable_size`），zui 不安装回调。
+- `count_vulkan` 在设备打开时读取。它为 true 且 `countable` 为 true 时，zui 把 Vulkan 主机分配回调传给 `vkCreateInstance`、`vkCreateDevice`、`vkDestroyDevice` 和 `vkDestroyInstance`，`vulkan.bytes` 是 Vulkan loader 和驱动的主机堆字节数。它为 false 时，zui 传 null，没有回调，也没有计数。设备关闭前，修改 `count_vulkan` 不改变已打开的设备。
 - `scene(index)`：固定 4 个场景，0 在最后面，3 在最前面。
-- `damage`：调用方的变化矩形。`frame` 把它们与场景差异和动效包围盒合并。超过 16 个矩形时合并为整个画面。
+- `damage`：调用方的变化矩形。`frame` 把它们与场景差异和动效包围盒合并。`damage` 立即用当前的 `scale` 换算成设备像素。重叠的矩形在合并增加很少面积时合并，否则尽量切掉重叠部分。超过 16 个矩形时，合并增加面积最少的两个矩形。
 - `frame`：设计第 6 节的流程。先用 `background` 填充 damage 区域，再画 4 个场景。surface 没有准备好时返回 `drawn = false`，damage 保留到下一帧。swap chain 的大小用 surface 报告的当前大小（Win32 上是窗口客户区）。surface 不报告当前大小时，zui 用 `resize` 的大小，并限制在 surface 允许的范围内。当前大小为 0（例如窗口最小化）时，surface 没有准备好。`more` 为 true 表示有活动动效、待上传的图片或还没有读取的抽取帧（见 `tapped`），调用方应该再请求一帧。`instances` 和 `draws` 是这一帧画的实例数和绘制调用数。`rects` 是这一帧画过的合并后 damage 区域（设备像素，含调用方的 damage 和 canvas 自己的 damage，例如图片上传完成）。`rects` 有效到下一次 `damage` 或 `frame` 调用。整个 surface 重画或这一帧没有画时，`rects` 是空切片。`clear` 为 true 时，surface 支持预乘合成 alpha，`background` 的 alpha 原样写入，没有画的区域透明。surface 不支持时，zui 按 alpha 1 画 `background`，`clear` 为 false。
 - `picture`：把像素复制到 staging，按每帧上限（2 MiB）分帧上传。同一 key 替换旧图片。内存不足时返回 `error.OutOfMemory`，不保留这张图片。没有空位时不保留图片，也不报错。`rgba8` 且 `levels = 1` 时，zui 在 GPU 上用 `vkCmdBlitImage` 生成 mip。`bc7` 的 mip 由调用方给出。长边超过 1024 的图片放进 1024 类：有多级 mip 时，zui 去掉开头的级别，直到长边不超过 1024；`rgba8` 只有一级时，zui 在 CPU 上把它每次缩小一半，直到长边不超过 1024。每次缩小时，新宽 = max(1, ⌈宽 / 2⌉)，新高 = max(1, ⌈高 / 2⌉)。输出像素 (x, y) 取源列 2x、min(2x + 1, 宽 − 1) 与源行 2y、min(2y + 1, 高 − 1) 的 4 个像素，每个通道取 (和 + 2) / 4 的整数商。奇数宽或高的最后一列或一行因此进入最后一个输出像素，源像素不丢失。`bc7` 的最小一级仍超过 1024 时，不保留图片。`pictureSize` 和 `pictureUse` 返回存入后的宽和高。
 - `rgba8` 像素是预乘 alpha 的 RGBA8，与彩色 glyph 页相同。
@@ -192,7 +212,21 @@ pub const Canvas = struct {
 - `pictureUse`：调用方要画这个图片时调用。图片还没有上传、并且这一帧的上传上限（2 MiB，第一次上传总是允许）还够时，zui 立即记录这次上传（块的图像还不存在时先创建它）（在同一个命令缓冲区中先于绘制），图片在这一帧就可以画。图片可以绘制时返回宽和高；否则返回 null。上限只计字节，不计时间。所以 CPU 负载不改变一帧上传的图片集合。字节从这一帧的第一次 `Scene.begin`、`pictureUse` 或 `frame` 开始计算。
 - `pictureFullRes` / `updateStream` / `importExternal` / `dropPicture`：绕过 1024px 降采样桶与 2 MiB 分帧限流，直接分配独立全分辨率 2D 纹理槽（支持双缓冲即时更新的 OSR 流式帧）或导入外部 GPU 共享内存纹理（Linux `dma-buf`、Windows DXGI Shared `HANDLE`、macOS `IOSurface`/Metal）。使用非正方形 UV 归一化，由 `dropPicture` 显式回收。
 - `backdrop_blur` / `glass` / `progressive_blur` / `theme_wave`：背景效果组在绘制组内项目之前拷贝裁剪区外扩像素并合成回目标；`glass` / `progressive_blur` / `theme_wave` 数据存放在 `Scene` 表外 `effects` 数组，不增加 `Instance`（保持 `@sizeOf(Instance) == 64`）与常规 `zui.vert`/`zui.frag` 主路径分支；当消费方通过 `root.zui_features` 关闭这些特性时，`glass.frag.spv` 与对应管线在编译期完全剔除。
-- `pictureTrim`：按整个图片块（包括备用块）计算显存字节数。总数超过上限时，按最近一次使用最早的顺序整块删除没有被当前重建使用的块（块中的图片一起删除）；备用块最后删除。
+- `glass` 的来源（`source`）：`.none` 不读背景，也不加 pass；damage 只包含改变的部分。`.frost` 读缩小的模糊存储，`blur` 是高斯偏差（逻辑像素）。`.sharp` 读镜片副本。`.blur` 读原尺寸的副本，`blur` 的一半是高斯偏差。`edge = .clamp` 的玻璃只读自己的矩形，外扩是 0。`edge = .open` 的 `.sharp` 外扩 16 逻辑像素，其他来源外扩 max(`blur`, `bezel` × `refraction` × 0.5)。读背景的玻璃在 damage 碰到它的外扩范围时整个重画。
+- `glass` 的记录：`GpuParams` 是 448 字节。`meta` 在偏移 112，`optics_d` 在 128，`optics_e` 在 144，`glow` 在 160，`press` 在 176，`pane_rects` 在 192，`pane_radii` 在 320。`optics_e[3]` 是镜片副本缩小的 mip 级数。参数缓冲区为两个帧槽各保留一段，所以 CPU 不改写 GPU 正在读的记录。
+- `glass` 的存储：`.frost` 用线性 `vkCmdBlitImage` 把玻璃矩形缩小到 1/4，然后做水平和垂直两次模糊。玻璃超过 400,000 设备像素并且偏差不小于 16 设备像素时，缩小到 1/8。每个 `.frost` 或 `.blur` 玻璃有自己的存储（两个图像）。所有 `.sharp` 玻璃共用一个镜片副本：最大 512 × 256，3 级 mip；更大的镜片先缩小一半，直到放得下。
+- `glass` 的上限：全部玻璃存储和参数缓冲区一起最多 4,194,304 字节。计划按 128 × 128 纹素的块计算，并使用驱动报告的实际字节数。超过上限时，存储最大的玻璃在这一帧按 `.none` 画：填充色保留它的 `tint` 和色调范围，没有模糊和折射。
+- `glass` 的释放：`pictureTrim` 在 GPU 空闲时释放最近一次重建没有使用的存储，不等待 GPU。场景没有效果组时，它也释放参数缓冲区。存储计入 `Memory.layers`，参数缓冲区计入 `Memory.records`。没有玻璃组时，没有存储、参数缓冲区和附加 pass。
+- `glass` 的 `keep_alpha`：结果 alpha = 背景 alpha + (1 − 背景 alpha) × `tint` 的 alpha，再按形状的覆盖率混合。一次预乘混合不能同时替换颜色和保留 alpha。所以 zui 画两次：第一次只写入遮盖量，第二次用只写 RGB 的管线写入颜色。
+- `warmGlass`：在第一次使用前创建模糊管线和玻璃管线。`see_through` 为 true 时，也创建 `keep_alpha` 的管线。调用方在换到玻璃外观时调用它，管线就不在打开页面的帧中创建。
+- `rest`：调用方在画面静止时调用，不在帧内调用。组的图层图像的像素数超过所需的 2 倍时，zui 新建一个较小的图像，并把有效像素复制过去。新图像的每条边是所需长度加 1/8，并且不超过旧图像。每次调用最多新建 2 MiB 的图像；第一个图层总是允许。zui 不等待 GPU，不呈现画面，不增加损坏区域。返回 true 时，调用方稍后再调用一次；旧图像在 GPU 用完后的那次调用中释放。导出的画布不做这一步。
+- 组的图层：没有项目并且没有背景效果子组的组不创建图层，也不加 pass。一帧新建的图层图像共用一个显存块；超过 256 KiB 的图像有自己的显存块。zui 先使用已有块中的空闲部分，然后才创建新块。块中没有图像时，zui 释放这个块。块中的空闲字节计入 `Memory.layers`。`rest` 也创建图层用的过滤管线，管线就不在打开页面的帧中创建。
+- `largest`：返回占用显存最多的 5 个图层，从大到小。不足 5 个时，其余项为空。只供跟踪输出使用。
+- `pictureTrim`：按整个图片块（包括备用块）计算显存字节数。总数超过上限时，zui 整块删除没有被当前重建使用的块（块中的图片一起删除）。`picture` 存入的图片算作最近一次开始的重建使用的图片，直到这个场景的下一次重建。所以 zui 不删除上一次重建以后存入图片的块，调用方不需要再次存入这张图片。顺序：先删除没有保留图片的块，再删除有保留图片的块，最后删除备用块。同一组中，最近一次使用最早的块先删除。
+- 图片上限（`atlas.textures.limits`）：默认是 null，没有上限。值是两个字节数：128 类的块，和更大的类的块。设置上限后，更大的类中带 mip 的块每块 1 层。不带 mip 的块：第一块 1 层，每个新块的层数是这个类最大块的 2 倍，最多是类深度的 1/4（256 类 16 层，512 类 4 层，1024 类 2 层）。新图片需要新块并且超过上限时，zui 先取走一张旧图片的层：先取没有保留的图片，再取保留的图片；同一组中先取最早使用的。当前重建、上一次重建和正在执行 `exit` 的组所用的层不取走。更大的类中带 mip 的图片没有可取的层，并且新块超过上限或者空闲的块位置不超过 8 个时，zui 把图片存为不带 mip 的图片：只存第 0 级，放进同一尺寸的不带 mip 的类。这个类的块的图像只有 1 级，所以取样不读取不存在的级。以后有空间时，zui 不为了加 mip 重新上传图片。不带 mip 的图片也没有可取的层时，zui 仍然创建新块，总数暂时超过上限；`pictureTrim` 以后删除多出的块。所有 64 个块位置都已使用并且类中没有空层时，`picture` 不保留图片。例：上限是 {24 MiB, 4 MiB} 时，屏幕上的 80 张 256 像素图片中 10 张带 mip，70 张不带 mip，图片块共 24,641,536 字节。
+- 保留（`atlas.textures.keep(key, home)`）：`home` 是调用方给页面的编号，0 表示不保留。zui 记住最近使用的 16 个 `home`。一个 `home` 最后一次显示的图片是保留的图片。
+- 上传顺序：当前重建显示的图片、当前重建用 `pictureUse` 请求的图片和上一次重建以后存入的图片，先上传。设置上限后，其他图片在有 damage 的帧中不上传：保留的图片等待没有 damage 的帧；没有保留的图片从队列和 `Textures` 中删除，`pictureSize` 返回 null，调用方需要时再次存入。同一 key 再次存入时，图片继承原来的显示状态和 `home`。每帧上限不变。没有上限时，所有图片按显示顺序上传，不删除。
+- `dropPicture` 立即释放层，不看层是否正在使用。
 - `glyphPage`：一个 `glyph_side` × `glyph_side` 的页。`colored = false` 是 R8 覆盖率，`true` 是预乘 RGBA8。没有空间时返回 null。
 - `glyphUpdate`：写入页中的一个区域。`row` 是 `pixels` 的行字节数。
 - `gpuTime`：上次调用以后完成的帧的 GPU 纳秒数，读取后清零。
@@ -200,19 +234,19 @@ pub const Canvas = struct {
 
 `Scene`：
 
-- `begin` 到 `end` 重建整个场景。`diff = true` 时，`end` 与上一次重建比较（按顺序、tag 和内容哈希），只为差异添加 damage。
+- `begin` 到 `end` 重建整个场景。`diff = true` 时，`end` 与上一次重建比较（按顺序、tag 和内容哈希），只为差异添加 damage。前面的项目数改变时，后面相同的项目不进入 damage。已经在 canvas damage 中的差异不再添加，所以调用方在 `end` 前调用 `Canvas.damage`。差异超过 8 个矩形（调用方已经给出 damage 时超过 24 个）时，`end` 合并增加面积最少的两个矩形。
 - `diff = false`：`end` 不比较，也不添加 damage。场景自己也不添加 damage（动效、图片上传完成都不添加）。调用方用 `Canvas.damage` 给出全部变化，场景只需要包含与 damage 相交的项目。damage 以外的画面保持上一帧的内容。
 - 图片项目的图片还没有上传完时，不画任何东西，但这个图片按“最近显示”排在上传队列前面。上传完成后 `pictureUse` 不再是 null，调用方重画这个项目。
 - `push` 和 `pop` 成对。组嵌套：变换相乘，裁剪相交，`alpha` 和 `tone` 相乘。`fade` 不为 null 时，组画到离屏层，再按 `fade`（上、右、下、左的渐隐长度）合成。离屏层的范围是组的 `clip` 矩形；没有 `clip` 时是整个画面。
 - `blur` 大于 0 的组画到离屏层（与 `fade` 相同），模糊后再合成。`blur` 是逻辑像素，sigma 是 `blur` 的一半。`fade` 和 `blur` 可以一起用。层的模糊结果按组的 key（组和子树的内容、设备框、`blur`、实例字节）缓存；key 不变时不重画模糊。
-- `backdrop_blur` 大于 0 的组在绘制组内项目之前，拷贝当前渲染目标在裁剪矩形外扩 `backdrop_blur` 范围内的像素，按 `backdrop_blur` 逻辑像素模糊后按组裁剪（含圆角）、`alpha` 和 `tone` 合成回目标，再绘制组内项目。
+- `backdrop_blur` 大于 0 的组在绘制组内项目之前，拷贝当前渲染目标在裁剪矩形外扩 `backdrop_blur` 范围内的像素，按 `backdrop_blur` 逻辑像素模糊后按组裁剪（含圆角）、`alpha` 和 `tone` 合成回目标，再绘制组内项目。damage 碰到这个外扩范围时，整个外扩范围进入 damage。
 - `tone` 是 `[饱和度, 亮度]`，`{ 1, 1 }` 不改变颜色。组的 `tone` 乘到它的所有子项上。
-- `item` 的 `picture`：key 没有准备好时不画。`glyphs` 的 `source` 是页中的像素坐标。
+- `item` 的 `picture`：key 没有准备好时不画。`fade` 是画出的矩形的上、右、下、左的渐隐长度，单位和曲线与组的 `fade` 相同（屏幕上的逻辑像素，不随变换缩放）。片段着色器把渐隐乘到图片自己的绘制中，不用离屏层。在缩小的模糊层中，着色器取中心的 4 个设备像素的平均值，这与离屏层的线性取样相同。damage 是图片自己的矩形。矩形的边与屏幕的边平行时，结果与只有这张图片、`clip` 是同一矩形的 `fade` 组相差不超过 1/255。`glyphs` 的 `source` 是页中的像素坐标。
 - `path`：按当前变换后的设备像素尺寸栅格化，结果按内容哈希加尺寸缓存。`id` 不为 0 时，缓存键是 `id` 加尺寸和描边参数，不哈希路径命令；调用方保证同一个 `id` 的命令和填充规则相同。路径已打开时，`arc` 先画一条直线到圆弧起点（与 NanoVG 相同）。zui 把 `cubic` 原样交给 FreeType，把 `arc` 拆成每段不超过 90° 的三次曲线；填充和描边都不先折成直线。
 - `animate`：只支持组的 tag。动效在 `now_ns` 开始。`now_ns` 与 `frame` 的 `now_ns` 用同一个时钟。`from` 为 null 时，动效从组在 `now_ns` 时的当前值和速度开始。`from` 不为 null 时，动效从 `from` 开始，速度保持当前速度。同一属性的新动效替换旧动效。内存不足时返回 `error.OutOfMemory`，组保持原来的动效；调用方保留这个动效，下一帧再给一次。同一个 tag 的所有组一起动。tag 在下一次重建中仍然存在时，动效保留。动效停在静止值（平移 0，缩放 1，不透明度 1，tone `{ 1, 1 }`）时，zui 删除它。动效停在其他值时，zui 保留它，直到 tag 消失。
 - `ease`：`box` 或 `shadow` 有 `ease` 且 tag 不为 0 时，如果上一次重建有同一个 tag 的带 `ease` 的项目，zui 在 `ease` 时间内把显示值从旧值变到新的矩形、圆角、填充颜色、边框颜色、边框宽度和阴影模糊。渐变填充和项目种类改变不过渡。过渡中给出新值时，从当前显示值开始。过渡进行时 `Frame.more` 为 true。
-- `exit`：有 `exit` 的组的 tag 不在新的重建中时，`end` 把它最后的实例（组和子项）保留在场景末尾，并开始 `exit`。这个组的所有动效结束后，zui 删除这些实例，并为它们的包围盒添加 damage。tag 在后来的重建中回来时，保留的副本删除，组从当前显示值动到它的静止值。
-- `repeat` 和 `alternate`：`repeat` 是动效的次数，0 表示一直重复。`alternate` 为 true 时，奇数次从 `to` 回到 `from`。有限次重复结束后，值是 `to`；`alternate` 为 true 并且 `repeat` 是偶数时，值是 `from`。重复的动效在停止前一直让 `Frame.more` 为 true。
+- `exit`：有 `exit` 的组的 tag 不在新的重建中时，`end` 把它最后的实例（组和子项）保留在场景末尾，并开始 `exit`。这个组的所有动效结束后，zui 删除这些实例，并为它们的包围盒添加 damage。设置图片上限后，这些实例的图片层在此期间不给其他图片。tag 在后来的重建中回来时，保留的副本删除，组从当前显示值动到它的静止值。
+- `repeat` 和 `alternate`：`repeat` 是动效的次数，0 表示一直重复。`alternate` 为 true 时，奇数次从 `to` 回到 `from`。有限次重复结束后，值是 `to`；`alternate` 为 true 并且 `repeat` 是偶数时，值是 `from`。重复的动效在停止前一直让 `Frame.more` 为 true。重复的 cubic 动效把 `Frame.step_ns` 设为显示值移动 1 个设备像素（opacity 和 tone 为 1/255）所用的最短时间；调用方可以在这个时间后再请求一帧，而不是在每个显示周期请求。其他曲线给出 0，表示下一个显示周期。可见区域为空的动效和没有重复动效时 `step_ns` 是 `maxInt(u64)`。有限次的 cubic 或 decay 动效在一帧没有画出变化时不让 `Frame.more` 为 true，`step_ns` 最多是到它结束的时间；spring 动效和还没有开始的动效让 `Frame.more` 为 true。
 - `Property.tone`：动效改变组的 `tone`。静止值是 `{ 1, 1 }`。
 - 内存：CPU 上每个实例只保留包围盒、tag、组编号，以及差异比较用的哈希。
 
@@ -220,10 +254,14 @@ pub const Canvas = struct {
 
 按设计第 4 节，有以下不同：
 
-- 种类只有 `box`、`shadow`、`mask`、`picture`。字形和路径都是 `mask`。
+- 种类只有 `box`、`shadow`、`mask`、`picture`。字形和路径都是 `mask`。`picture` 的 `fade` 是 4 个 f16，放在 `fill`（上、右）和 `edge_color`（下、左）中，标志位是 4；实例仍然是 64 字节。
 - 纹理放在固定大小的数组块中，每块属于一个类：glyph R8、彩色 glyph RGBA8、路径 R8（每块 4 层），`rgba8` 和 `bc7` 图片各有 128、256、512、1024 四个尺寸类（每块 64、64、16、8 层，带 mip），以及按需分配的独立全分辨率表面槽（`surface_class`）与外部内存导入槽（`external_class`）。一个类的所有块都满时，在空闲的描述符位置创建一个新块；旧块不复制、不改变。块中最后一层释放时（例如 `pictureTrim` 或 `dropPicture` 删除图片），块被释放。最多 64 个块。P0 的调用方只发 `rgba8`。路径默认最多用 2 个块；当空闲描述符槽位大于 8 时自动扩容至最多 16 个块，满足高频矢量路径场景同时保留纹理槽安全余量。
 - 组是变换记录加裁剪记录。组动效写在变换记录的 `motion` 字段。
 - 着色器只读 `uint` 并解包，不需要 16 位存储特性和 descriptor indexing。
+
+### 玻璃着色器的来源
+
+`src/shaders/glass.frag` 和 `src/glass.zig` 是第一方代码。液态玻璃的数值参数和行为描述来自 liquid-glass（https://github.com/bilalgursen/liquid-glass ，commit `476bd84c`，MIT，Copyright (c) 2026 Bilal Abdullah Guersen）。这个项目说明它的部分数值来自另外三个 MIT 项目：Glass HQ liquid-glass 0.0.2、Liquid Glass Studio（iyinchao）和 Glisse（0kzh）。zui 没有复制或翻译这些项目的代码。MIT 许可文本在 zui-kit 的 notices 中。
 
 ## 6. 测试（`zig build test`，不用 GPU）
 
@@ -235,3 +273,7 @@ pub const Canvas = struct {
 6. 命中测试：动画中的组在新位置命中，在原位置不命中。
 7. 命令生成：没有离屏层时，每个 damage 矩形只有一条绘制命令。
 8. 帧抽取：矩形的像素逐行紧密排列；3 个帧都没有读取时，下一帧是整个画面；fence 没有完成时 `tapped` 用超时 0 并返回 null；帧按提交顺序返回。
+9. 玻璃：没有效果组的场景不创建存储、缓冲区和管线；高玻璃和宽玻璃的存储各用自己的尺寸；超过上限时最大的玻璃按 `.none` 画；`.clamp` 玻璃不从旁边的 damage 重画；空闲时释放不用的存储。
+10. 图片上限：当前重建的图片先上传；保留的图片等待没有 damage 的帧，其他图片删除；`exit` 期间图片层不给其他图片；没有上限时队列行为不变。
+11. 图片渐隐：没有离屏层；CPU 上的着色器副本与离屏层的结果相差不超过 1/255；damage 只有图片自己的矩形；图片与相邻项目在同一条绘制命令中。
+12. `HostHeap`：Vulkan 回调保持请求的对齐，重新分配保留内容，释放后计数回到原值。

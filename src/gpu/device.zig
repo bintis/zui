@@ -5,6 +5,7 @@ const std = @import("std");
 const vk = @import("vulkan");
 const system = @import("window_system.zig");
 const Pipelines = @import("pipelines.zig").Pipelines;
+const pipeline_cache = @import("pipeline_cache.zig");
 
 pub const color_format: vk.VkFormat = vk.VK_FORMAT_B8G8R8A8_UNORM;
 
@@ -86,6 +87,9 @@ pub const DeviceCalls = struct {
     vkDestroyPipelineLayout: Pfn("DestroyPipelineLayout"),
     vkCreateGraphicsPipelines: Pfn("CreateGraphicsPipelines"),
     vkDestroyPipeline: Pfn("DestroyPipeline"),
+    vkCreatePipelineCache: Pfn("CreatePipelineCache"),
+    vkDestroyPipelineCache: Pfn("DestroyPipelineCache"),
+    vkGetPipelineCacheData: Pfn("GetPipelineCacheData"),
     vkCreateDescriptorPool: Pfn("CreateDescriptorPool"),
     vkDestroyDescriptorPool: Pfn("DestroyDescriptorPool"),
     vkAllocateDescriptorSets: Pfn("AllocateDescriptorSets"),
@@ -126,6 +130,74 @@ pub const DeviceCalls = struct {
     vkCmdClearColorImage: Pfn("CmdClearColorImage"),
 };
 
+pub const HostHeap = struct {
+    bytes: std.atomic.Value(usize) = .init(0),
+
+    pub const countable = @TypeOf(std.c.malloc_usable_size) != void;
+    pub var vulkan: HostHeap = .{};
+    pub var count_vulkan = false;
+
+    pub fn held(h: *HostHeap, block: ?*anyopaque, before: usize) ?*anyopaque {
+        const kept = block orelse return null;
+        _ = h.bytes.fetchAdd(std.c.malloc_usable_size(kept), .monotonic);
+        _ = h.bytes.fetchSub(before, .monotonic);
+        return kept;
+    }
+
+    pub fn free(h: *HostHeap, block: ?*anyopaque) void {
+        _ = h.bytes.fetchSub(std.c.malloc_usable_size(block), .monotonic);
+        std.c.free(block);
+    }
+};
+
+const Scope = vk.VkSystemAllocationScope;
+const narrow = @alignOf(std.c.max_align_t);
+const host_calls: vk.VkAllocationCallbacks = .{
+    .pfnAllocation = &hostAlloc,
+    .pfnReallocation = &hostRealloc,
+    .pfnFree = &hostFree,
+};
+
+fn hostAlloc(_: ?*anyopaque, size: usize, alignment: usize, _: Scope) callconv(.c) ?*anyopaque {
+    if (alignment <= narrow) return HostHeap.vulkan.held(std.c.malloc(size), 0);
+    var block: ?*anyopaque = null;
+    _ = std.c.posix_memalign(&block, alignment, size);
+    return HostHeap.vulkan.held(block, 0);
+}
+
+fn hostRealloc(
+    _: ?*anyopaque,
+    old: ?*anyopaque,
+    size: usize,
+    alignment: usize,
+    scope: Scope,
+) callconv(.c) ?*anyopaque {
+    const block = old orelse return hostAlloc(null, size, alignment, scope);
+    if (size == 0) {
+        hostFree(null, block);
+        return null;
+    }
+    const before = std.c.malloc_usable_size(block);
+    const moved = if (alignment <= narrow)
+        std.c.realloc(block, size)
+    else
+        wide(block, before, size, alignment);
+    return HostHeap.vulkan.held(moved, before);
+}
+
+fn wide(block: *anyopaque, len: usize, size: usize, alignment: usize) ?*anyopaque {
+    inline for (5..13) |shift| if (alignment == 1 << shift) {
+        const start: [*]align(1 << shift) u8 = @ptrCast(@alignCast(block));
+        const moved = std.heap.c_allocator.realloc(start[0..len], size) catch return null;
+        return @ptrCast(moved.ptr);
+    };
+    return null;
+}
+
+fn hostFree(_: ?*anyopaque, block: ?*anyopaque) callconv(.c) void {
+    HostHeap.vulkan.free(block);
+}
+
 pub const Device = struct {
     library: system.Library,
     instance: vk.VkInstance,
@@ -148,6 +220,8 @@ pub const Device = struct {
     d: DeviceCalls,
     pipelines: ?*Pipelines = null,
     users: u32 = 0,
+    host: ?*const vk.VkAllocationCallbacks = null,
+    cache_key: pipeline_cache.Key = .{},
 
     var shared: ?*Device = null;
 
@@ -175,8 +249,8 @@ pub const Device = struct {
         shared = null;
         _ = self.d.vkDeviceWaitIdle(self.handle);
         if (self.pipelines) |pipelines| pipelines.destroy();
-        self.d.vkDestroyDevice(self.handle, null);
-        self.i.vkDestroyInstance(self.instance, null);
+        self.d.vkDestroyDevice(self.handle, self.host);
+        self.i.vkDestroyInstance(self.instance, self.host);
         self.library.close();
         std.heap.c_allocator.destroy(self);
     }
@@ -221,10 +295,12 @@ pub const Device = struct {
             .enabledExtensionCount = @intCast(instance_count),
             .ppEnabledExtensionNames = &instance_names,
         };
+        const host: ?*const vk.VkAllocationCallbacks =
+            if (HostHeap.countable and HostHeap.count_vulkan) &host_calls else null;
         var instance: vk.VkInstance = null;
-        try check(create(&instance_info, null, &instance));
+        try check(create(&instance_info, host, &instance));
         const i = try load(InstanceCalls, get, instance);
-        errdefer i.vkDestroyInstance(instance, null);
+        errdefer i.vkDestroyInstance(instance, host);
         const s = try load(system.Calls, get, instance);
 
         var found: [8]vk.VkPhysicalDevice = undefined;
@@ -332,10 +408,10 @@ pub const Device = struct {
         };
         const capabilities_call = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
         var handle: vk.VkDevice = null;
-        try check(i.vkCreateDevice(physical, &device_info, null, &handle));
+        try check(i.vkCreateDevice(physical, &device_info, host, &handle));
         const d = try load(DeviceCalls, i.vkGetDeviceProcAddr, handle);
         const export_calls = load(ExportCalls, i.vkGetDeviceProcAddr, handle) catch null;
-        errdefer d.vkDestroyDevice(handle, null);
+        errdefer d.vkDestroyDevice(handle, host);
 
         self.* = .{
             .library = library,
@@ -352,11 +428,17 @@ pub const Device = struct {
             .import_metal = can_metal,
             .max_image_dim = properties.limits.maxImageDimension2D,
             .tick = properties.limits.timestampPeriod,
+            .cache_key = .{
+                .vendor = properties.vendorID,
+                .device = properties.deviceID,
+                .uuid = properties.pipelineCacheUUID,
+            },
             .capabilities = if (swapchain_maintained) @ptrCast(capabilities_call) else null,
             .exporting = if (exportable) export_calls else null,
             .i = i,
             .s = s,
             .d = d,
+            .host = host,
         };
         d.vkGetDeviceQueue(handle, family, 0, &self.queue);
         i.vkGetPhysicalDeviceMemoryProperties(physical, &self.memory);
@@ -413,4 +495,20 @@ fn drawFamily(
         return @intCast(index);
     }
     return null;
+}
+
+test "the counted Vulkan host heap keeps alignment and bytes and gives the count back" {
+    if (!HostHeap.countable) return error.SkipZigTest;
+    const before = HostHeap.vulkan.bytes.load(.monotonic);
+    const first: [*]u8 = @ptrCast(hostAlloc(null, 100, 64, 0).?);
+    try std.testing.expectEqual(@as(usize, 0), @intFromPtr(first) % 64);
+    first[99] = 7;
+    const grown: [*]u8 = @ptrCast(hostRealloc(null, first, 1 << 20, 64, 0).?);
+    try std.testing.expectEqual(@as(usize, 0), @intFromPtr(grown) % 64);
+    try std.testing.expectEqual(@as(u8, 7), grown[99]);
+    try std.testing.expect(HostHeap.vulkan.bytes.load(.monotonic) >= before + (1 << 20));
+    const small = hostRealloc(null, null, 24, 8, 0).?;
+    try std.testing.expect(hostRealloc(null, small, 0, 8, 0) == null);
+    hostFree(null, grown);
+    try std.testing.expectEqual(before, HostHeap.vulkan.bytes.load(.monotonic));
 }

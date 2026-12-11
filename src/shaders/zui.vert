@@ -8,7 +8,7 @@ layout(location = 0) out vec2 local;
 layout(location = 1) flat out uint index;
 layout(location = 2) flat out float alpha;
 layout(location = 3) out vec2 clip_point[4];
-layout(location = 7) flat out vec2 swing;
+layout(location = 7) flat out vec4 swing;
 
 const vec2 corners[6] = vec2[](
     vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
@@ -124,8 +124,10 @@ void main() {
     index = uint(gl_InstanceIndex);
     Instance o = instance(index);
     float shade;
-    mat3 m = world(o.transform, shade, swing);
-    float reach = scale * min(length(m[0].xy), length(m[1].xy));
+    vec2 hue;
+    mat3 m = world(o.transform, shade, hue);
+    swing = vec4(hue, length(m[0].xy), length(m[1].xy));
+    float reach = scale * min(swing.z, swing.w);
     float pad = 1.0 / max(reach, 0.0001) + (o.kind == kind_shadow ? o.soft * 1.5 : 0.0);
     vec2 at = o.rect.xy - pad + corners[gl_VertexIndex] * (o.rect.zw + 2.0 * pad);
     local = at - o.rect.xy;
