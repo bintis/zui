@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const vk = @import("vulkan");
+const zui = @import("../root.zig");
 const gpu = @import("device.zig");
 const system = @import("window_system.zig");
 const exporting = @import("export.zig");
@@ -297,42 +298,38 @@ pub const Target = struct {
     pub fn holds(self: *const Target, raw: [4]i32) bool {
         var rest = self.fit(raw);
         for (self.damage[0..self.damaged]) |held| {
-            if (areaOf(rest) == 0) break;
-            rest = cut(rest, edgesOf(held)) orelse rest;
+            if (rest.area() == 0) break;
+            rest = cut(rest, boxOf(held)) orelse rest;
         }
-        return self.whole or areaOf(rest) == 0;
+        return self.whole or rest.area() == 0;
     }
 
     pub fn complete(self: *Target, raw: [4]i32) bool {
         const box = self.fit(raw);
         for (self.damage[0..self.damaged]) |held| {
-            const common = areaOf(overlapOf(box, edgesOf(held)));
-            if (common == 0 or common == areaOf(box)) continue;
+            const common = box.overlap(boxOf(held)).area();
+            if (common == 0 or common == box.area()) continue;
             self.admit(box, false);
             return true;
         }
         return false;
     }
 
-    fn fit(self: *const Target, raw: [4]i32) [4]i32 {
-        const wide: i32 = @intCast(self.width);
-        const high: i32 = @intCast(self.height);
-        const left = std.math.clamp(raw[0], 0, wide);
-        const top = std.math.clamp(raw[1], 0, high);
-        const right = std.math.clamp(raw[2], left, wide);
-        return .{ left, top, right, std.math.clamp(raw[3], top, high) };
+    fn fit(self: *const Target, raw: [4]i32) zui.Region {
+        const screen: zui.Region = .{ .w = @intCast(self.width), .h = @intCast(self.height) };
+        return zui.Region.edges(raw).overlap(screen);
     }
 
-    fn admit(self: *Target, new: [4]i32, cuts: bool) void {
-        if (self.whole or areaOf(new) == 0) return;
+    fn admit(self: *Target, new: zui.Region, cuts: bool) void {
+        if (self.whole or new.area() == 0) return;
         var box = new;
         var at: usize = 0;
         while (at < self.damaged) {
-            const held = edgesOf(self.damage[at]);
-            const common = areaOf(overlapOf(box, held));
-            const both = joinOf(box, held);
-            const waste = areaOf(both) + common - areaOf(box) - areaOf(held);
-            const little = !cuts or waste * 4 <= @min(areaOf(box), areaOf(held));
+            const held = boxOf(self.damage[at]);
+            const common = box.overlap(held).area();
+            const both = box.join(held);
+            const waste = both.area() + common - box.area() - held.area();
+            const little = !cuts or waste * 4 <= @min(box.area(), held.area());
             if (common == 0) {
                 at += 1;
             } else if (if (little) null else cut(box, held)) |rest| {
@@ -356,10 +353,10 @@ pub const Target = struct {
         var least: i64 = std.math.maxInt(i64);
         var joined = box;
         for (0..most) |i| for (i + 1..most + 1) |j| {
-            const a = edgesOf(self.damage[i]);
-            const b = if (j < most) edgesOf(self.damage[j]) else box;
-            const both = joinOf(a, b);
-            const added = areaOf(both) - areaOf(a) - areaOf(b);
+            const a = boxOf(self.damage[i]);
+            const b = if (j < most) boxOf(self.damage[j]) else box;
+            const both = a.join(b);
+            const added = both.area() - a.area() - b.area();
             if (added >= least) continue;
             least = added;
             pair = .{ i, j };
@@ -1153,42 +1150,37 @@ pub const Target = struct {
 
 const general = vk.VK_IMAGE_LAYOUT_GENERAL;
 
-fn edgesOf(r: vk.VkRect2D) [4]i32 {
-    const far_x = r.offset.x + @as(i32, @intCast(r.extent.width));
-    return .{ r.offset.x, r.offset.y, far_x, r.offset.y + @as(i32, @intCast(r.extent.height)) };
+pub fn boxOf(r: vk.VkRect2D) zui.Region {
+    const w: i32 = @intCast(r.extent.width);
+    const h: i32 = @intCast(r.extent.height);
+    return .{ .x = r.offset.x, .y = r.offset.y, .w = w, .h = h };
 }
 
-fn regionOf(b: [4]i32) vk.VkRect2D {
+pub fn regionOf(b: zui.Region) vk.VkRect2D {
     return .{
-        .offset = .{ .x = b[0], .y = b[1] },
-        .extent = .{ .width = @intCast(b[2] - b[0]), .height = @intCast(b[3] - b[1]) },
+        .offset = .{ .x = b.x, .y = b.y },
+        .extent = .{ .width = @intCast(b.w), .height = @intCast(b.h) },
     };
 }
 
-fn areaOf(b: [4]i32) i64 {
-    return @as(i64, @max(0, b[2] - b[0])) * @max(0, b[3] - b[1]);
-}
-
-fn overlapOf(a: [4]i32, b: [4]i32) [4]i32 {
-    return .{ @max(a[0], b[0]), @max(a[1], b[1]), @min(a[2], b[2]), @min(a[3], b[3]) };
-}
-
-fn joinOf(a: [4]i32, b: [4]i32) [4]i32 {
-    return .{ @min(a[0], b[0]), @min(a[1], b[1]), @max(a[2], b[2]), @max(a[3], b[3]) };
-}
-
-fn cut(a: [4]i32, b: [4]i32) ?[4]i32 {
+fn cut(a: zui.Region, b: zui.Region) ?zui.Region {
+    const right = a.x + a.w;
+    const bottom = a.y + a.h;
+    const tall = b.y <= a.y and b.y + b.h >= bottom;
+    const wide = b.x <= a.x and b.x + b.w >= right;
     var rest = a;
-    for ([2]usize{ 0, 1 }, [2]usize{ 1, 0 }) |x, y| {
-        if (b[y] > a[y] or b[y + 2] < a[y + 2]) continue;
-        if (b[x] <= a[x]) {
-            rest[x] = @max(a[x], b[x + 2]);
-        } else if (b[x + 2] >= a[x + 2]) {
-            rest[x + 2] = @min(a[x + 2], b[x]);
-        } else continue;
-        return rest;
-    }
-    return null;
+    if (tall and b.x <= a.x) {
+        rest.x = std.math.clamp(b.x + b.w, a.x, right);
+        rest.w = right - rest.x;
+    } else if (tall and b.x + b.w >= right) {
+        rest.w = b.x - a.x;
+    } else if (wide and b.y <= a.y) {
+        rest.y = std.math.clamp(b.y + b.h, a.y, bottom);
+        rest.h = bottom - rest.y;
+    } else if (wide and b.y + b.h >= bottom) {
+        rest.h = b.y - a.y;
+    } else return null;
+    return rest;
 }
 
 pub fn clock() u64 {

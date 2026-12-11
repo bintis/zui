@@ -482,7 +482,7 @@ pub fn freeStores(c: *Canvas) void {
 pub fn restStores(c: *Canvas) void {
     if (c.glass.buffer.handle == null or !c.target.trim(targets.staging_keep)) return;
     for (&c.scenes) |*s| {
-        if (s.now.effects.items.len > 0) return planStores(c) catch {};
+        if (s.now.effects.items.len > 0) return planStores(c) catch freeStores(c);
     }
     freeStores(c);
 }
@@ -548,16 +548,15 @@ pub fn planStores(c: *Canvas) !void {
 }
 
 fn within(c: *const Canvas, from: [2]f32, view: [2]f32, b: [4]i32, pad: i32) [4]i32 {
-    const limits = [2]u32{ c.target.width, c.target.height };
-    var out: [4]i32 = undefined;
-    for (from, view, limits, 0..) |start, long, limit, i| {
-        const low: i32 = @intFromFloat(start);
-        const far = low + @as(i32, @intFromFloat(long));
-        const high = @max(low, @min(far, @as(i32, @intCast(limit))));
-        out[i] = std.math.clamp(b[i] - pad, low, high);
-        out[i + 2] = std.math.clamp(b[i + 2] + pad, out[i], high);
-    }
-    return out;
+    const screen: zui.Region = .{ .w = @intCast(c.target.width), .h = @intCast(c.target.height) };
+    const window = zui.Region{
+        .x = @intFromFloat(from[0]),
+        .y = @intFromFloat(from[1]),
+        .w = @intFromFloat(view[0]),
+        .h = @intFromFloat(view[1]),
+    };
+    const padded = zui.Region.edges(.{ b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad });
+    return padded.overlap(window.overlap(screen)).ends();
 }
 
 fn findStore(c: *Canvas, index: usize, at: u16) !?Found {
@@ -693,19 +692,8 @@ fn texelBox(pass: canvas.Pass, b: [4]i32) [4]i32 {
 }
 
 fn scissorOf(pass: canvas.Pass, b: [4]i32) vk.VkRect2D {
-    const r = texelBox(pass, b);
-    const o = pass.area.offset;
-    const e = pass.area.extent;
-    const low = [2]i32{ @max(r[0], o.x), @max(r[1], o.y) };
-    const right = @min(r[2], o.x + @as(i32, @intCast(e.width)));
-    const bottom = @min(r[3], o.y + @as(i32, @intCast(e.height)));
-    return .{
-        .offset = .{ .x = low[0], .y = low[1] },
-        .extent = .{
-            .width = @intCast(@max(0, right - low[0])),
-            .height = @intCast(@max(0, bottom - low[1])),
-        },
-    };
+    const box = zui.Region.edges(texelBox(pass, b));
+    return targets.regionOf(box.overlap(targets.boxOf(pass.area)));
 }
 
 test "glass gpu params layout matches std430 alignment and packs panes" {

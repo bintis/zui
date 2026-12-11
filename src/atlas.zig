@@ -239,10 +239,10 @@ pub const Atlas = struct {
         a.held[index] = class;
     }
 
-    pub fn trim(a: *Atlas) void {
+    pub fn trim(a: *Atlas) Allocator.Error!void {
         a.textures.sweep();
         for (a.textures.slots, a.held, 0..) |slots, held, index| {
-            if (slots.class == tex.empty and held != tex.empty) a.park(index) catch {};
+            if (slots.class == tex.empty and held != tex.empty) try a.park(index);
         }
         a.collect();
     }
@@ -316,11 +316,11 @@ test "trim frees an atlas image only after the fence of every seated canvas sign
     _ = a.seat(&first);
     _ = a.seat(&second);
     signaled = 0;
-    a.trim();
+    try a.trim();
     try std.testing.expectEqual(0, a.parked.items.len);
     a.held[0] = tex.glyphs;
     a.arrays[0].handle = @ptrFromInt(8);
-    a.trim();
+    try a.trim();
     try std.testing.expectEqual(null, a.arrays[0].handle);
     try std.testing.expectEqual(tex.empty, a.held[0]);
     try std.testing.expectEqual(1, a.parked.items.len);

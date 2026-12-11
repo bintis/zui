@@ -2,19 +2,54 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 
-pub const Rect = struct {
-    x: f32 = 0,
-    y: f32 = 0,
-    w: f32 = 0,
-    h: f32 = 0,
+pub const Rect = Bounds(f32);
+pub const Region = Bounds(i32);
 
-    pub fn overlap(a: Rect, b: Rect) Rect {
-        const x = @max(a.x, b.x);
-        const y = @max(a.y, b.y);
-        const w = @max(0, @min(a.x + a.w, b.x + b.w) - x);
-        return .{ .x = x, .y = y, .w = w, .h = @max(0, @min(a.y + a.h, b.y + b.h) - y) };
-    }
-};
+pub fn Bounds(comptime T: type) type {
+    return struct {
+        x: T = 0,
+        y: T = 0,
+        w: T = 0,
+        h: T = 0,
+
+        const Self = @This();
+        const Area = if (@typeInfo(T) == .float) T else i64;
+
+        pub fn edges(e: [4]T) Self {
+            return .{ .x = e[0], .y = e[1], .w = e[2] - e[0], .h = e[3] - e[1] };
+        }
+
+        pub fn ends(a: Self) [4]T {
+            return .{ a.x, a.y, a.x + a.w, a.y + a.h };
+        }
+
+        pub fn overlap(a: Self, b: Self) Self {
+            const x = @max(a.x, b.x);
+            const y = @max(a.y, b.y);
+            const w = @max(0, @min(a.x + a.w, b.x + b.w) - x);
+            const h = @max(0, @min(a.y + a.h, b.y + b.h) - y);
+            return .{ .x = x, .y = y, .w = w, .h = h };
+        }
+
+        pub fn join(a: Self, b: Self) Self {
+            const x = @min(a.x, b.x);
+            const y = @min(a.y, b.y);
+            const w = @max(a.x + a.w, b.x + b.w) - x;
+            const h = @max(a.y + a.h, b.y + b.h) - y;
+            return .{ .x = x, .y = y, .w = w, .h = h };
+        }
+
+        pub fn meets(a: Self, b: Self) bool {
+            const across = a.x < b.x + b.w and b.x < a.x + a.w;
+            return across and a.y < b.y + b.h and b.y < a.y + a.h;
+        }
+
+        pub fn area(a: Self) Area {
+            const w: Area = @max(0, a.w);
+            return w * @max(0, a.h);
+        }
+    };
+}
 pub const Color = [4]f32;
 pub const Tag = u32;
 pub const Size = struct { width: u32, height: u32, scale: f32 };

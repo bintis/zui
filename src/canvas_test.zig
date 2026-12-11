@@ -717,10 +717,12 @@ test "compare clips offscreen diffs outside a clip and coalesces over eight dama
         s.end();
         if (red < 0.5) s.damage.clearRetainingCapacity();
     }
-    try std.testing.expectEqual(8, s.damage.items.len);
-    var area: f32 = 0;
-    for (s.damage.items) |r| area += r.w * r.h;
-    try std.testing.expectEqual(@as(f32, 12 * 100 + 4 * 100), area);
+    try std.testing.expectEqualSlices(zui.Rect, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 10 },   .{ .x = 160, .y = 0, .w = 10, .h = 10 },
+        .{ .x = 180, .y = 0, .w = 10, .h = 10 }, .{ .x = 200, .y = 0, .w = 10, .h = 10 },
+        .{ .x = 220, .y = 0, .w = 10, .h = 10 }, .{ .x = 100, .y = 0, .w = 10, .h = 10 },
+        .{ .x = 120, .y = 0, .w = 10, .h = 10 }, .{ .x = 140, .y = 0, .w = 10, .h = 10 },
+    }, s.damage.items);
 }
 
 fn lay(s: *Scene, lefts: []const f32) void {

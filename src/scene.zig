@@ -6,6 +6,7 @@ const motion = @import("motion.zig");
 const canvas = @import("canvas.zig");
 const tex = @import("textures.zig");
 const glass_mod = @import("glass.zig");
+const diff = @import("scene_diff.zig");
 const Allocator = std.mem.Allocator;
 const Rect = zui.Rect;
 const Tag = zui.Tag;
@@ -13,7 +14,6 @@ const Tag = zui.Tag;
 pub const none: u16 = 0xffff;
 const varied: u16 = none - 1;
 const identity = [6]f32{ 1, 0, 0, 1, 0, 0 };
-const nearby = 8;
 const marks = 8;
 
 pub const Kind = enum(u8) { box, shadow, mask, picture };
@@ -46,7 +46,7 @@ pub const MotionRecord = extern struct {
 };
 pub const Step = union(enum) { draw: struct { first: u32, count: u32 }, layer: u16, backdrop: u16 };
 
-const Entry = struct { bounds: Rect, hash: u64, first: u32, count: u16, group: u16 };
+pub const Entry = struct { bounds: Rect, hash: u64, first: u32, count: u16, group: u16 };
 
 const Eased = struct { tag: Tag, slot: u32, item: u32, ease: zui.Ease, to: Instance = undefined };
 
@@ -62,7 +62,7 @@ fn earlier(_: void, a: Eased, b: Eased) bool {
 
 const Outside = struct { matrix: [6]f32, anchor: u16 };
 
-const Build = struct {
+pub const Build = struct {
     items: std.ArrayList(Entry) = .empty, nodes: std.ArrayList(Node) = .empty,
     clips: std.ArrayList(ClipRecord) = .empty, instances: std.ArrayList(Instance) = .empty,
     gradients: std.ArrayList(GradientRecord) = .empty, tags: std.ArrayList(Tag) = .empty,
@@ -79,7 +79,7 @@ const Build = struct {
         }
     }
 
-    fn node(b: *const Build, group: u16) *const Node {
+    pub fn node(b: *const Build, group: u16) *const Node {
         return if (group == none) &root else &b.nodes.items[group];
     }
 };
@@ -222,7 +222,7 @@ pub const Scene = struct {
         s.prune();
         for (s.now.nodes.items) |*n| s.locate(n);
         s.refresh();
-        if (s.diff) s.compare();
+        if (s.diff) diff.compare(s);
         s.ease();
         for (s.now.nodes.items) |*n| if (n.layered()) {
             var hash = std.hash.Wyhash.init(n.hash);
@@ -524,19 +524,19 @@ pub const Scene = struct {
                 if (back_hit) {
                     try s.flush(out, &run);
                     const box = if (s.clipped(@intCast(next))) |k| k.rect else null;
-                    if (box == null or meets(box.?, area)) {
+                    if (box == null or box.?.meets(area)) {
                         try out.append(s.gpa, .{ .backdrop = @intCast(next) });
                     }
                 }
                 if (layer_hit) {
                     try s.flush(out, &run);
                     const box = if (s.clipped(@intCast(next))) |k| k.rect else null;
-                    if (box == null or meets(box.?, area)) {
+                    if (box == null or box.?.meets(area)) {
                         try out.append(s.gpa, .{ .layer = @intCast(next) });
                     }
                     at = n.item_end; next += 1; continue;
                 }
-                if (!n.layered() and !back_hit and (n.live == null or !meets(n.live.?, area))) {
+                if (!n.layered() and !back_hit and (n.live == null or !n.live.?.meets(area))) {
                     if (n.item_end > at) try s.flush(out, &run);
                     at = n.item_end; next += 1; continue;
                 }
@@ -556,10 +556,10 @@ pub const Scene = struct {
             if (aligned and clear) {
                 const c = s.now.chunks.items[at >> 6];
                 const keep = c.group == varied or
-                    meets(if (direct) c.bounds else boundsOf(delta, c.bounds), box);
+                    (if (direct) c.bounds else boundsOf(delta, c.bounds)).meets(box);
                 if (!keep) { try s.flush(out, &run); at += 64; continue; }
             }
-            const hit = meets(if (direct) e.bounds else boundsOf(delta, e.bounds), box);
+            const hit = (if (direct) e.bounds else boundsOf(delta, e.bounds)).meets(box);
             if (hit) {
                 const last = e.first + e.count - 1;
                 if (run) |*r| r[1] = last else run = .{ e.first, last };
@@ -615,74 +615,7 @@ pub const Scene = struct {
         return .{ .matrix = mul(invert(base), parent.world), .anchor = anchor };
     }
 
-    fn compare(s: *Scene) void {
-        const was = &s.before; const is = &s.now;
-        const old = was.items.items; const new = is.items.items;
-        const nodes = [2][]const Node{ was.nodes.items, is.nodes.items };
-        var ends = [2]usize{ old.len, new.len };
-        while (@min(ends[0], ends[1]) > 0) {
-            if (!alike(was, is, old[ends[0] - 1], new[ends[1] - 1])) break;
-            ends[0] -= 1; ends[1] -= 1;
-        }
-        var i: usize = 0; var j: usize = 0; var next = [2]usize{ 0, 0 };
-        var places: [1024]u32 = @splat(0); var placed = false;
-        while (true) {
-            var gone = ends[0] -| i; var came = ends[1] -| j;
-            const span: usize = if (gone > 0 and came > 0) nearby else 0;
-            const near = for (0..span) |far| {
-                const ahead = for (0..far + 1) |k| {
-                    if (far - k >= gone or k >= came) continue;
-                    if (alike(was, is, old[i + far - k], new[j + k])) break k;
-                } else continue;
-                gone = far - ahead; came = ahead; break true;
-            } else span == 0;
-            if (!near) {
-                if (!placed) for (0..ends[0] - i) |k| {
-                    const at = ends[0] - 1 - k;
-                    places[@as(u10, @truncate(old[at].hash))] = @intCast(at);
-                };
-                placed = true;
-                for (new[j..ends[1]], j..) |e, b| {
-                    const a: usize = places[@as(u10, @truncate(e.hash))];
-                    if (a < i or !alike(was, is, old[a], e)) continue;
-                    gone = a - i; came = b - j; break;
-                }
-                while (gone > 0 and came > 0) : ({ gone -= 1; came -= 1; }) {
-                    if (!alike(was, is, old[i + gone - 1], new[j + came - 1])) break;
-                }
-            }
-            for ([2][]const Entry{ old[i..][0..gone], new[j..][0..came] }, nodes) |list, all| {
-                for (list) |e| {
-                    const n = if (e.group == none) &root else &all[e.group];
-                    s.gather(s.shown(all, e.group, n.delta, n.mask, e.bounds));
-                }
-            }
-            i += gone; j += came;
-            while (true) {
-                var panes: [2]?Entry = .{ null, null };
-                for (nodes, &next, [2]usize{ i, j }, &panes) |all, *at, last, *pane| {
-                    while (pane.* == null and at.* < all.len and all[at.*].item_first <= last) {
-                        const n = &all[at.*];
-                        if (n.hasBackdrop()) pane.* = .{
-                            .bounds = n.area orelse Rect{}, .hash = n.hash,
-                            .first = 0, .count = 0, .group = @intCast(at.*),
-                        };
-                        at.* += 1;
-                    }
-                }
-                if (panes[0] == null and panes[1] == null) break;
-                const both = panes[0] != null and panes[1] != null;
-                if (both and alike(was, is, panes[0].?, panes[1].?)) continue;
-                for (panes, nodes) |pane, all| if (pane) |e| {
-                    if (all[e.group].mask) |m| s.gather(m) else s.whole = true;
-                };
-            }
-            if (i >= old.len and j >= new.len) return;
-            i += 1; j += 1;
-        }
-    }
-
-    fn gather(s: *Scene, rect: ?Rect) void {
+    pub fn gather(s: *Scene, rect: ?Rect) void {
         const r = rect orelse return;
         if (!(r.w > 0 and r.h > 0)) return;
         if (s.home) |c| if (c.target.holds(c.deviceBox(r))) return;
@@ -694,13 +627,15 @@ pub const Scene = struct {
         const list = s.damage.items;
         const given = if (s.home) |c| c.target.damaged > 0 else false;
         if (list.len <= @as(usize, if (given) 3 * marks else marks)) return;
-        var pair = [2]usize{ 0, 1 }; var least = std.math.inf(f32);
+        var pair = [2]usize{ 0, 1 };
+        var least = std.math.inf(f32);
         for (list, 0..) |a, i| for (list[i + 1 ..], i + 1..) |b, j| {
-            const both = join(a, b);
-            const added = both.w * both.h - a.w * a.h - b.w * b.h;
-            if (added < least) { least = added; pair = .{ i, j }; }
+            const added = a.join(b).area() - a.area() - b.area();
+            if (added >= least) continue;
+            least = added;
+            pair = .{ i, j };
         };
-        list[pair[0]] = join(list[pair[0]], list[pair[1]]);
+        list[pair[0]] = list[pair[0]].join(list[pair[1]]);
         _ = s.damage.swapRemove(pair[1]);
     }
 
@@ -1017,7 +952,7 @@ pub const Scene = struct {
         return if (std.meta.eql(m, identity)) local else boundsOf(m, local);
     }
 
-    fn shown(
+    pub fn shown(
         s: *const Scene, nodes: []const Node, group: u16, delta: [6]f32, edge: ?Rect, bounds: Rect,
     ) ?Rect {
         const still = std.meta.eql(delta, identity);
@@ -1054,8 +989,11 @@ pub const Scene = struct {
         }
         const slot = try s.put(.picture, rect, p.alpha);
         const ends: u64 = @bitCast(@as(@Vector(4, f16), toHalf(p.fade)));
-        slot.radii = toHalf(p.radii); slot.texture = found.texture; slot.layer = found.layer;
-        slot.fill = @truncate(ends); slot.edge_color = @intCast(ends >> 32);
+        slot.radii = toHalf(p.radii);
+        slot.texture = found.texture;
+        slot.layer = found.layer;
+        slot.fill = @truncate(ends);
+        slot.edge_color = @intCast(ends >> 32);
         if (ends != 0) slot.flags = flag_faded;
         const tex_w: f32 = @floatFromInt(found.side);
         const tex_h: f32 = @floatFromInt(if (found.tex_h != 0) found.tex_h else found.side);
@@ -1241,7 +1179,8 @@ fn invert(m: [6]f32) [6]f32 {
 }
 
 fn boundsOf(m: [6]f32, r: Rect) Rect {
-    var low: [2]f32 = undefined; var high: [2]f32 = undefined;
+    var low: [2]f32 = undefined;
+    var high: [2]f32 = undefined;
     for (&low, &high, 0..) |*l, *h, i| {
         const a = [2]f32{ m[i] * r.x, m[i] * (r.x + r.w) };
         const b = [2]f32{ m[i + 2] * r.y, m[i + 2] * (r.y + r.h) };
@@ -1253,9 +1192,7 @@ fn boundsOf(m: [6]f32, r: Rect) Rect {
 
 fn join(a: ?Rect, b: Rect) Rect {
     const r = a orelse return b;
-    const x = @min(r.x, b.x); const y = @min(r.y, b.y);
-    const w = @max(r.x + r.w, b.x + b.w) - x;
-    return .{ .x = x, .y = y, .w = w, .h = @max(r.y + r.h, b.y + b.h) - y };
+    return r.join(b);
 }
 
 fn asRect(r: [4]f32) Rect {
@@ -1266,13 +1203,10 @@ pub fn widen(r: Rect, by: f32) Rect {
     return .{ .x = r.x - by, .y = r.y - by, .w = r.w + 2 * by, .h = r.h + 2 * by };
 }
 
-fn meets(a: Rect, b: Rect) bool {
-    return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h;
-}
-
-fn alike(was: *const Build, is: *const Build, a: Entry, b: Entry) bool {
+pub fn alike(was: *const Build, is: *const Build, a: Entry, b: Entry) bool {
     if (a.hash != b.hash or !std.meta.eql(a.bounds, b.bounds)) return false;
-    const n = was.node(a.group); const m = is.node(b.group);
+    const n = was.node(a.group);
+    const m = is.node(b.group);
     if (n.shade != m.shade or !std.meta.eql(n.hue, m.hue)) return false;
     if (!std.meta.eql(n.mask, m.mask)) return false;
     if (std.meta.eql(n.delta, m.delta)) return true;
@@ -1280,7 +1214,7 @@ fn alike(was: *const Build, is: *const Build, a: Entry, b: Entry) bool {
 }
 
 pub fn touches(r: Rect, areas: []const Rect) bool {
-    for (areas) |area| if (meets(r, area)) return true;
+    for (areas) |area| if (r.meets(area)) return true;
     return false;
 }
 

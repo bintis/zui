@@ -10,28 +10,14 @@ const header_size = 32;
 const version_one = 1;
 const path_max = 4096;
 const file_name = "/pipelines.cache";
-const read_flags = 0o2000000;
-const write_flags = 0o2000000 | 0o1000 | 0o100 | 1;
+const read_flags: std.c.O = .{ .CLOEXEC = true };
+const write_flags: std.c.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true };
+const map_protection: std.c.PROT = .{ .READ = true };
+const map_flags: std.c.MAP = .{ .TYPE = .PRIVATE };
 
 pub var directory: []const u8 = "";
 
 pub const Key = struct { vendor: u32 = 0, device: u32 = 0, uuid: [16]u8 = @splat(0) };
-
-extern fn open(name: [*:0]const u8, flags: c_int, ...) c_int;
-extern fn close(descriptor: c_int) c_int;
-extern fn lseek(descriptor: c_int, offset: i64, whence: c_int) i64;
-extern fn write(descriptor: c_int, bytes: [*]const u8, count: usize) isize;
-extern fn rename(from: [*:0]const u8, to: [*:0]const u8) c_int;
-extern fn unlink(name: [*:0]const u8) c_int;
-extern fn mmap(
-    address: ?*anyopaque,
-    length: usize,
-    protection: c_int,
-    flags: c_int,
-    descriptor: c_int,
-    offset: i64,
-) ?*anyopaque;
-extern fn munmap(address: *anyopaque, length: usize) c_int;
 
 pub fn accepts(bytes: []const u8, key: Key) bool {
     if (bytes.len < header_size or bytes.len > limit) return false;
@@ -48,7 +34,7 @@ pub fn create(device: *const Device, saved: *usize) vk.VkPipelineCache {
     const mapped = map(path(&buffer, ""));
     defer {
         if (builtin.os.tag == .linux and mapped.len != 0)
-            _ = munmap(@ptrCast(@constCast(mapped.ptr)), mapped.len);
+            _ = std.c.munmap(@ptrCast(@alignCast(mapped.ptr)), mapped.len);
     }
     const initial = if (accepts(mapped, device.cache_key)) mapped else mapped[0..0];
     const info: vk.VkPipelineCacheCreateInfo = .{
@@ -83,17 +69,17 @@ pub fn store(bytes: []u8) void {
     var names: [2][path_max]u8 = undefined;
     const temporary = path(&names[0], ".tmp") orelse return free(bytes);
     const final = path(&names[1], "") orelse return free(bytes);
-    const descriptor = open(temporary.ptr, write_flags, @as(c_uint, 0o600));
+    const descriptor = std.c.open(temporary.ptr, write_flags, @as(c_uint, 0o600));
     var done: usize = 0;
     while (descriptor >= 0 and done < bytes.len) {
-        const count = write(descriptor, bytes[done..].ptr, bytes.len - done);
+        const count = std.c.write(descriptor, bytes[done..].ptr, bytes.len - done);
         if (count <= 0) break;
         done += @intCast(count);
     }
     free(bytes);
     if (descriptor < 0) return;
-    const written = close(descriptor) == 0 and done == bytes.len;
-    if (!written or rename(temporary.ptr, final.ptr) != 0) _ = unlink(temporary.ptr);
+    const written = std.c.close(descriptor) == 0 and done == bytes.len;
+    if (!written or std.c.rename(temporary.ptr, final.ptr) != 0) _ = std.c.unlink(temporary.ptr);
 }
 
 pub fn free(bytes: []u8) void {
@@ -108,13 +94,13 @@ fn path(buffer: *[path_max]u8, suffix: []const u8) ?[:0]const u8 {
 
 fn map(name: ?[:0]const u8) []const u8 {
     if (builtin.os.tag != .linux) return &.{};
-    const descriptor = open((name orelse return &.{}).ptr, read_flags);
+    const descriptor = std.c.open((name orelse return &.{}).ptr, read_flags);
     if (descriptor < 0) return &.{};
-    defer _ = close(descriptor);
-    const size = lseek(descriptor, 0, 2);
+    defer _ = std.c.close(descriptor);
+    const size = std.c.lseek(descriptor, 0, std.c.SEEK.END);
     if (size < header_size or size > limit) return &.{};
-    const address = mmap(null, @intCast(size), 1, 2, descriptor, 0) orelse return &.{};
-    if (@intFromPtr(address) == std.math.maxInt(usize)) return &.{};
+    const address = std.c.mmap(null, @intCast(size), map_protection, map_flags, descriptor, 0);
+    if (address == std.c.MAP_FAILED) return &.{};
     return @as([*]const u8, @ptrCast(address))[0..@intCast(size)];
 }
 

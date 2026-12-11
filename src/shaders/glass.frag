@@ -76,19 +76,10 @@ float sceneDist(vec2 p, GlassParams g, float expand) {
     return d;
 }
 
-vec2 glassNormal(vec2 p, GlassParams g) {
+vec2 glassNormal(vec2 p, GlassParams g, float expand) {
     float e = 0.5;
-    float dx = sceneDist(p + vec2(e, 0.0), g, 1.5) - sceneDist(p - vec2(e, 0.0), g, 1.5);
-    float dy = sceneDist(p + vec2(0.0, e), g, 1.5) - sceneDist(p - vec2(0.0, e), g, 1.5);
-    vec2 grad = vec2(dx, dy);
-    float len = length(grad);
-    return len > 0.0001 ? grad / len : vec2(0.0);
-}
-
-vec2 paneSlope(vec2 p, float d, GlassParams g) {
-    float e = 0.5;
-    float dx = sceneDist(p + vec2(e, 0.0), g, 1.0) - d;
-    float dy = sceneDist(p + vec2(0.0, e), g, 1.0) - d;
+    float dx = sceneDist(p + vec2(e, 0.0), g, expand) - sceneDist(p - vec2(e, 0.0), g, expand);
+    float dy = sceneDist(p + vec2(0.0, e), g, expand) - sceneDist(p - vec2(0.0, e), g, expand);
     vec2 grad = vec2(dx, dy);
     float len = length(grad);
     return len > 0.0001 ? grad / len : vec2(0.0);
@@ -240,9 +231,9 @@ vec4 glassPane(GlassParams g, vec2 p) {
     float reach = max(max(bevel, 3.4 * rim_w), reads ? g.optics_a.x : 0.0);
     vec2 n = vec2(0.0);
     if (reads && bitfieldExtract(g.meta.x, 10, 2) == profile_snell) {
-        n = glassNormal(p, g);
+        n = glassNormal(p, g, 1.5);
     } else if (depth < reach) {
-        n = paneSlope(p, d, g);
+        n = glassNormal(p, g, 1.0);
     }
     vec4 bounds = paneBounds(g);
     vec2 half_size = max(bounds.zw * 0.5, vec2(0.0001));

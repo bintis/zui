@@ -422,7 +422,7 @@ pub const Canvas = struct {
         return top;
     }
 
-    pub fn trim(c: *Canvas) void {
+    pub fn trim(c: *Canvas) Allocator.Error!void {
         const t = c.target;
         if (!t.trim(0)) return;
         for (c.layers.items) |layer| c.drop(layer);
@@ -435,7 +435,7 @@ pub const Canvas = struct {
             t.retire(.{ .image = t.canvas });
             t.canvas = .{};
         }
-        c.atlas.trim();
+        try c.atlas.trim();
     }
 
     pub fn tapped(c: *Canvas) zui.Error!?zui.Tap {
