@@ -1,0 +1,931 @@
+// Copyright (c) 2026 Bintis@Xiryn
+// SPDX-License-Identifier: MIT
+const std = @import("std");
+const zui = @import("root.zig");
+const model = @import("scene.zig");
+const vector = @import("path.zig");
+const features = @import("features.zig");
+const surf = @import("surface.zig");
+const vk = @import("vulkan");
+const pipes = @import("gpu/pipelines.zig");
+const Allocator = std.mem.Allocator;
+
+pub const glyphs: u8 = 0;
+pub const color_glyphs: u8 = 1;
+pub const paths: u8 = 2;
+pub const pictures: u8 = 3;
+pub const colored_page: u32 = 1 << 31;
+pub const seat_count = 8;
+pub const canvas_scenes = 4;
+pub const scene_ids = seat_count * canvas_scenes;
+
+const upload_bytes = 2 << 20;
+const sides = [4]u32{ 128, 256, 512, 1024 };
+const depths = [4]u16{ 64, 64, 16, 8 };
+pub const empty: u8 = 0xff;
+pub const surface_class: u8 = 0xfd;
+pub const external_class: u8 = 0xfc;
+const path_chunks = 2;
+const spare_slots = 8;
+const max_path_chunks = 16;
+const classes = pictures + std.enums.values(zui.Format).len * 2 * sides.len;
+
+const Chunk = struct {
+    format: vk.VkFormat,
+    side: u32,
+    levels: u32,
+    layers: u16,
+    block: bool = false,
+};
+
+pub fn chunk(class: u8) Chunk {
+    if (class < pictures) {
+        const formats = [2]vk.VkFormat{ vk.VK_FORMAT_R8_UNORM, vk.VK_FORMAT_R8G8B8A8_UNORM };
+        const format = formats[@intFromBool(class == color_glyphs)];
+        return .{ .format = format, .side = zui.glyph_side, .levels = 1, .layers = 4 };
+    }
+    const size = (class - pictures) % sides.len;
+    const side = sides[size];
+    const layers = depths[size];
+    const steps = std.math.log2_int(u32, side);
+    const kind = (class - pictures) / sides.len;
+    const block = kind >= 2;
+    const levels: u32 = if (kind % 2 == 1) 1 else if (block) steps - 1 else steps + 1;
+    const formats = [2]vk.VkFormat{ vk.VK_FORMAT_R8G8B8A8_UNORM, vk.VK_FORMAT_BC7_UNORM_BLOCK };
+    const format = formats[@intFromBool(block)];
+    return .{ .format = format, .side = side, .levels = levels, .layers = layers, .block = block };
+}
+
+pub const Picture = struct {
+    texture: u8,
+    layer: u16,
+    width: u32,
+    height: u32,
+    side: u32,
+    levels: u8,
+    tex_h: u32 = 0,
+    ready: bool = false,
+    used: u64 = 0,
+    seen: [scene_ids]u64 = @splat(0),
+    home: u32 = 0,
+};
+
+const Home = struct { tag: u32 = 0, used: u64 = 0 };
+
+pub const Spot = struct {
+    texture: u8,
+    layer: u16,
+    x: u16,
+    y: u16,
+    width: u16,
+    height: u16,
+    origin: [2]f32,
+};
+
+pub const Place = struct { texture: u8, layer: u16 };
+
+const Slots = struct {
+    class: u8 = empty,
+    layers: u16 = 0,
+    count: u16 = 0,
+    live: u16 = 0,
+    stale: bool = false,
+    used: u64 = 0,
+    seen: [scene_ids]u64 = @splat(0),
+    free: std.ArrayList(u16) = .empty,
+
+    fn take(slots: *Slots) ?u16 {
+        const layer = slots.free.pop() orelse layer: {
+            if (slots.count == slots.layers) return null;
+            slots.count += 1;
+            break :layer slots.count - 1;
+        };
+        slots.live += 1;
+        return layer;
+    }
+};
+
+pub const Upload = struct {
+    texture: u8,
+    layer: u16,
+    x: u32 = 0,
+    y: u32 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+    levels: u8 = 1,
+    row: u32 = 0,
+    bytes: []u8 = &.{},
+    key: ?[]const u8 = null,
+    shown: u64 = std.math.maxInt(u64),
+    immediate: bool = false,
+    waits: bool = false,
+};
+
+fn newer(_: void, a: Upload, b: Upload) bool {
+    return a.shown > b.shown;
+}
+
+const Shelf = struct { place: ?Place = null, x: u32 = 0, y: u32 = 0, row: u32 = 0 };
+
+pub const Textures = struct {
+    gpa: Allocator,
+    raster: vector.Raster,
+    frame: u64 = 0,
+    builds: [scene_ids]u64 = @splat(1),
+    uploaded: u64 = 0,
+    running: bool = false,
+    slots: [pipes.arrays]Slots = @splat(.{}),
+    surfaces: [pipes.arrays]surf.SlotInfo = @splat(.{}),
+    pictures: std.StringHashMapUnmanaged(Picture) = .empty,
+    paths: std.AutoHashMapUnmanaged(u64, Spot) = .empty,
+    shelf: Shelf = .{},
+    uploads: std.ArrayList(Upload) = .empty,
+    lean: bool = true,
+    limits: ?[2]u64 = null,
+    homes: [16]Home = @splat(.{}),
+    building: u5 = 0,
+
+    pub fn init(gpa: Allocator) !Textures {
+        return .{ .gpa = gpa, .raster = try vector.Raster.open() };
+    }
+
+    pub fn deinit(t: *Textures) void {
+        for (t.uploads.items) |u| t.heap(u.key != null).free(u.bytes);
+        t.uploads.deinit(t.gpa);
+        var entries = t.pictures.iterator();
+        while (entries.next()) |e| t.gpa.free(e.key_ptr.*);
+        inline for (.{ &t.pictures, &t.paths }) |map| map.deinit(t.gpa);
+        for (&t.slots) |*slots| slots.free.deinit(t.gpa);
+        t.raster.close();
+    }
+
+    pub fn picture(t: *Textures, key: []const u8, scene: u5) ?Picture {
+        const p = t.pictures.getPtr(key) orelse return null;
+        p.seen[scene] = t.builds[scene];
+        t.slots[p.texture].seen[scene] = t.builds[scene];
+        t.slots[p.texture].used = t.frame;
+        p.used = t.frame;
+        return p.*;
+    }
+
+    pub fn keep(t: *Textures, key: []const u8, home: u32) void {
+        if (home == 0) return;
+        const p = t.pictures.getPtr(key) orelse return;
+        p.home = home;
+        var at: usize = 0;
+        for (t.homes, 0..) |h, index| {
+            if (h.tag == home or h.used < t.homes[at].used) at = index;
+            if (h.tag == home) break;
+        }
+        t.homes[at] = .{ .tag = home, .used = t.frame };
+    }
+
+    fn pinned(t: *const Textures, p: *const Picture) bool {
+        if (p.home == 0) return false;
+        for (t.homes) |h| if (h.tag == p.home and p.used >= h.used) return true;
+        return false;
+    }
+
+    fn rank(t: *const Textures, p: *const Picture) u64 {
+        return if (t.pinned(p)) (1 << 62) | p.used else p.used;
+    }
+
+    fn fits(t: *const Textures, class: u8) bool {
+        const limits = t.limits orelse return true;
+        if (!isBucketPicture(class)) return true;
+        var total = footprint(class, t.depth(class));
+        for (&t.slots) |*slots| {
+            if (!isBucketPicture(slots.class) or large(slots.class) != large(class)) continue;
+            total += footprint(slots.class, slots.layers);
+        }
+        return total <= limits[@intFromBool(large(class))];
+    }
+
+    fn vacate(t: *Textures, class: u8) ?Place {
+        for (&t.slots) |*slots| {
+            if (slots.class == class and slots.live < slots.layers) return null;
+        }
+        while (!t.fits(class)) {
+            var chosen: ?[]const u8 = null;
+            var least: u64 = std.math.maxInt(u64);
+            var entries = t.pictures.iterator();
+            while (entries.next()) |e| {
+                const p = e.value_ptr;
+                const held = t.slots[p.texture].class;
+                if (!isBucketPicture(held) or large(held) != large(class)) continue;
+                if (!p.ready or t.inUse(p.seen, 1)) continue;
+                const value = t.rank(p);
+                if (value >= least) continue;
+                least = value;
+                chosen = e.key_ptr.*;
+            }
+            const key = chosen orelse return null;
+            const p = t.pictures.getPtr(key).?;
+            const place: Place = .{ .texture = p.texture, .layer = p.layer };
+            if (t.slots[place.texture].class != class) {
+                t.drop(key);
+                continue;
+            }
+            t.gpa.free(t.pictures.fetchRemove(key).?.key);
+            return place;
+        }
+        return null;
+    }
+
+    pub fn start(t: *Textures) void {
+        if (t.running) return;
+        t.running = true;
+        t.uploaded = 0;
+    }
+
+    pub fn arrange(t: *Textures, busy: bool) void {
+        var at = t.uploads.items.len;
+        while (at > 0) {
+            at -= 1;
+            const u = &t.uploads.items[at];
+            const key = u.key orelse continue;
+            const p = t.pictures.getPtr(key).?;
+            const shown = t.inUse(p.seen, 0);
+            const bucket = isBucketPicture(t.slots[u.texture].class);
+            u.shown = if (shown) p.used + 1 else 0;
+            u.waits = t.limits != null and busy and bucket and !shown;
+            if (u.waits and !t.pinned(p)) t.drop(key);
+        }
+        std.sort.block(Upload, t.uploads.items, {}, newer);
+    }
+
+    pub fn due(t: *Textures, key: []const u8) ?usize {
+        const entry = t.pictures.getEntry(key) orelse return null;
+        const owned = entry.key_ptr.*;
+        if (t.limits != null) {
+            entry.value_ptr.seen[t.building] = t.builds[t.building];
+            t.hold(entry.value_ptr.texture, t.building);
+        }
+        const at = for (t.uploads.items, 0..) |u, index| {
+            if (u.key != null and u.key.?.ptr == owned.ptr) break index;
+        } else return null;
+        const u = t.uploads.items[at];
+        if (!u.immediate and deferred(t.uploaded, u.bytes.len)) return null;
+        return at;
+    }
+
+    pub fn sent(t: *Textures, u: Upload) void {
+        t.uploaded += u.bytes.len;
+        t.heap(u.key != null).free(u.bytes);
+        const key = u.key orelse return;
+        t.pictures.getPtr(key).?.ready = true;
+    }
+
+    pub fn glyph(t: *const Textures, id: u32) ?Place {
+        const place = placeOf(id);
+        if (place.texture >= pipes.arrays) return null;
+        const slots = t.slots[place.texture];
+        const class = if (id & colored_page != 0) color_glyphs else glyphs;
+        if (slots.class != class or place.layer >= slots.count) return null;
+        if (std.mem.findScalar(u16, slots.free.items, place.layer) != null) return null;
+        return place;
+    }
+
+    fn inUse(t: *const Textures, seen: [scene_ids]u64, slack: u64) bool {
+        for (seen, t.builds) |at, build| if (at != 0 and at + slack >= build) return true;
+        return false;
+    }
+
+    pub fn path(
+        t: *Textures,
+        value: zui.Path,
+        scale: [2]f32,
+        part: vector.Part,
+        scene: u5,
+    ) Allocator.Error!?Spot {
+        var h = std.hash.Wyhash.init(@backingInt(part));
+        if (value.id == 0) model.feed(&h, .{ value.commands, value.rule });
+        model.feed(&h, value.id);
+        if (part == .stroke) {
+            const s = value.stroke.?;
+            model.feed(&h, .{ s.width, s.join, s.cap });
+        }
+        model.feed(&h, [2]f32{ @round(scale[0] * 64), @round(scale[1] * 64) });
+        const key = h.final();
+        if (t.paths.get(key)) |kept| {
+            if (!t.slots[kept.texture].stale) {
+                t.hold(kept.texture, scene);
+                return kept;
+            }
+        }
+        try t.paths.ensureUnusedCapacity(t.gpa, 1);
+        const spot = try t.rasterize(value, scale, part) orelse t.paths.get(key) orelse return null;
+        t.paths.putAssumeCapacity(key, spot);
+        t.hold(spot.texture, scene);
+        return spot;
+    }
+
+    pub fn hold(t: *Textures, texture: u8, scene: u5) void {
+        t.slots[texture].seen[scene] = t.builds[scene];
+    }
+
+    pub fn holdPicture(t: *Textures, texture: u8, layer: u16, scene: u5) void {
+        if (t.limits == null) return;
+        t.hold(texture, scene);
+        var all = t.pictures.valueIterator();
+        while (all.next()) |p| {
+            if (p.texture == texture and p.layer == layer) p.seen[scene] = t.builds[scene];
+        }
+    }
+
+    fn rasterize(t: *Textures, value: zui.Path, scale: [2]f32, part: vector.Part) !?Spot {
+        const made = t.raster.render(t.gpa, value, scale, part) catch |err| {
+            return if (err == error.OutOfMemory) error.OutOfMemory else null;
+        };
+        const mask = made orelse return null;
+        errdefer t.gpa.free(mask.pixels);
+        const spot = t.shelve(mask) orelse {
+            t.gpa.free(mask.pixels);
+            return null;
+        };
+        try t.uploads.ensureUnusedCapacity(t.gpa, 1);
+        const upload: Upload = .{
+            .texture = spot.texture,
+            .layer = spot.layer,
+            .x = spot.x,
+            .y = spot.y,
+            .width = mask.width,
+            .height = mask.height,
+            .row = mask.width,
+            .bytes = mask.pixels,
+        };
+        t.uploads.appendAssumeCapacity(upload);
+        return spot;
+    }
+
+    fn shelve(t: *Textures, mask: vector.Mask) ?Spot {
+        const side = zui.glyph_side;
+        const shelf = &t.shelf;
+        if (shelf.x + mask.width + 1 > side) {
+            shelf.x = 0;
+            shelf.y += shelf.row;
+            shelf.row = 0;
+        }
+        if (shelf.place == null or shelf.y + mask.height + 1 > side) {
+            const place = while (true) {
+                if (t.page(paths)) |found| break found;
+                if (!t.evict() and !t.retire()) return null;
+                shelf.* = .{};
+            };
+            shelf.* = .{ .place = place };
+        }
+        const spot: Spot = .{
+            .texture = shelf.place.?.texture,
+            .layer = shelf.place.?.layer,
+            .x = @intCast(shelf.x),
+            .y = @intCast(shelf.y),
+            .width = @intCast(mask.width),
+            .height = @intCast(mask.height),
+            .origin = mask.origin,
+        };
+        shelf.x += mask.width + 1;
+        shelf.row = @max(shelf.row, mask.height + 1);
+        return spot;
+    }
+
+    pub fn page(t: *Textures, class: u8) ?Place {
+        const place = t.claim(class) orelse return null;
+        t.uploads.append(t.gpa, .{ .texture = place.texture, .layer = place.layer }) catch {
+            t.give(place.texture, place.layer);
+            return null;
+        };
+        return place;
+    }
+
+    fn claim(t: *Textures, class: u8) ?Place {
+        var open: ?usize = null;
+        var spare: ?usize = null;
+        var held: usize = 0;
+        var free_slots: usize = 0;
+        for (&t.slots, 0..) |*slots, index| {
+            if (slots.class == empty) {
+                free_slots += 1;
+                if (open == null) open = index;
+            }
+            if (slots.class != class or slots.stale) continue;
+            held += 1;
+            if (slots.live == 0) spare = index;
+            if (slots.live == 0) continue;
+            const layer = slots.take() orelse continue;
+            return .{ .texture = @intCast(index), .layer = layer };
+        }
+        const path_cap: usize = if (free_slots > spare_slots) max_path_chunks else path_chunks;
+        if (class == paths and held >= path_cap and spare == null) return null;
+        const index = spare orelse open orelse return null;
+        const slots = &t.slots[index];
+        if (spare == null) slots.layers = t.depth(class);
+        slots.free.ensureTotalCapacity(t.gpa, slots.layers) catch return null;
+        slots.class = class;
+        return .{ .texture = @intCast(index), .layer = slots.take().? };
+    }
+
+    pub fn needy(t: *const Textures, share: u32) ?u8 {
+        var free: [classes]u32 = @splat(0);
+        var present: [classes]bool = @splat(false);
+        for (t.slots) |slots| {
+            if (slots.class == empty or slots.class >= external_class) continue;
+            if (t.limits != null and large(slots.class)) continue;
+            present[slots.class] = true;
+            free[slots.class] += slots.layers - slots.live;
+        }
+        for (present, free, 0..) |shown, left, class| {
+            if (!shown or class == paths or left * share >= t.depth(@intCast(class))) continue;
+            if (t.fits(@intCast(class))) return @intCast(class);
+        }
+        return null;
+    }
+
+    pub fn depth(t: *const Textures, class: u8) u16 {
+        const k = chunk(class);
+        const limited = t.limits != null and large(class);
+        if (limited and k.levels > 1) return 1;
+        if (!t.lean and !limited) return k.layers;
+        var most: u16 = 0;
+        for (t.slots) |slots| {
+            if (slots.class == class and !slots.stale) most = @max(most, slots.layers);
+        }
+        return @min(if (limited) k.layers / 4 else k.layers, @max(1, most * 2));
+    }
+
+    fn crowded(t: *const Textures, class: u8) bool {
+        if (t.limits == null or !large(class) or chunk(class).levels == 1) return false;
+        var open: usize = 0;
+        for (t.slots) |slots| open += @intFromBool(slots.class == empty);
+        return open <= spare_slots or !t.fits(class);
+    }
+
+    pub fn give(t: *Textures, texture: u8, layer: u16) void {
+        const slots = &t.slots[texture];
+        if (slots.live == 0) return;
+        slots.live -= 1;
+        if (slots.live == 0) return t.clear(texture);
+        t.unqueue(texture, layer);
+        slots.free.appendAssumeCapacity(layer);
+    }
+
+    pub fn clear(t: *Textures, texture: u8) void {
+        t.unqueue(texture, null);
+        var free = t.slots[texture].free;
+        free.clearRetainingCapacity();
+        t.slots[texture] = .{ .free = free };
+        t.surfaces[texture] = .{};
+    }
+
+    pub fn heap(t: *const Textures, keyed: bool) Allocator {
+        return if (keyed and t.lean) std.heap.page_allocator else t.gpa;
+    }
+
+    fn unqueue(t: *Textures, texture: u8, layer: ?u16) void {
+        var kept: usize = 0;
+        for (t.uploads.items) |u| {
+            if (u.texture == texture and (layer == null or u.layer == layer.?)) {
+                t.heap(u.key != null).free(u.bytes);
+                continue;
+            }
+            t.uploads.items[kept] = u;
+            kept += 1;
+        }
+        t.uploads.shrinkRetainingCapacity(kept);
+    }
+
+    fn evict(t: *Textures) bool {
+        for (t.slots, 0..) |slots, index| {
+            if (slots.class != paths or t.inUse(slots.seen, 1)) continue;
+            var entries = t.paths.iterator();
+            while (entries.next()) |e| {
+                if (e.value_ptr.texture == index) t.paths.removeByPtr(e.key_ptr);
+            }
+            t.clear(@intCast(index));
+            return true;
+        }
+        return false;
+    }
+
+    fn retire(t: *Textures) bool {
+        var held: usize = 0;
+        var stale: usize = 0;
+        var open = false;
+        for (t.slots) |slots| {
+            open = open or slots.class == empty;
+            if (slots.class != paths) continue;
+            if (slots.stale) stale += 1 else held += 1;
+        }
+        if (!open or held < path_chunks or stale >= path_chunks) return false;
+        for (&t.slots) |*slots| {
+            if (slots.class == paths) slots.stale = true;
+        }
+        return true;
+    }
+
+    pub fn sweep(t: *Textures) void {
+        while (t.evict()) {}
+        if (t.shelf.place) |place| {
+            if (t.slots[place.texture].class == empty) t.shelf = .{};
+        }
+        for (t.slots, 0..) |slots, index| {
+            if (isBucketPicture(slots.class) and slots.live == 0) {
+                t.clear(@intCast(index));
+            }
+        }
+    }
+
+    pub fn store(t: *Textures, key: []const u8, pixels: zui.Pixels, compressed: bool) !void {
+        const was: ?Picture = if (t.limits != null) t.pictures.get(key) else null;
+        t.drop(key);
+        const block = pixels.format == .bc7;
+        var p = pixels;
+        p.levels = @max(1, p.levels);
+        var need: usize = 0;
+        for (0..p.levels) |level| need += levelBytes(block, p.width, p.height, level);
+        if ((block and !compressed) or p.bytes.len < need) return;
+        const largest = sides[sides.len - 1];
+        while (p.levels > 1 and @max(p.width, p.height) > largest) {
+            p.bytes = p.bytes[levelBytes(block, p.width, p.height, 0)..];
+            p.levels -= 1;
+            p.width = @max(1, p.width >> 1);
+            p.height = @max(1, p.height >> 1);
+        }
+        var halves: u5 = 0;
+        var long = @max(p.width, p.height);
+        while (long > largest) : (halves += 1) long = (long + 1) >> 1;
+        if (block and halves > 0) return;
+        const size = for (sides, 0..) |side, index| {
+            if (long <= side) break index;
+        } else return;
+        const kind = @as(usize, @backingInt(p.format)) * 2 + @intFromBool(!pixels.mips);
+        var class: u8 = @intCast(pictures + kind * sides.len + size);
+        const vacated = t.vacate(class);
+        if (vacated == null and t.crowded(class)) class += sides.len;
+        const place = vacated orelse t.vacate(class) orelse t.claim(class) orelse return;
+        if (chunk(class).levels == 1) p.bytes = p.bytes[0..levelBytes(block, p.width, p.height, 0)];
+        t.slots[place.texture].used = t.frame;
+        errdefer t.give(place.texture, place.layer);
+        const mem = t.heap(true);
+        const first = levelBytes(false, p.width + 1, p.height + 1, 1);
+        var bytes = try mem.alloc(u8, if (halves == 0) p.bytes.len else first);
+        errdefer mem.free(bytes);
+        if (halves == 0) @memcpy(bytes, p.bytes);
+        var from: []const u8 = p.bytes;
+        for (0..halves) |_| {
+            const wide = @max(1, (p.width + 1) >> 1);
+            const high = @max(1, (p.height + 1) >> 1);
+            for (0..high) |y| {
+                const rows = [2]usize{ 2 * y, @min(2 * y + 1, p.height - 1) };
+                for (0..wide) |x| {
+                    const columns = [2]usize{ 2 * x, @min(2 * x + 1, p.width - 1) };
+                    var sum: @Vector(4, u16) = @splat(2);
+                    for (0..4) |corner| {
+                        const at = (rows[corner / 2] * p.width + columns[corner % 2]) * 4;
+                        const texel: @Vector(4, u8) = from[at..][0..4].*;
+                        sum += @as(@Vector(4, u16), @intCast(texel));
+                    }
+                    const mean: @Vector(4, u8) = @intCast(sum / @as(@Vector(4, u16), @splat(4)));
+                    bytes[(y * wide + x) * 4 ..][0..4].* = mean;
+                }
+            }
+            from = bytes;
+            p.width = wide;
+            p.height = high;
+        }
+        if (halves > 1) bytes = try mem.realloc(bytes, levelBytes(false, p.width, p.height, 0));
+        const owned = try t.gpa.dupe(u8, key);
+        errdefer t.gpa.free(owned);
+        var entry: Picture = .{
+            .texture = place.texture,
+            .layer = place.layer,
+            .width = p.width,
+            .height = p.height,
+            .side = sides[size],
+            .used = t.frame,
+            .levels = @intCast(@max(1, @min(p.levels, chunk(class).levels))),
+        };
+        if (was) |old| {
+            entry.seen = old.seen;
+            entry.home = old.home;
+            for (&t.slots[place.texture].seen, old.seen) |*to, past| to.* = @max(to.*, past);
+        }
+        entry.seen[t.building] = t.builds[t.building];
+        t.hold(place.texture, t.building);
+        try t.uploads.ensureUnusedCapacity(t.gpa, 1);
+        try t.pictures.put(t.gpa, owned, entry);
+        const upload: Upload = .{
+            .texture = place.texture,
+            .layer = place.layer,
+            .width = p.width,
+            .height = p.height,
+            .levels = entry.levels,
+            .row = p.width * 4,
+            .bytes = bytes,
+            .key = owned,
+            .shown = 0,
+        };
+        t.uploads.appendAssumeCapacity(upload);
+    }
+
+    pub fn storeFullRes(
+        t: *Textures,
+        key: []const u8,
+        pixels: zui.Pixels,
+        opts: surf.SurfaceOptions,
+        max_dim: u32,
+    ) !void {
+        if (comptime !features.active.surfaces) return;
+        if (pixels.format != .rgba8) return;
+        if (!surf.validateDimensions(pixels.width, pixels.height, max_dim)) return;
+        const need = surf.expectedRgbaBytes(pixels.width, pixels.height);
+        if (pixels.bytes.len < need) return;
+        if (opts.streaming) {
+            if (t.pictures.getPtr(key)) |existing| {
+                const idx = existing.texture;
+                const info = &t.surfaces[idx];
+                if (t.slots[idx].class == surface_class and
+                    info.width == pixels.width and info.height == pixels.height)
+                {
+                    const layer = info.nextLayer();
+                    t.unqueue(idx, layer);
+                    const mem = t.heap(true);
+                    const bytes = try mem.dupe(u8, pixels.bytes[0..need]);
+                    errdefer mem.free(bytes);
+                    existing.layer = layer;
+                    const owned = t.pictures.getEntry(key).?.key_ptr.*;
+                    try t.uploads.append(t.gpa, .{
+                        .texture = idx,
+                        .layer = layer,
+                        .width = pixels.width,
+                        .height = pixels.height,
+                        .levels = 1,
+                        .row = pixels.width * 4,
+                        .bytes = bytes,
+                        .key = owned,
+                        .shown = std.math.maxInt(u64),
+                        .immediate = true,
+                    });
+                    return;
+                }
+            }
+        }
+        t.drop(key);
+        const idx: u8 = for (t.slots, 0..) |slots, at| {
+            if (slots.class == empty) break @intCast(at);
+        } else return;
+        const layers: u16 = if (opts.streaming and opts.double_buffered) 2 else 1;
+        t.slots[idx].class = surface_class;
+        t.slots[idx].layers = layers;
+        t.slots[idx].count = layers;
+        t.slots[idx].live = layers;
+        t.slots[idx].used = t.frame;
+        t.surfaces[idx] = .{
+            .width = pixels.width,
+            .height = pixels.height,
+            .streaming = opts.streaming,
+            .layers = layers,
+            .active_layer = 0,
+        };
+        errdefer t.clear(idx);
+        const mem = t.heap(true);
+        const bytes = try mem.dupe(u8, pixels.bytes[0..need]);
+        errdefer mem.free(bytes);
+        const owned = try t.gpa.dupe(u8, key);
+        errdefer t.gpa.free(owned);
+        const entry: Picture = .{
+            .texture = idx,
+            .layer = 0,
+            .width = pixels.width,
+            .height = pixels.height,
+            .side = pixels.width,
+            .tex_h = pixels.height,
+            .levels = 1,
+        };
+        try t.uploads.ensureUnusedCapacity(t.gpa, 1);
+        try t.pictures.put(t.gpa, owned, entry);
+        t.uploads.appendAssumeCapacity(.{
+            .texture = idx,
+            .layer = 0,
+            .width = pixels.width,
+            .height = pixels.height,
+            .levels = 1,
+            .row = pixels.width * 4,
+            .bytes = bytes,
+            .key = owned,
+            .shown = if (opts.streaming) std.math.maxInt(u64) else 0,
+            .immediate = opts.streaming,
+        });
+    }
+
+    pub fn attachExternal(t: *Textures, key: []const u8, width: u32, height: u32) !?u8 {
+        if (comptime !features.active.external_import) return null;
+        t.drop(key);
+        const idx: u8 = for (t.slots, 0..) |slots, at| {
+            if (slots.class == empty) break @intCast(at);
+        } else return null;
+        t.slots[idx].class = external_class;
+        t.slots[idx].layers = 1;
+        t.slots[idx].count = 1;
+        t.slots[idx].live = 1;
+        t.slots[idx].used = t.frame;
+        t.surfaces[idx] = .{
+            .width = width,
+            .height = height,
+            .external = true,
+            .layers = 1,
+        };
+        errdefer t.clear(idx);
+        const owned = try t.gpa.dupe(u8, key);
+        errdefer t.gpa.free(owned);
+        try t.pictures.put(t.gpa, owned, .{
+            .texture = idx,
+            .layer = 0,
+            .width = width,
+            .height = height,
+            .side = width,
+            .tex_h = height,
+            .levels = 1,
+            .ready = true,
+        });
+        return idx;
+    }
+
+    pub fn drop(t: *Textures, key: []const u8) void {
+        const entry = t.pictures.fetchRemove(key) orelse return;
+        const class = t.slots[entry.value.texture].class;
+        if (class == surface_class or class == external_class) {
+            t.clear(entry.value.texture);
+        } else {
+            t.give(entry.value.texture, entry.value.layer);
+        }
+        t.gpa.free(entry.key);
+    }
+
+    pub fn trim(t: *Textures, limit_bytes: u64) void {
+        var total: u64 = 0;
+        for (t.slots) |slots| {
+            if (isBucketPicture(slots.class)) total += t.bulk(slots);
+        }
+        while (total > limit_bytes) {
+            var chosen: ?usize = null;
+            var least: u64 = std.math.maxInt(u64);
+            var ranks: [pipes.arrays]u64 = @splat(0);
+            var all = t.pictures.valueIterator();
+            while (all.next()) |p| ranks[p.texture] = @max(ranks[p.texture], t.rank(p));
+            for (t.slots, ranks, 0..) |slots, kept, index| {
+                if (!isBucketPicture(slots.class)) continue;
+                if (t.inUse(slots.seen, 0)) continue;
+                const spare = @as(u64, @intFromBool(slots.live == 0)) << 63;
+                const value = spare | @max(slots.used, kept);
+                if (value >= least) continue;
+                least = value;
+                chosen = index;
+            }
+            const index = chosen orelse return;
+            const was = t.bulk(t.slots[index]);
+            var keys: [depths[0]][]const u8 = undefined;
+            var count: usize = 0;
+            var entries = t.pictures.iterator();
+            while (entries.next()) |e| {
+                if (e.value_ptr.texture != index or count == keys.len) continue;
+                keys[count] = e.key_ptr.*;
+                count += 1;
+            }
+            if (count == 0 and t.slots[index].live > 0) return;
+            for (keys[0..count]) |key| t.drop(key);
+            if (t.slots[index].live == 0) t.clear(@intCast(index));
+            if (t.slots[index].class == empty) total -= was;
+        }
+    }
+
+    fn bulk(t: *const Textures, slots: Slots) u64 {
+        return if (t.limits == null) weight(slots) else footprint(slots.class, slots.layers);
+    }
+
+    pub fn pending(t: *const Textures) bool {
+        for (t.uploads.items) |u| if (u.key != null) return true;
+        return false;
+    }
+};
+
+pub fn isBucketPicture(class: u8) bool {
+    return class >= pictures and class < external_class;
+}
+
+fn large(class: u8) bool {
+    return isBucketPicture(class) and chunk(class).side > sides[0];
+}
+
+pub fn footprint(class: u8, layers: u16) u64 {
+    const k = chunk(class);
+    const tile: u32 = if (k.block) 256 else 128;
+    var tiles: u64 = 0;
+    for (0..k.levels) |level| {
+        const across = (k.side >> @intCast(level)) / tile;
+        tiles += @max(1, across * across);
+        if (across == 0) break;
+    }
+    return (tiles << 16) * layers;
+}
+
+pub fn weight(slots: Slots) u64 {
+    if (slots.class >= external_class) return 0;
+    const k = chunk(slots.class);
+    var texels = @as(u64, k.side) * k.side * slots.layers;
+    if (k.levels > 1) texels = texels * 4 / 3;
+    return if (k.block) texels else texels * 4;
+}
+
+pub fn levelBytes(block: bool, width: u32, height: u32, level: usize) u32 {
+    const shift: u5 = @intCast(level);
+    if (block) return blocks(width >> shift) * blocks(height >> shift) * 16;
+    return @max(1, width >> shift) * @max(1, height >> shift) * 4;
+}
+
+pub fn deferred(done: u64, bytes: u64) bool {
+    return done > 0 and done + bytes > upload_bytes;
+}
+
+pub fn blocks(size: u32) u32 {
+    return (@max(1, size) + 3) / 4;
+}
+
+pub fn placeOf(page: u32) Place {
+    return .{ .texture = @truncate(page >> 16), .layer = @truncate(page) };
+}
+
+pub fn texelBytes(class: u8) u32 {
+    return if (class == glyphs or class == paths) 1 else 4;
+}
+
+test "a picture stored after the last build stays through arrange and trim until the next build" {
+    var t = try Textures.init(std.testing.allocator);
+    defer t.deinit();
+    t.limits = .{ 3 << 23, 1 << 22 };
+    const bytes = try std.testing.allocator.alloc(u8, 256 * 256 * 4);
+    defer std.testing.allocator.free(bytes);
+    @memset(bytes, 0);
+    const pixels: zui.Pixels = .{ .format = .rgba8, .width = 256, .height = 256, .bytes = bytes };
+    try t.store("drawn", pixels, false);
+    t.builds[0] += 1;
+    _ = t.picture("drawn", 0);
+    try t.store("late", pixels, false);
+    t.arrange(true);
+    t.trim(0);
+    try std.testing.expect(t.pictures.get("late") != null and t.pictures.get("drawn") != null);
+    try std.testing.expectEqual(2, t.uploads.items.len);
+    t.builds[0] += 1;
+    _ = t.picture("drawn", 0);
+    t.trim(0);
+    try std.testing.expect(t.pictures.get("late") == null and t.pictures.get("drawn") != null);
+}
+
+test "80 covers of 256 px on screen stay stored, and those past the limit or the slots lose mips" {
+    const bytes = try std.testing.allocator.alloc(u8, 256 * 256 * 4);
+    defer std.testing.allocator.free(bytes);
+    @memset(bytes, 0);
+    const pixels: zui.Pixels = .{ .format = .rgba8, .width = 256, .height = 256, .bytes = bytes };
+    const limits = [2][2]u64{ .{ 3 << 23, 1 << 22 }, .{ 3 << 23, 1 << 40 } };
+    for (limits, [2]usize{ 70, 24 }, [2]u64{ 24_641_536, 30_146_560 }) |limit, flats, bulk| {
+        var t = try Textures.init(std.testing.allocator);
+        defer t.deinit();
+        t.limits = limit;
+        var name: [2]u8 = undefined;
+        for (0..80) |at| {
+            const key = try std.fmt.bufPrint(&name, "{d}", .{at});
+            try t.store(key, pixels, false);
+            try std.testing.expect(t.pictures.contains(key));
+            t.arrange(true);
+            for (t.uploads.items) |u| t.sent(u);
+            t.uploads.clearRetainingCapacity();
+            t.trim(limit[0] + limit[1]);
+            try std.testing.expectEqual(at + 1, t.pictures.count());
+            if (at % 4 < 3) continue;
+            t.builds[0] += 1;
+            for (0..at + 1) |shown| {
+                const drawn = try std.fmt.bufPrint(&name, "{d}", .{shown});
+                try std.testing.expect(t.picture(drawn, 0) != null);
+            }
+        }
+        t.builds[0] += 1;
+        var flat: usize = 0;
+        var all = t.pictures.iterator();
+        while (all.next()) |e| {
+            _ = t.picture(e.key_ptr.*, 0);
+            const one = chunk(t.slots[e.value_ptr.texture].class).levels == 1;
+            flat += @intFromBool(one and e.value_ptr.levels == 1);
+        }
+        t.trim(0);
+        var held: u64 = 0;
+        for (t.slots) |slots| {
+            if (isBucketPicture(slots.class)) held += footprint(slots.class, slots.layers);
+        }
+        try std.testing.expectEqual(80, t.pictures.count());
+        try std.testing.expectEqual(flats, flat);
+        try std.testing.expectEqual(bulk, held);
+        for (0..80 - flats) |at| t.drop(try std.fmt.bufPrint(&name, "{d}", .{at}));
+        t.trim(0);
+        try std.testing.expectEqual(flats, t.pictures.count());
+        try std.testing.expectEqual(0, t.uploads.items.len);
+    }
+}

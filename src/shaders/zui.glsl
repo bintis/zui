@@ -24,6 +24,7 @@ const uint kind_shadow = 1u;
 const uint kind_mask = 2u;
 const uint flag_gradient = 1u;
 const uint flag_colored = 2u;
+const uint flag_faded = 4u;
 
 struct Instance {
     vec4 rect;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const vk = @import("vulkan");
+const zui = @import("../root.zig");
 const gpu = @import("device.zig");
 const system = @import("window_system.zig");
 const exporting = @import("export.zig");
@@ -12,6 +13,7 @@ const allocator = std.heap.c_allocator;
 pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
+const part_limit = 256 << 10;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
 const attachment = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -55,6 +57,7 @@ pub const Image = struct {
     levels: u32 = 1,
     layout: Layout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
     footprint: u64 = 0,
+    part: ?u64 = null,
 
     pub fn create(
         device: *Device,
@@ -73,6 +76,24 @@ pub const Image = struct {
         extra: Extra,
     ) !Image {
         const d = &device.d;
+        var image: Image = .{};
+        const needs = try image.form(device, shape, format, usage, extra);
+        errdefer d.vkDestroyImage(device.handle, image.handle, null);
+        image.memory = try device.allocate(needs, memory_kinds[1], extra.memory);
+        errdefer d.vkFreeMemory(device.handle, image.memory, null);
+        try image.bind(device, format, shape.array);
+        return image;
+    }
+
+    fn form(
+        image: *Image,
+        device: *Device,
+        shape: Shape,
+        format: vk.VkFormat,
+        usage: vk.VkImageUsageFlags,
+        extra: Extra,
+    ) !vk.VkMemoryRequirements {
+        const d = &device.d;
         const info = vk.VkImageCreateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
             .pNext = extra.image,
@@ -87,38 +108,65 @@ pub const Image = struct {
             .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
             .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
         };
-        var image = Image{
+        image.* = .{
             .width = shape.width,
             .height = shape.height,
             .layers = shape.layers,
             .levels = shape.levels,
         };
         try check(d.vkCreateImage(device.handle, &info, null, &image.handle));
-        errdefer d.vkDestroyImage(device.handle, image.handle, null);
         var needs: vk.VkMemoryRequirements = undefined;
         d.vkGetImageMemoryRequirements(device.handle, image.handle, &needs);
         image.footprint = needs.size;
-        image.memory = try device.allocate(needs, memory_kinds[1], extra.memory);
-        errdefer d.vkFreeMemory(device.handle, image.memory, null);
-        try check(d.vkBindImageMemory(device.handle, image.handle, image.memory, 0));
+        return needs;
+    }
+
+    fn bind(image: *Image, device: *Device, format: vk.VkFormat, array: bool) !void {
+        const d = &device.d;
+        const at = image.part orelse 0;
+        try check(d.vkBindImageMemory(device.handle, image.handle, image.memory, at));
         const view_info = vk.VkImageViewCreateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = image.handle,
-            .viewType = views[@intFromBool(shape.array)],
+            .viewType = views[@intFromBool(array)],
             .format = format,
             .subresourceRange = subrange(0, image.levels, 0, image.layers),
         };
         try check(d.vkCreateImageView(device.handle, &view_info, null, &image.view));
-        return image;
     }
 
     pub fn destroy(self: *Image, device: *Device) void {
         if (self.view != null) device.d.vkDestroyImageView(device.handle, self.view, null);
         if (self.memory != null) {
             device.d.vkDestroyImage(device.handle, self.handle, null);
-            device.d.vkFreeMemory(device.handle, self.memory, null);
+            if (self.part == null) device.d.vkFreeMemory(device.handle, self.memory, null);
         }
         self.* = .{};
+    }
+};
+
+const Part = struct { at: u64, end: u64 };
+
+pub const Block = struct {
+    memory: vk.VkDeviceMemory,
+    size: u64,
+    parts: std.ArrayList(Part) = .empty,
+
+    fn take(block: *Block, needs: vk.VkMemoryRequirements) !?u64 {
+        var at: u64 = 0;
+        const index = for (block.parts.items, 0..) |part, n| {
+            if (at + needs.size <= part.at) break n;
+            at = std.mem.alignForward(u64, part.end, needs.alignment);
+        } else block.parts.items.len;
+        if (at + needs.size > block.size) return null;
+        try block.parts.insert(allocator, index, .{ .at = at, .end = at + needs.size });
+        return at;
+    }
+
+    pub fn spare(block: Block) u64 {
+        var left = block.size;
+        for (block.parts.items) |part| left -= part.end - part.at;
+        return left;
     }
 };
 
@@ -194,7 +242,7 @@ const Slot = struct {
 
 pub const Shot = struct {
     buffer: Buffer = .{},
-    rects: [16]vk.VkRect2D = undefined,
+    rects: [32]vk.VkRect2D = undefined,
     count: usize = 0,
     bytes: usize = 0,
     slot: usize = 0,
@@ -231,50 +279,93 @@ pub const Target = struct {
     fence: i32 = -1,
     shown: ?u8 = null,
     previous: ?u32 = null,
-    last: [16]vk.VkRect2D = undefined,
+    last: [32]vk.VkRect2D = undefined,
     last_count: usize = 0,
     last_whole: bool = true,
-    damage: [16]vk.VkRect2D = undefined,
+    damage: [32]vk.VkRect2D = undefined,
     damaged: usize = 0,
     whole: bool = true,
     shots: [3]Shot = @splat(.{}),
     shot: usize = 0,
     unread: usize = 0,
     tapping: bool = false,
+    blocks: std.ArrayList(Block) = .empty,
 
     pub fn addDamage(self: *Target, raw: [4]i32) void {
-        const wide: i32 = @intCast(self.width);
-        const high: i32 = @intCast(self.height);
-        const left = std.math.clamp(raw[0], 0, wide);
-        const top = std.math.clamp(raw[1], 0, high);
-        const right = std.math.clamp(raw[2], left, wide);
-        const bottom = std.math.clamp(raw[3], top, high);
-        if (self.whole or right == left or bottom == top) return;
-        var box = [4]i32{ left, top, right, bottom };
+        self.admit(self.fit(raw), true);
+    }
+
+    pub fn holds(self: *const Target, raw: [4]i32) bool {
+        var rest = self.fit(raw);
+        for (self.damage[0..self.damaged]) |held| {
+            if (rest.area() == 0) break;
+            rest = cut(rest, boxOf(held)) orelse rest;
+        }
+        return self.whole or rest.area() == 0;
+    }
+
+    pub fn complete(self: *Target, raw: [4]i32) bool {
+        const box = self.fit(raw);
+        for (self.damage[0..self.damaged]) |held| {
+            const common = box.overlap(boxOf(held)).area();
+            if (common == 0 or common == box.area()) continue;
+            self.admit(box, false);
+            return true;
+        }
+        return false;
+    }
+
+    fn fit(self: *const Target, raw: [4]i32) zui.Region {
+        const screen: zui.Region = .{ .w = @intCast(self.width), .h = @intCast(self.height) };
+        return zui.Region.edges(raw).overlap(screen);
+    }
+
+    fn admit(self: *Target, new: zui.Region, cuts: bool) void {
+        if (self.whole or new.area() == 0) return;
+        var box = new;
         var at: usize = 0;
         while (at < self.damaged) {
-            const x = self.damage[at].offset.x;
-            const y = self.damage[at].offset.y;
-            const far_x = x + @as(i32, @intCast(self.damage[at].extent.width));
-            const far_y = y + @as(i32, @intCast(self.damage[at].extent.height));
-            if (x >= box[2] or box[0] >= far_x or y >= box[3] or box[1] >= far_y) {
+            const held = boxOf(self.damage[at]);
+            const common = box.overlap(held).area();
+            const both = box.join(held);
+            const waste = both.area() + common - box.area() - held.area();
+            const little = !cuts or waste * 4 <= @min(box.area(), held.area());
+            if (common == 0) {
                 at += 1;
-                continue;
+            } else if (if (little) null else cut(box, held)) |rest| {
+                box = rest;
+            } else if (if (little) null else cut(held, box)) |rest| {
+                self.damage[at] = regionOf(rest);
+            } else {
+                box = both;
+                self.damaged -= 1;
+                self.damage[at] = self.damage[self.damaged];
+                at = 0;
             }
-            box = .{ @min(box[0], x), @min(box[1], y), @max(box[2], far_x), @max(box[3], far_y) };
-            self.damaged -= 1;
-            self.damage[at] = self.damage[self.damaged];
-            at = 0;
         }
-        if (self.damaged == self.damage.len) {
-            self.whole = true;
+        const most = self.damage.len;
+        if (self.damaged < most) {
+            self.damage[self.damaged] = regionOf(box);
+            self.damaged += 1;
             return;
         }
-        self.damage[self.damaged] = .{
-            .offset = .{ .x = box[0], .y = box[1] },
-            .extent = .{ .width = @intCast(box[2] - box[0]), .height = @intCast(box[3] - box[1]) },
+        var pair = [2]usize{ 0, most };
+        var least: i64 = std.math.maxInt(i64);
+        var joined = box;
+        for (0..most) |i| for (i + 1..most + 1) |j| {
+            const a = boxOf(self.damage[i]);
+            const b = if (j < most) boxOf(self.damage[j]) else box;
+            const both = a.join(b);
+            const added = both.area() - a.area() - b.area();
+            if (added >= least) continue;
+            least = added;
+            pair = .{ i, j };
+            joined = both;
         };
-        self.damaged += 1;
+        if (pair[1] < most) self.damage[pair[1]] = regionOf(box);
+        self.damaged -= 1;
+        self.damage[pair[0]] = self.damage[self.damaged];
+        self.admit(joined, cuts);
     }
 
     pub fn changed(self: *const Target) bool {
@@ -376,6 +467,11 @@ pub const Target = struct {
         for (&self.shots) |*shot| shot.buffer.destroy(device);
         d.vkDestroyQueryPool(device.handle, self.timer, null);
         if (self.exports.len == 0) self.canvas.destroy(device);
+        for (self.blocks.items) |*block| {
+            d.vkFreeMemory(device.handle, block.memory, null);
+            block.parts.deinit(allocator);
+        }
+        self.blocks.deinit(allocator);
         for (self.finished) |semaphore| d.vkDestroySemaphore(device.handle, semaphore, null);
         self.destroyFrames();
         for (self.exports) |*b| b.destroy(device);
@@ -424,11 +520,76 @@ pub const Target = struct {
             inline .image, .buffer => |object| {
                 var owned = object;
                 owned.destroy(self.device);
+                if (comptime @TypeOf(object) == Image) self.vacate(object);
             },
             .set => |set| self.device.pipelines.?.free(set),
             .swapchain => |chain| d.vkDestroySwapchainKHR(handle, chain, null),
             .semaphore => |semaphore| d.vkDestroySemaphore(handle, semaphore, null),
         }
+    }
+
+    pub fn stock(
+        self: *Target,
+        shapes: []const Shape,
+        usage: vk.VkImageUsageFlags,
+        out: []Image,
+    ) !void {
+        const device = self.device;
+        const d = &device.d;
+        const format = gpu.color_format;
+        @memset(out, .{});
+        errdefer for (out) |image| {
+            if (image.memory == null) d.vkDestroyImage(device.handle, image.handle, null);
+            self.destroy(.{ .image = image });
+        };
+        var total: u64 = 0;
+        var needs: vk.VkMemoryRequirements = undefined;
+        for (shapes, out) |shape, *image| {
+            needs = try image.form(device, shape, format, usage, .{});
+            if (needs.size > part_limit) {
+                image.memory = try device.allocate(needs, memory_kinds[1], null);
+            } else if (!try self.place(image, needs)) {
+                total = std.mem.alignForward(u64, total, needs.alignment) + needs.size;
+            }
+        }
+        if (total > 0) {
+            try self.blocks.ensureUnusedCapacity(allocator, 1);
+            needs.size = total;
+            const memory = try device.allocate(needs, memory_kinds[1], null);
+            self.blocks.appendAssumeCapacity(.{ .memory = memory, .size = total });
+        }
+        for (out) |*image| {
+            if (image.memory == null) {
+                d.vkGetImageMemoryRequirements(device.handle, image.handle, &needs);
+                if (!try self.place(image, needs)) return error.VulkanFailed;
+            }
+            try image.bind(device, format, false);
+        }
+    }
+
+    fn place(self: *Target, image: *Image, needs: vk.VkMemoryRequirements) !bool {
+        for (self.blocks.items) |*block| {
+            image.part = try block.take(needs) orelse continue;
+            image.memory = block.memory;
+            return true;
+        }
+        return false;
+    }
+
+    fn vacate(self: *Target, image: Image) void {
+        const at = image.part orelse return;
+        const index = for (self.blocks.items, 0..) |block, n| {
+            if (block.memory == image.memory) break n;
+        } else return;
+        const parts = &self.blocks.items[index].parts;
+        const gone = for (parts.items, 0..) |part, n| {
+            if (part.at == at) break n;
+        } else return;
+        _ = parts.orderedRemove(gone);
+        if (parts.items.len > 0) return;
+        parts.deinit(allocator);
+        _ = self.blocks.swapRemove(index);
+        self.device.d.vkFreeMemory(self.device.handle, image.memory, null);
     }
 
     pub fn hold(self: *Target, count: usize) !void {
@@ -528,7 +689,7 @@ pub const Target = struct {
         const whole = [1]vk.VkRect2D{.{ .offset = .{ .x = 0, .y = 0 }, .extent = size }};
         const lost = count == 0 or self.unread == self.shots.len;
         const boxes = if (lost) whole[0..] else self.damage[0..count];
-        var regions: [16]vk.VkBufferImageCopy = undefined;
+        var regions: [32]vk.VkBufferImageCopy = undefined;
         var bytes: usize = 0;
         for (boxes, regions[0..boxes.len]) |box, *region| {
             const extent = box.extent;
@@ -678,7 +839,7 @@ pub const Target = struct {
         const size: vk.VkExtent2D = .{ .width = self.width, .height = self.height };
         const full = [1]vk.VkRect2D{.{ .offset = .{ .x = 0, .y = 0 }, .extent = size }};
         const boxes = if (self.last_whole) full[0..] else self.last[0..self.last_count];
-        var regions: [16]vk.VkImageCopy = undefined;
+        var regions: [32]vk.VkImageCopy = undefined;
         for (boxes, regions[0..boxes.len]) |box, *region| {
             const corner: vk.VkOffset3D = .{ .x = box.offset.x, .y = box.offset.y, .z = 0 };
             region.* = .{
@@ -794,7 +955,10 @@ pub const Target = struct {
     }
 
     pub fn draw(
-        self: *Target, color: *Image, clear: ?[4]f32, area: vk.VkRect2D,
+        self: *Target,
+        color: *Image,
+        clear: ?[4]f32,
+        area: vk.VkRect2D,
     ) !vk.VkCommandBuffer {
         const device = self.device;
         const buffer = try self.commands();
@@ -805,8 +969,10 @@ pub const Target = struct {
             vk.VK_ATTACHMENT_LOAD_OP_LOAD;
         const color_info = vk.VkRenderingAttachmentInfo{
             .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-            .imageView = color.view, .imageLayout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            .loadOp = op, .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
+            .imageView = color.view,
+            .imageLayout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .loadOp = op,
+            .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
             .clearValue = .{ .color = .{ .float32 = clear orelse @splat(0) } },
         };
         const info = vk.VkRenderingInfo{
@@ -921,7 +1087,7 @@ pub const Target = struct {
         const device = self.device;
         const index = self.current orelse return self.send();
         self.drawn();
-        var rects: [16]vk.VkRectLayerKHR = undefined;
+        var rects: [32]vk.VkRectLayerKHR = undefined;
         const count = if (self.whole) 0 else self.damaged;
         for (self.damage[0..count], rects[0..count]) |box, *shown| {
             shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
@@ -983,6 +1149,39 @@ pub const Target = struct {
 };
 
 const general = vk.VK_IMAGE_LAYOUT_GENERAL;
+
+pub fn boxOf(r: vk.VkRect2D) zui.Region {
+    const w: i32 = @intCast(r.extent.width);
+    const h: i32 = @intCast(r.extent.height);
+    return .{ .x = r.offset.x, .y = r.offset.y, .w = w, .h = h };
+}
+
+pub fn regionOf(b: zui.Region) vk.VkRect2D {
+    return .{
+        .offset = .{ .x = b.x, .y = b.y },
+        .extent = .{ .width = @intCast(b.w), .height = @intCast(b.h) },
+    };
+}
+
+fn cut(a: zui.Region, b: zui.Region) ?zui.Region {
+    const right = a.x + a.w;
+    const bottom = a.y + a.h;
+    const tall = b.y <= a.y and b.y + b.h >= bottom;
+    const wide = b.x <= a.x and b.x + b.w >= right;
+    var rest = a;
+    if (tall and b.x <= a.x) {
+        rest.x = std.math.clamp(b.x + b.w, a.x, right);
+        rest.w = right - rest.x;
+    } else if (tall and b.x + b.w >= right) {
+        rest.w = b.x - a.x;
+    } else if (wide and b.y <= a.y) {
+        rest.y = std.math.clamp(b.y + b.h, a.y, bottom);
+        rest.h = bottom - rest.y;
+    } else if (wide and b.y + b.h >= bottom) {
+        rest.h = b.y - a.y;
+    } else return null;
+    return rest;
+}
 
 pub fn clock() u64 {
     const io = std.Io.Threaded.global_single_threaded.io();
