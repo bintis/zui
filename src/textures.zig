@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const log = std.log.scoped(.zui);
 const zui = @import("root.zig");
 const model = @import("scene.zig");
 const vector = @import("path.zig");
@@ -390,8 +391,9 @@ pub const Textures = struct {
 
     pub fn page(t: *Textures, class: u8) ?Place {
         const place = t.claim(class) orelse return null;
-        t.uploads.append(t.gpa, .{ .texture = place.texture, .layer = place.layer }) catch {
+        t.uploads.append(t.gpa, .{ .texture = place.texture, .layer = place.layer }) catch |err| {
             t.give(place.texture, place.layer);
+            log.warn("page {d}: upload list: {t}", .{ class, err });
             return null;
         };
         return place;

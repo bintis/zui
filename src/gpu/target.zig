@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const log = std.log.scoped(.zui);
 const vk = @import("vulkan");
 const zui = @import("../root.zig");
 const gpu = @import("device.zig");
@@ -490,7 +491,7 @@ pub const Target = struct {
     }
 
     pub fn settle(self: *Target) void {
-        if (self.recording) self.send() catch {};
+        if (self.recording) self.send() catch |err| log.warn("settle: send: {t}", .{err});
         for (&self.slots) |*slot| _ = self.idle(slot, forever) catch false;
     }
 
