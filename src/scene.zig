@@ -234,7 +234,8 @@ pub const Scene = struct {
         for (s.now.nodes.items) |n| s.keeps = s.keeps or n.exit != null;
         try s.sent.resize(s.gpa, (s.now.instances.items.len + 16383) >> 14);
         @memset(s.sent.items, 0);
-        s.fresh = true; s.moved = true;
+        s.fresh = true;
+        s.moved = true;
     }
 
     fn ease(s: *Scene) void {
@@ -304,7 +305,8 @@ pub const Scene = struct {
             const gone = n.tag != 0 and n.exit != null and !s.known(n.tag);
             if (n.leaving and !gone and n.tag != 0) {
                 var home = n.exit.?;
-                home.to = motion.Track.rest(home.property).to; home.from = null;
+                home.to = motion.Track.rest(home.property).to;
+                home.from = null;
                 try starts.append(s.gpa, .{ .tag = n.tag, .motion = home });
             }
             if (!gone) { at += 1; continue; }
@@ -327,13 +329,18 @@ pub const Scene = struct {
                 copy.parent = if (outer) none else part.parent - low + base;
                 const inner = part.frame >= low and part.frame < high;
                 copy.frame = if (inner) part.frame - low + base else base;
-                copy.first = part.first - n.first + shift; copy.end = part.end - n.first + shift;
+                copy.first = part.first - n.first + shift;
+                copy.end = part.end - n.first + shift;
                 copy.item_first = part.item_first - n.item_first + item_shift;
                 copy.item_end = part.item_end - n.item_first + item_shift;
                 copy.depth = part.depth - floor;
-                copy.own = null; copy.bounds = null;
-                copy.mask = null; copy.live = null;
-                copy.delta = identity; copy.leaving = index == at; copy.clip = none;
+                copy.own = null;
+                copy.bounds = null;
+                copy.mask = null;
+                copy.live = null;
+                copy.delta = identity;
+                copy.leaving = index == at;
+                copy.clip = none;
                 if (part.effect != none) {
                     copy.effect = @intCast(now.effects.items.len);
                     try now.effects.append(s.gpa, old.effects.items[part.effect]);
@@ -973,18 +980,23 @@ pub const Scene = struct {
         const size = [2]f32{ @floatFromInt(found.width), @floatFromInt(found.height) };
         var rect = p.rect;
         var crop: Rect = .{ .w = size[0], .h = size[1] };
-        const wide = p.rect.w / size[0]; const high = p.rect.h / size[1];
+        const wide = p.rect.w / size[0];
+        const high = p.rect.h / size[1];
         switch (p.fit) {
             .fill => {},
             .cover => {
                 const ratio = @max(wide, high);
-                crop.w = p.rect.w / ratio; crop.h = p.rect.h / ratio;
-                crop.x = (size[0] - crop.w) / 2; crop.y = (size[1] - crop.h) / 2;
+                crop.w = p.rect.w / ratio;
+                crop.h = p.rect.h / ratio;
+                crop.x = (size[0] - crop.w) / 2;
+                crop.y = (size[1] - crop.h) / 2;
             },
             .contain => {
                 const ratio = @min(wide, high);
-                rect.w = size[0] * ratio; rect.h = size[1] * ratio;
-                rect.x += (p.rect.w - rect.w) / 2; rect.y += (p.rect.h - rect.h) / 2;
+                rect.w = size[0] * ratio;
+                rect.h = size[1] * ratio;
+                rect.x += (p.rect.w - rect.w) / 2;
+                rect.y += (p.rect.h - rect.h) / 2;
             },
         }
         const slot = try s.put(.picture, rect, p.alpha);

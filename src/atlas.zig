@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const log = std.log.scoped(.zui);
 const zui = @import("root.zig");
 const vk = @import("vulkan");
 const tex = @import("textures.zig");
@@ -122,7 +123,7 @@ pub const Atlas = struct {
         a.textures.drop(key);
         if (idx) |i| {
             if (a.textures.slots[i].class == tex.empty and a.held[i] != tex.empty) {
-                a.park(i) catch {};
+                a.park(i) catch |err| log.warn("dropPicture: park {d}: {t}", .{ i, err });
             }
         }
     }
