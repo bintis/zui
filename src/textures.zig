@@ -216,7 +216,7 @@ pub const Textures = struct {
                 const held = t.slots[p.texture].class;
                 if (!isBucketPicture(held) or large(held) != large(class)) continue;
                 if (!p.ready or t.inUse(p.seen, 1)) continue;
-                const value = t.rank(p) | (@as(u64, @intFromBool(held != class)) << 61);
+                const value = t.rank(p);
                 if (value >= least) continue;
                 least = value;
                 chosen = e.key_ptr.*;
