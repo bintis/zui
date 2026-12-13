@@ -1866,7 +1866,7 @@ test "a fading group keeps its cover layer until the fade ends and two builds pa
     const t = &b.atlas.textures;
     const s = b.c.scene(0);
     t.limits = .{ 1 << 23, 2 * tex.footprint(pictures + 2, 1) };
-    for ([_][]const u8{ "popup", "page" }) |key| try square(t, key, 512);
+    for ([_][]const u8{ "popup", "page" }, [_]u32{ 512, 256 }) |key, side| try square(t, key, side);
     const fade: zui.Motion = .{
         .property = .opacity,
         .to = .{ 0, 0 },
