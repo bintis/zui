@@ -154,6 +154,7 @@ pub const Pixels = struct {
     levels: u8 = 1,
     bytes: []const u8,
     mips: bool = true,
+    owner: ?std.mem.Allocator = null,
 };
 pub const glyph_side: u32 = 1024;
 pub const Box = extern struct { x: i32, y: i32, w: u32, h: u32 };

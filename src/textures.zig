@@ -120,6 +120,7 @@ pub const Upload = struct {
     shown: u64 = std.math.maxInt(u64),
     immediate: bool = false,
     waits: bool = false,
+    heap: ?Allocator = null,
 };
 
 fn newer(_: void, a: Upload, b: Upload) bool {
@@ -151,7 +152,7 @@ pub const Textures = struct {
     }
 
     pub fn deinit(t: *Textures) void {
-        for (t.uploads.items) |u| t.heap(u.key != null).free(u.bytes);
+        for (t.uploads.items) |u| (u.heap orelse t.heap(u.key != null)).free(u.bytes);
         t.uploads.deinit(t.gpa);
         var entries = t.pictures.iterator();
         while (entries.next()) |e| t.gpa.free(e.key_ptr.*);
@@ -272,7 +273,7 @@ pub const Textures = struct {
 
     pub fn sent(t: *Textures, u: Upload) void {
         t.uploaded += u.bytes.len;
-        t.heap(u.key != null).free(u.bytes);
+        (u.heap orelse t.heap(u.key != null)).free(u.bytes);
         const key = u.key orelse return;
         t.pictures.getPtr(key).?.ready = true;
     }
@@ -445,20 +446,13 @@ pub const Textures = struct {
     pub fn depth(t: *const Textures, class: u8) u16 {
         const k = chunk(class);
         const limited = t.limits != null and large(class);
-        if (limited and k.levels > 1) return 1;
         if (!t.lean and !limited) return k.layers;
         var most: u16 = 0;
         for (t.slots) |slots| {
             if (slots.class == class and !slots.stale) most = @max(most, slots.layers);
         }
-        return @min(if (limited) k.layers / 4 else k.layers, @max(1, most * 2));
-    }
-
-    fn crowded(t: *const Textures, class: u8) bool {
-        if (t.limits == null or !large(class) or chunk(class).levels == 1) return false;
-        var open: usize = 0;
-        for (t.slots) |slots| open += @intFromBool(slots.class == empty);
-        return open <= spare_slots or !t.fits(class);
+        const per: u64 = if (limited) t.limits.?[1] / footprint(class, 1) else k.layers;
+        return @intCast(@min(k.layers, @max(k.layers / 4, per), @max(1, most * 2)));
     }
 
     pub fn give(t: *Textures, texture: u8, layer: u16) void {
@@ -486,7 +480,7 @@ pub const Textures = struct {
         var kept: usize = 0;
         for (t.uploads.items) |u| {
             if (u.texture == texture and (layer == null or u.layer == layer.?)) {
-                t.heap(u.key != null).free(u.bytes);
+                (u.heap orelse t.heap(u.key != null)).free(u.bytes);
                 continue;
             }
             t.uploads.items[kept] = u;
@@ -537,6 +531,8 @@ pub const Textures = struct {
     }
 
     pub fn store(t: *Textures, key: []const u8, pixels: zui.Pixels, compressed: bool) !void {
+        var kept = false;
+        defer if (pixels.owner) |owner| if (!kept) owner.free(@constCast(pixels.bytes));
         const was: ?Picture = if (t.limits != null) t.pictures.get(key) else null;
         t.drop(key);
         const block = pixels.format == .bc7;
@@ -561,17 +557,20 @@ pub const Textures = struct {
         } else return;
         const kind = @as(usize, @backingInt(p.format)) * 2 + @intFromBool(!pixels.mips);
         var class: u8 = @intCast(pictures + kind * sides.len + size);
-        const vacated = t.vacate(class);
-        if (vacated == null and t.crowded(class)) class += sides.len;
-        const place = vacated orelse t.vacate(class) orelse t.claim(class) orelse return;
+        if (t.limits != null and large(class) and chunk(class).levels > 1) class += sides.len;
+        const place = t.vacate(class) orelse t.claim(class) orelse return;
         if (chunk(class).levels == 1) p.bytes = p.bytes[0..levelBytes(block, p.width, p.height, 0)];
         t.slots[place.texture].used = t.frame;
         errdefer t.give(place.texture, place.layer);
-        const mem = t.heap(true);
+        const adopt = pixels.owner != null and halves == 0 and p.bytes.len == pixels.bytes.len;
+        const mem = if (adopt) pixels.owner.? else t.heap(true);
         const first = levelBytes(false, p.width + 1, p.height + 1, 1);
-        var bytes = try mem.alloc(u8, if (halves == 0) p.bytes.len else first);
-        errdefer mem.free(bytes);
-        if (halves == 0) @memcpy(bytes, p.bytes);
+        var bytes = if (adopt)
+            @constCast(p.bytes)
+        else
+            try mem.alloc(u8, if (halves == 0) p.bytes.len else first);
+        errdefer if (!adopt) mem.free(bytes);
+        if (halves == 0 and !adopt) @memcpy(bytes, p.bytes);
         var from: []const u8 = p.bytes;
         for (0..halves) |_| {
             const wide = @max(1, (p.width + 1) >> 1);
@@ -625,8 +624,10 @@ pub const Textures = struct {
             .bytes = bytes,
             .key = owned,
             .shown = 0,
+            .heap = if (adopt) mem else null,
         };
         t.uploads.appendAssumeCapacity(upload);
+        kept = adopt;
     }
 
     pub fn storeFullRes(
@@ -882,13 +883,40 @@ test "a picture stored after the last build stays through arrange and trim until
     try std.testing.expect(t.pictures.get("late") == null and t.pictures.get("drawn") != null);
 }
 
-test "80 covers of 256 px on screen stay stored, and those past the limit or the slots lose mips" {
+test "a store adopts owned picture bytes and frees owned bytes that it halves" {
+    const gpa = std.testing.allocator;
+    var t = try Textures.init(gpa);
+    defer t.deinit();
+    const kept = try gpa.alloc(u8, 256 * 256 * 4);
+    @memset(kept, 0);
+    try t.store("kept", .{
+        .format = .rgba8,
+        .width = 256,
+        .height = 256,
+        .bytes = kept,
+        .owner = gpa,
+    }, false);
+    try std.testing.expectEqual(kept.ptr, t.uploads.items[0].bytes.ptr);
+    const wide = try gpa.alloc(u8, 4097 * 2 * 4);
+    @memset(wide, 0);
+    try t.store("wide", .{
+        .format = .rgba8,
+        .width = 4097,
+        .height = 2,
+        .bytes = wide,
+        .owner = gpa,
+    }, false);
+    try std.testing.expect(t.uploads.items[1].heap == null);
+    try std.testing.expectEqual(2, t.uploads.items.len);
+}
+
+test "80 covers of 256 px on screen stay stored, and under picture limits none of them has mips" {
     const bytes = try std.testing.allocator.alloc(u8, 256 * 256 * 4);
     defer std.testing.allocator.free(bytes);
     @memset(bytes, 0);
     const pixels: zui.Pixels = .{ .format = .rgba8, .width = 256, .height = 256, .bytes = bytes };
     const limits = [2][2]u64{ .{ 3 << 23, 1 << 22 }, .{ 3 << 23, 1 << 40 } };
-    for (limits, [2]usize{ 70, 24 }, [2]u64{ 24_641_536, 30_146_560 }) |limit, flats, bulk| {
+    for (limits, [2]usize{ 80, 80 }, [2]u64{ 24_903_680, 33_292_288 }) |limit, flats, bulk| {
         var t = try Textures.init(std.testing.allocator);
         defer t.deinit();
         t.limits = limit;

@@ -741,13 +741,7 @@ pub const Canvas = struct {
         const image = &c.atlas.arrays[u.texture];
         try c.target.move(image, write_layout);
         const d = &c.target.device.d;
-        if (u.bytes.len == 0) {
-            const zero: vk.VkClearColorValue = .{ .float32 = .{ 0, 0, 0, 0 } };
-            const range = targets.subrange(0, image.levels, u.layer, 1);
-            const buffer = try c.target.commands();
-            d.vkCmdClearColorImage(buffer, image.handle, write_layout, &zero, 1, &range);
-            return;
-        }
+        if (u.bytes.len == 0) return c.wipe(image, u.layer);
         const class = c.atlas.held[u.texture];
         if (class == tex.surface_class) {
             const span = try c.target.reserve(u.bytes.len, 16);
@@ -764,6 +758,10 @@ pub const Canvas = struct {
             return;
         }
         const k = tex.chunk(class);
+        if (u.key != null and !k.block and (u.width < k.side or u.height < k.side)) {
+            try c.wipe(image, u.layer);
+            try c.guard(transfer, transfer_write, transfer, transfer_access);
+        }
         const span = try c.target.reserve(u.bytes.len, 16);
         @memcpy(span.bytes[0..u.bytes.len], u.bytes);
         var regions: [16]vk.VkBufferImageCopy = undefined;
@@ -790,6 +788,14 @@ pub const Canvas = struct {
         const handle = image.handle;
         d.vkCmdCopyBufferToImage(buffer, span.buffer, handle, write_layout, u.levels, &regions);
         if (u.key != null and !k.block) try c.mips(image, u);
+    }
+
+    fn wipe(c: *Canvas, image: *Image, layer: u32) !void {
+        const zero: vk.VkClearColorValue = .{ .float32 = .{ 0, 0, 0, 0 } };
+        const range = targets.subrange(0, image.levels, layer, 1);
+        const buffer = try c.target.commands();
+        const handle = image.handle;
+        c.target.device.d.vkCmdClearColorImage(buffer, handle, write_layout, &zero, 1, &range);
     }
 
     pub fn mips(c: *Canvas, image: *Image, u: tex.Upload) !void {
