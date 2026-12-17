@@ -25,7 +25,7 @@ const drivers = [_][2][:0]const u8{
 };
 
 pub fn choose() bool {
-    if (builtin.os.tag != .linux) return false;
+    if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return false;
     for ([_][*:0]const u8{ selection, "VK_DRIVER_FILES", "VK_ICD_FILENAMES" }) |name| {
         if (std.c.getenv(name) != null) return false;
     }
@@ -50,6 +50,6 @@ pub fn choose() bool {
 }
 
 pub fn forget() void {
-    if (builtin.os.tag != .linux) return;
+    if (builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
     _ = c.unsetenv(selection);
 }

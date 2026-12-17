@@ -16,6 +16,7 @@ layout(push_constant) uniform Frame {
     uint clip_base;
     uint gradient_base;
     uint motion_base;
+    uint instance_base;
 };
 
 const uint none = 0xffffu;

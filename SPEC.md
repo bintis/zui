@@ -5,7 +5,7 @@
 
 ## 1. 范围（P0）
 
-- 平台：Linux Wayland、Windows（`VK_KHR_win32_surface`）和 macOS（MoltenVK，`VK_EXT_metal_surface`）。三个平台用同一个 Vulkan 后端。平台差异只在 `src/gpu/window_system.zig`。
+- 平台：Linux Wayland、Windows（`VK_KHR_win32_surface`）、macOS 和 iOS（MoltenVK，`VK_EXT_metal_surface`）、Android（`libvulkan.so`，`VK_KHR_android_surface`）。所有平台用同一个 Vulkan 后端。平台差异只在 `src/gpu/window_system.zig`。
 - 内容：Vulkan 设备、实例渲染、纹理数组、路径栅格化、离屏层（边缘渐隐）、`Scene`、组动效、命中测试。
 - 不在 P0：窗口和输入（调用方负责）、文字整形（调用方把字形放进 glyph 页）、BC7 上传路径之外的图片格式、项目动效（只有组动效）。
 
@@ -13,7 +13,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| `build.zig`、`build.zig.zon` | 模块 `zui`（根 `src/root.zig`，`link_libc`），单元测试步骤 `test`。步骤 `check-windows` 把 zui 和它的测试编译到 `x86_64-windows-gnu`，只编译，不运行。步骤 `check-macos` 把它们编译到 `aarch64-macos`，只编译，不运行。步骤 `check` 依赖这两个步骤 |
+| `build.zig`、`build.zig.zon` | 模块 `zui`（根 `src/root.zig`，`link_libc`），单元测试步骤 `test`。步骤 `check-windows` 把 zui 和它的测试编译到 `x86_64-windows-gnu`，只编译，不运行。步骤 `check-macos` 把它们编译到 `aarch64-macos`，只编译，不运行。步骤 `check-ios`、`check-ios-simulator`、`check-android`、`check-android-x86_64` 把它们编译到 `aarch64-ios`、`aarch64-ios-simulator`、`aarch64-linux-android`、`x86_64-linux-android`，只编译，不运行；Zig 不带 iOS 和 Android 的 libc。每个步骤从环境变量读 libc 文件的路径：`check-ios` 读 `ZUI_IOS_LIBC`，`check-ios-simulator` 读 `ZUI_IOS_SIMULATOR_LIBC`，`check-android` 读 `ZUI_ANDROID_LIBC`，`check-android-x86_64` 读 `ZUI_ANDROID_X86_64_LIBC`。变量没有设定时，步骤失败，消息写出变量名。iOS 文件写 `include_dir`、`sys_include_dir`（SDK 的 `usr/include`）、`crt_dir`（SDK 的 `usr/lib`）和 `darwin_sdk_dir`（`iPhoneOS.sdk` 或 `iPhoneSimulator.sdk`）。Android 文件写 NDK sysroot 的 `include_dir`（`usr/include`）、`sys_include_dir`（`usr/include/<三元组>`）、`crt_dir` 和 `cc_dir`（`usr/lib/<三元组>/29`，默认 API 级别 29）。步骤 `check` 依赖 `check-windows` 和 `check-macos` |
 | `src/root.zig` | 第 3 节的公开声明与类型导出 |
 | `src/features.zig` | 编译期特性开关 `Features`（通过消费方根模块 `pub const zui_features` 裁剪未启用的着色器、管线与表面通道，默认全开） |
 | `src/minimal_check.zig` | 验证最小特性集下零着色器字节嵌入与编译期死代码消除的独立检查程序 |
@@ -43,7 +43,8 @@ pub const Size = struct { width: u32, height: u32, scale: f32 };
 pub const Surface = struct { display: *anyopaque, window: *anyopaque };
 // Linux：display 是 wl_display，window 是 wl_surface。
 // Windows：display 是 HINSTANCE，window 是 HWND。
-// macOS：display 不使用（任一非空指针），window 是 CAMetalLayer。
+// macOS 和 iOS：display 不使用（任一非空指针），window 是 CAMetalLayer。
+// Android：display 不使用（任一非空指针），window 是 ANativeWindow。
 
 pub const Stop = struct { color: Color, position: f32 };
 pub const Gradient = union(enum) {
@@ -153,6 +154,8 @@ pub const Canvas = struct {
     pub fn open(gpa: Allocator, surface: Surface, size: Size) Error!*Canvas
     pub fn close(c: *Canvas) void
     pub fn resize(c: *Canvas, size: Size) void
+    pub fn attach(c: *Canvas, surface: Surface) Error!void
+    pub fn detach(c: *Canvas) void
     pub fn scene(c: *Canvas, index: u8) *Scene
     pub fn damage(c: *Canvas, rect: Rect) void
     pub fn frame(c: *Canvas, now_ns: u64, background: Color) Frame
@@ -197,6 +200,9 @@ pub const HostHeap = struct {
 `Canvas`：
 
 - `open` 打开设备和 swap chain。每个进程一个设备。`Unavailable`：没有 Vulkan 或 surface 不能用。
+- `detach` 删除 swap chain 和 surface，保留设备、图片和场景。窗口消失时调用（Android 进入后台）。之后 `frame` 不画，`drawn = false`。
+- `attach` 在新窗口上做新 surface。下一帧重建 swap chain 并整面重画。`Unavailable`：surface 不能用。
+- surface 支持 identity 变换时，swap chain 用 identity；不支持时用 surface 的当前变换。Android 上 `VK_SUBOPTIMAL_KHR` 不重建 swap chain。
 
 `HostHeap`：
 

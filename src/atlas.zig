@@ -27,14 +27,16 @@ pub const Atlas = struct {
     parked: std.ArrayList(Parked) = .empty,
 
     pub fn open(gpa: Allocator, display: *anyopaque) zui.Error!*Atlas {
-        const device = gpu.Device.acquire(@ptrCast(display)) catch return error.Unavailable;
+        const device = gpu.Device.acquire(@ptrCast(display)) catch |failure|
+            return gpu.unavailable("Device.acquire", failure);
         errdefer device.release();
-        var textures = tex.Textures.init(gpa) catch return error.Unavailable;
+        var textures = tex.Textures.init(gpa) catch |failure|
+            return gpu.unavailable("Textures.init", failure);
         errdefer textures.deinit();
         const shape: targets.Shape = .{ .width = 1, .height = 1, .array = true };
         const sampled = vk.VK_IMAGE_USAGE_SAMPLED_BIT;
-        var blank = Image.create(device, shape, vk.VK_FORMAT_R8_UNORM, sampled) catch
-            return error.Unavailable;
+        var blank = Image.create(device, shape, vk.VK_FORMAT_R8_UNORM, sampled) catch |failure|
+            return gpu.unavailable("Image.create", failure);
         errdefer blank.destroy(device);
         const a = try gpa.create(Atlas);
         a.* = .{ .gpa = gpa, .device = device, .textures = textures, .blank = blank };
@@ -140,8 +142,14 @@ pub const Atlas = struct {
         if (p.ready) return .{ .size = size };
         x.start();
         const at = x.due(key) orelse return null;
-        a.own(t) catch return null;
-        a.sync(p.texture) catch return null;
+        a.own(t) catch |failure| {
+            log.warn("own failed: {t}", .{failure});
+            return null;
+        };
+        a.sync(p.texture) catch |failure| {
+            log.warn("sync failed: {t}", .{failure});
+            return null;
+        };
         return .{ .size = size, .at = at, .upload = x.uploads.items[at] };
     }
 

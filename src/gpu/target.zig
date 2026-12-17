@@ -9,12 +9,14 @@ const system = @import("window_system.zig");
 const exporting = @import("export.zig");
 const Device = gpu.Device;
 const check = gpu.check;
+const checked = gpu.checked;
 const allocator = std.heap.c_allocator;
 
 pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
 const part_limit = 256 << 10;
+pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
 const attachment = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -243,7 +245,7 @@ const Slot = struct {
 
 pub const Shot = struct {
     buffer: Buffer = .{},
-    rects: [32]vk.VkRect2D = undefined,
+    rects: [damage_limit]vk.VkRect2D = undefined,
     count: usize = 0,
     bytes: usize = 0,
     slot: usize = 0,
@@ -280,10 +282,10 @@ pub const Target = struct {
     fence: i32 = -1,
     shown: ?u8 = null,
     previous: ?u32 = null,
-    last: [32]vk.VkRect2D = undefined,
+    last: [damage_limit]vk.VkRect2D = undefined,
     last_count: usize = 0,
     last_whole: bool = true,
-    damage: [32]vk.VkRect2D = undefined,
+    damage: [damage_limit]vk.VkRect2D = undefined,
     damaged: usize = 0,
     whole: bool = true,
     shots: [3]Shot = @splat(.{}),
@@ -381,9 +383,30 @@ pub const Target = struct {
     ) !*Target {
         const self = try start(display, width, height);
         errdefer self.close();
+        try self.attach(display, window);
+        return self;
+    }
+
+    pub fn attach(self: *Target, display: *system.Connection, window: *system.Window) !void {
+        if (self.surface != null) self.detach();
         const s = &self.device.s;
         try check(system.createSurface(s, self.device.instance, display, window, &self.surface));
-        return self;
+        self.stale = true;
+        self.whole = true;
+    }
+
+    pub fn detach(self: *Target) void {
+        const device = self.device;
+        self.settle();
+        for (&self.slots) |*slot| self.release(slot);
+        for (self.finished) |semaphore| device.d.vkDestroySemaphore(device.handle, semaphore, null);
+        self.destroyFrames();
+        device.d.vkDestroySwapchainKHR(device.handle, self.swapchain, null);
+        device.i.vkDestroySurfaceKHR(device.instance, self.surface, null);
+        self.swapchain = null;
+        self.surface = null;
+        self.current = null;
+        self.stale = true;
     }
 
     pub fn openExport(
@@ -456,9 +479,8 @@ pub const Target = struct {
     fn destroyObjects(self: *Target) void {
         const device = self.device;
         const d = &device.d;
-        self.settle();
+        self.detach();
         for (&self.slots) |*slot| {
-            self.release(slot);
             slot.retired.deinit(allocator);
             slot.staging.destroy(device);
             d.vkDestroySemaphore(device.handle, slot.acquired, null);
@@ -473,14 +495,10 @@ pub const Target = struct {
             block.parts.deinit(allocator);
         }
         self.blocks.deinit(allocator);
-        for (self.finished) |semaphore| d.vkDestroySemaphore(device.handle, semaphore, null);
-        self.destroyFrames();
         for (self.exports) |*b| b.destroy(device);
         allocator.free(self.exports);
         d.vkDestroySemaphore(device.handle, self.signal, null);
         exporting.shut(self.fence);
-        d.vkDestroySwapchainKHR(device.handle, self.swapchain, null);
-        device.i.vkDestroySurfaceKHR(device.instance, self.surface, null);
     }
 
     fn destroyFrames(self: *Target) void {
@@ -629,12 +647,12 @@ pub const Target = struct {
         const staging = &slot.staging;
         if (self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = 0;
-        try check(d.vkResetCommandPool(self.device.handle, slot.pool, 0));
+        try checked("vkResetCommandPool", d.vkResetCommandPool(self.device.handle, slot.pool, 0));
         const info = vk.VkCommandBufferBeginInfo{
             .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             .flags = vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         };
-        try check(d.vkBeginCommandBuffer(slot.commands, &info));
+        try checked("vkBeginCommandBuffer", d.vkBeginCommandBuffer(slot.commands, &info));
         const first: u32 = @intCast(self.slot * 2);
         d.vkCmdResetQueryPool(slot.commands, self.timer, first, 2);
         const top = vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
@@ -656,8 +674,8 @@ pub const Target = struct {
         const d = &self.device.d;
         const result = d.vkWaitForFences(self.device.handle, 1, &slot.fence, 1, timeout);
         if (result == vk.VK_TIMEOUT) return false;
-        try check(result);
-        try check(d.vkResetFences(self.device.handle, 1, &slot.fence));
+        try checked("vkWaitForFences", result);
+        try checked("vkResetFences", d.vkResetFences(self.device.handle, 1, &slot.fence));
         slot.pending = false;
         return true;
     }
@@ -681,6 +699,10 @@ pub const Target = struct {
         const slot = &self.slots[shot.slot];
         if (slot.round == shot.round and !try self.idle(slot, 0)) return null;
         self.unread -= 1;
+        if (comptime gpu.color_format != vk.VK_FORMAT_B8G8R8A8_UNORM) {
+            const pixels = std.mem.bytesAsSlice([4]u8, shot.buffer.bytes[0..shot.bytes]);
+            for (pixels) |*pixel| std.mem.swap(u8, &pixel[0], &pixel[2]);
+        }
         return shot;
     }
 
@@ -690,7 +712,7 @@ pub const Target = struct {
         const whole = [1]vk.VkRect2D{.{ .offset = .{ .x = 0, .y = 0 }, .extent = size }};
         const lost = count == 0 or self.unread == self.shots.len;
         const boxes = if (lost) whole[0..] else self.damage[0..count];
-        var regions: [32]vk.VkBufferImageCopy = undefined;
+        var regions: [damage_limit]vk.VkBufferImageCopy = undefined;
         var bytes: usize = 0;
         for (boxes, regions[0..boxes.len]) |box, *region| {
             const extent = box.extent;
@@ -784,6 +806,7 @@ pub const Target = struct {
 
     pub fn begin(self: *Target) !bool {
         if (self.exports.len > 0) return self.claim();
+        if (self.surface == null) return false;
         if (self.canvas.width != self.width or self.canvas.height != self.height) {
             try self.hold(1);
             const usage = attachment | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -806,14 +829,19 @@ pub const Target = struct {
                 self.stale = true;
                 continue;
             }
-            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT) return false;
+            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT)
+                return gpu.failedOnce("vkAcquireNextImageKHR", result);
             const fine = result == vk.VK_SUCCESS or result == vk.VK_SUBOPTIMAL_KHR;
-            if (!fine) return error.VulkanFailed;
+            if (!fine) {
+                _ = gpu.failedOnce("vkAcquireNextImageKHR", result);
+                return error.VulkanFailed;
+            }
             self.current = index;
             self.await_image = slot.acquired;
             self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
             return true;
         }
+        _ = gpu.failedOnce("vkAcquireNextImageKHR", vk.VK_ERROR_OUT_OF_DATE_KHR);
         return error.VulkanFailed;
     }
 
@@ -840,7 +868,7 @@ pub const Target = struct {
         const size: vk.VkExtent2D = .{ .width = self.width, .height = self.height };
         const full = [1]vk.VkRect2D{.{ .offset = .{ .x = 0, .y = 0 }, .extent = size }};
         const boxes = if (self.last_whole) full[0..] else self.last[0..self.last_count];
-        var regions: [32]vk.VkImageCopy = undefined;
+        var regions: [damage_limit]vk.VkImageCopy = undefined;
         for (boxes, regions[0..boxes.len]) |box, *region| {
             const corner: vk.VkOffset3D = .{ .x = box.offset.x, .y = box.offset.y, .z = 0 };
             region.* = .{
@@ -867,10 +895,19 @@ pub const Target = struct {
         const fixed = limits.currentExtent.width != std.math.maxInt(u32);
         const low = limits.minImageExtent;
         const high = limits.maxImageExtent;
-        const extent: vk.VkExtent2D = if (fixed) limits.currentExtent else .{
+        const size: vk.VkExtent2D = if (fixed) limits.currentExtent else .{
             .width = std.math.clamp(self.width, low.width, high.width),
             .height = std.math.clamp(self.height, low.height, high.height),
         };
+        const identity = vk.VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        const upright = limits.supportedTransforms & identity != 0;
+        const transform: vk.VkSurfaceTransformFlagBitsKHR =
+            if (upright) identity else limits.currentTransform;
+        const quarter = vk.VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR |
+            vk.VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+        const turned = transform & quarter != 0;
+        const extent: vk.VkExtent2D =
+            if (turned) .{ .width = size.height, .height = size.width } else size;
         if (extent.width == 0 or extent.height == 0) return false;
         var modes: [8]vk.VkPresentModeKHR = @splat(vk.VK_PRESENT_MODE_FIFO_KHR);
         var mode_count: u32 = modes.len;
@@ -919,7 +956,7 @@ pub const Target = struct {
             .imageArrayLayers = 1,
             .imageUsage = attachment | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             .imageSharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
-            .preTransform = vk.VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
+            .preTransform = transform,
             .compositeAlpha = if (blended) premultiplied else vk.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
             .presentMode = mode,
             .clipped = 1,
@@ -1013,7 +1050,8 @@ pub const Target = struct {
         const bottom = vk.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
         d.vkCmdWriteTimestamp(slot.commands, bottom, self.timer, @intCast(self.slot * 2 + 1));
         slot.timed = true;
-        try check(d.vkEndCommandBuffer(slot.commands));
+        self.recording = false;
+        try checked("vkEndCommandBuffer", d.vkEndCommandBuffer(slot.commands));
         const stage: vk.VkPipelineStageFlags = vk.VK_PIPELINE_STAGE_TRANSFER_BIT;
         const present_layout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         const at = self.current orelse 0;
@@ -1031,10 +1069,9 @@ pub const Target = struct {
             .signalSemaphoreCount = @intFromBool(signal != null),
             .pSignalSemaphores = signal,
         };
-        try check(d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
+        try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
         self.await_image = null;
         slot.pending = true;
-        self.recording = false;
     }
 
     fn collect(self: *Target, index: usize) void {
@@ -1088,7 +1125,7 @@ pub const Target = struct {
         const device = self.device;
         const index = self.current orelse return self.send();
         self.drawn();
-        var rects: [32]vk.VkRectLayerKHR = undefined;
+        var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
         const count = if (self.whole) 0 else self.damaged;
         for (self.damage[0..count], rects[0..count]) |box, *shown| {
             shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
@@ -1143,9 +1180,11 @@ pub const Target = struct {
             self.shot = (self.shot + 1) % self.shots.len;
             self.unread = @min(self.unread + 1, self.shots.len);
         }
-        if (result == vk.VK_ERROR_OUT_OF_DATE_KHR or result == vk.VK_SUBOPTIMAL_KHR) {
-            self.stale = true;
-        } else try check(result);
+        const outdated = result == vk.VK_ERROR_OUT_OF_DATE_KHR;
+        if (outdated or result == vk.VK_SUBOPTIMAL_KHR) {
+            if (outdated) _ = gpu.failedOnce("vkQueuePresentKHR", result);
+            self.stale = self.stale or outdated or system.rebuild_suboptimal;
+        } else try checked("vkQueuePresentKHR", result);
     }
 };
 

@@ -7,7 +7,9 @@ const system = @import("window_system.zig");
 const Pipelines = @import("pipelines.zig").Pipelines;
 const pipeline_cache = @import("pipeline_cache.zig");
 
-pub const color_format: vk.VkFormat = vk.VK_FORMAT_B8G8R8A8_UNORM;
+pub const color_format: vk.VkFormat =
+    if (system.android) vk.VK_FORMAT_R8G8B8A8_UNORM else vk.VK_FORMAT_B8G8R8A8_UNORM;
+const log = std.log.scoped(.zui);
 
 const Needs = vk.VkMemoryRequirements;
 const Flags = vk.VkMemoryPropertyFlags;
@@ -19,7 +21,7 @@ pub fn Pfn(comptime name: []const u8) type {
 fn load(comptime Calls: type, get: anytype, owner: anytype) !Calls {
     var calls: Calls = undefined;
     inline for (@typeInfo(Calls).@"struct".field_names) |field| {
-        const found = get(owner, field) orelse return error.MissingVulkanFunction;
+        const found = get(owner, field) orelse return missing(field);
         @field(calls, field) = @ptrCast(found);
     }
     return calls;
@@ -235,6 +237,7 @@ pub const Device = struct {
         const narrowed = system.choose();
         open(device, display) catch |failure| {
             if (!narrowed) return failure;
+            log.warn("device open with the chosen driver failed: {t}", .{failure});
             system.forget();
             try open(device, display);
         };
@@ -259,11 +262,11 @@ pub const Device = struct {
         var library = try system.openLoader();
         errdefer library.close();
         const get = library.lookup(Pfn("GetInstanceProcAddr"), "vkGetInstanceProcAddr") orelse
-            return error.MissingVulkanFunction;
-        const named = get(null, "vkCreateInstance") orelse return error.MissingVulkanFunction;
+            return missing("vkGetInstanceProcAddr");
+        const named = get(null, "vkCreateInstance") orelse return missing("vkCreateInstance");
         const create: Pfn("CreateInstance") = @ptrCast(named);
         const listed_name = get(null, "vkEnumerateInstanceExtensionProperties") orelse
-            return error.MissingVulkanFunction;
+            return missing("vkEnumerateInstanceExtensionProperties");
         const list: Pfn("EnumerateInstanceExtensionProperties") = @ptrCast(listed_name);
         var instance_offer: [128]vk.VkExtensionProperties = undefined;
         var offer_count: u32 = instance_offer.len;
@@ -306,36 +309,50 @@ pub const Device = struct {
         var found: [8]vk.VkPhysicalDevice = undefined;
         var count: u32 = found.len;
         const listed = i.vkEnumeratePhysicalDevices(instance, &count, &found);
-        if (listed != vk.VK_SUCCESS and listed != vk.VK_INCOMPLETE) return error.VulkanFailed;
+        if (listed != vk.VK_SUCCESS and listed != vk.VK_INCOMPLETE) try check(listed);
         var chosen: ?vk.VkPhysicalDevice = null;
         var family: u32 = 0;
         var properties: vk.VkPhysicalDeviceProperties = undefined;
+        var available: [512]vk.VkExtensionProperties = undefined;
+        var available_count: u32 = 0;
+        var rendering: Rendering = .{};
         for (found[0..count]) |candidate| {
             i.vkGetPhysicalDeviceProperties(candidate, &properties);
-            if (properties.apiVersion < vk.VK_API_VERSION_1_3) continue;
-            family = drawFamily(&i, &s, candidate, display) orelse continue;
+            available_count = available.len;
+            const enumerate = i.vkEnumerateDeviceExtensionProperties;
+            const listing = enumerate(candidate, null, &available_count, &available);
+            if (listing != vk.VK_SUCCESS and listing != vk.VK_INCOMPLETE) available_count = 0;
+            rendering = dynamicRendering(properties.apiVersion, available[0..available_count]);
+            const usable = rendering.missing == null;
+            const drawn = if (usable) drawFamily(&i, &s, candidate, display) else null;
+            family = drawn orelse {
+                const name = std.mem.sliceTo(&properties.deviceName, 0);
+                const what = rendering.missing orelse "graphics queue that presents";
+                const api = properties.apiVersion;
+                log.warn("device {s} skipped: API 0x{x}, no {s}", .{ name, api, what });
+                continue;
+            };
             chosen = candidate;
             break;
         }
-        const physical = chosen orelse return error.NoVulkanDevice;
+        const physical = chosen orelse {
+            const api = if (count == 0) 0 else properties.apiVersion;
+            log.warn("no Vulkan device: {d} listed, last API 0x{x}", .{ count, api });
+            return error.NoVulkanDevice;
+        };
 
-        var available: [512]vk.VkExtensionProperties = undefined;
-        var available_count: u32 = available.len;
-        const enumerate = i.vkEnumerateDeviceExtensionProperties;
-        const listing = enumerate(physical, null, &available_count, &available);
-        if (listing != vk.VK_SUCCESS and listing != vk.VK_INCOMPLETE) available_count = 0;
         const known = available[0..available_count];
-        const regions = has(known, "VK_KHR_incremental_present");
+        const regions = presentRegions(known, system.android);
         const swapchain_maintained = surface_maintained and has(known, maintenance1);
         const exportable = for (exports) |name| {
             if (!has(known, name)) break false;
         } else true;
-        const can_dmabuf = builtin.os.tag == .linux and
+        const can_dmabuf = builtin.os.tag == .linux and !system.android and
             has(known, "VK_EXT_external_memory_dma_buf") and
             has(known, "VK_KHR_external_memory_fd");
         const can_win32 = builtin.os.tag == .windows and
             has(known, "VK_KHR_external_memory_win32");
-        const can_metal = builtin.os.tag == .macos and
+        const can_metal = system.apple and
             has(known, "VK_EXT_metal_objects");
         var extensions: [16][*c]const u8 = @splat("VK_KHR_swapchain");
         var extension_count: u32 = 1;
@@ -368,6 +385,15 @@ pub const Device = struct {
                 extension_count += 1;
             }
         }
+        const modified = can_dmabuf and has(known, "VK_EXT_image_drm_format_modifier");
+        if ((exportable or modified) and properties.apiVersion < vk.VK_API_VERSION_1_2) {
+            extensions[extension_count] = "VK_KHR_image_format_list";
+            extension_count += 1;
+        }
+        for (rendering.enable) |name| {
+            extensions[extension_count] = name;
+            extension_count += 1;
+        }
         if (can_win32) {
             extensions[extension_count] = "VK_KHR_external_memory_win32";
             extension_count += 1;
@@ -397,9 +423,14 @@ pub const Device = struct {
             .pNext = if (swapchain_maintained) &maintained else null,
             .dynamicRendering = 1,
         };
+        var promoted = vk.VkPhysicalDeviceDynamicRenderingFeaturesKHR{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
+            .pNext = modern.pNext,
+            .dynamicRendering = 1,
+        };
         const device_info = vk.VkDeviceCreateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-            .pNext = &modern,
+            .pNext = if (rendering.enable.len == 0) &modern else &promoted,
             .queueCreateInfoCount = 1,
             .pQueueCreateInfos = &queue_info,
             .enabledExtensionCount = extension_count,
@@ -409,8 +440,20 @@ pub const Device = struct {
         const capabilities_call = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
         var handle: vk.VkDevice = null;
         try check(i.vkCreateDevice(physical, &device_info, host, &handle));
-        const d = try load(DeviceCalls, i.vkGetDeviceProcAddr, handle);
-        const export_calls = load(ExportCalls, i.vkGetDeviceProcAddr, handle) catch null;
+        const lookup = DeviceLookup{
+            .get = i.vkGetDeviceProcAddr,
+            .handle = handle,
+            .suffix = rendering.enable.len != 0,
+        };
+        const d = try load(DeviceCalls, deviceCall, lookup);
+        const export_calls: ?ExportCalls = if (!exportable) null else load(
+            ExportCalls,
+            i.vkGetDeviceProcAddr,
+            handle,
+        ) catch |failure| blk: {
+            log.warn("export calls load failed: {t}", .{failure});
+            break :blk null;
+        };
         errdefer d.vkDestroyDevice(handle, host);
 
         self.* = .{
@@ -456,7 +499,10 @@ pub const Device = struct {
                 const allowed = (needs.memoryTypeBits >> @intCast(at)) & 1 != 0;
                 if (allowed and kind.propertyFlags & flags == flags) break :found @intCast(at);
             }
-        } else return error.NoVulkanMemoryType;
+        } else {
+            log.warn("no Vulkan memory type: bits 0x{x}", .{needs.memoryTypeBits});
+            return error.NoVulkanMemoryType;
+        };
         const info = vk.VkMemoryAllocateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .pNext = next,
@@ -470,7 +516,48 @@ pub const Device = struct {
 };
 
 pub fn check(result: vk.VkResult) !void {
-    if (result != vk.VK_SUCCESS) return error.VulkanFailed;
+    if (result == vk.VK_SUCCESS) return;
+    log.warn("vulkan call failed: VkResult {d}", .{result});
+    return error.VulkanFailed;
+}
+
+pub fn failedOnce(comptime step: []const u8, failure: anytype) bool {
+    const Seen = struct {
+        var kinds: [8]@TypeOf(failure) = undefined;
+        var count: usize = 0;
+    };
+    for (Seen.kinds[0..Seen.count]) |kind| if (kind == failure) return false;
+    if (Seen.count == Seen.kinds.len) return false;
+    Seen.kinds[Seen.count] = failure;
+    Seen.count += 1;
+    if (@TypeOf(failure) == vk.VkResult) {
+        log.warn("{s} failed: VkResult {d}", .{ step, failure });
+    } else log.warn("{s} failed: {t}", .{ step, failure });
+    return false;
+}
+
+pub fn checked(comptime call: []const u8, result: vk.VkResult) !void {
+    if (result == vk.VK_SUCCESS) return;
+    const Last = struct {
+        var seen: vk.VkResult = vk.VK_SUCCESS;
+    };
+    if (Last.seen != result) log.warn("{s} failed: VkResult {d}", .{ call, result });
+    Last.seen = result;
+    return error.VulkanFailed;
+}
+
+fn missing(name: []const u8) error{MissingVulkanFunction} {
+    log.warn("vulkan function {s} is missing", .{name});
+    return error.MissingVulkanFunction;
+}
+
+pub fn unavailable(step: []const u8, failure: anyerror) error{Unavailable} {
+    log.warn("{s} failed: {t}", .{ step, failure });
+    return error.Unavailable;
+}
+
+fn presentRegions(known: []const vk.VkExtensionProperties, android: bool) bool {
+    return !android and has(known, "VK_KHR_incremental_present");
 }
 
 fn has(available: []const vk.VkExtensionProperties, name: []const u8) bool {
@@ -478,6 +565,36 @@ fn has(available: []const vk.VkExtensionProperties, name: []const u8) bool {
         if (std.mem.eql(u8, std.mem.sliceTo(&extension.extensionName, 0), name)) return true;
     }
     return false;
+}
+
+const Rendering = struct { enable: []const [:0]const u8 = &.{}, missing: ?[]const u8 = null };
+
+const rendering_extensions = [_][:0]const u8{
+    "VK_KHR_dynamic_rendering",
+    "VK_KHR_depth_stencil_resolve",
+    "VK_KHR_create_renderpass2",
+};
+
+fn dynamicRendering(api: u32, known: []const vk.VkExtensionProperties) Rendering {
+    if (api >= vk.VK_API_VERSION_1_3) return .{};
+    if (api < vk.VK_API_VERSION_1_1) return .{ .missing = "Vulkan 1.1" };
+    const all: []const [:0]const u8 = &rendering_extensions;
+    const enable = if (api < vk.VK_API_VERSION_1_2) all else all[0..1];
+    for (enable) |name| if (!has(known, name)) return .{ .missing = name };
+    return .{ .enable = enable };
+}
+
+const DeviceLookup = struct { get: Pfn("GetDeviceProcAddr"), handle: vk.VkDevice, suffix: bool };
+
+const rendering_calls = [_][:0]const u8{ "vkCmdBeginRenderingKHR", "vkCmdEndRenderingKHR" };
+
+fn deviceCall(lookup: DeviceLookup, name: [:0]const u8) vk.PFN_vkVoidFunction {
+    for (rendering_calls) |call| {
+        const core = call[0 .. call.len - 3];
+        if (!lookup.suffix or !std.mem.eql(u8, core, name)) continue;
+        return lookup.get(lookup.handle, call.ptr);
+    }
+    return lookup.get(lookup.handle, name.ptr);
 }
 
 fn drawFamily(
@@ -511,4 +628,57 @@ test "the counted Vulkan host heap keeps alignment and bytes and gives the count
     try std.testing.expect(hostRealloc(null, small, 0, 8, 0) == null);
     hostFree(null, grown);
     try std.testing.expectEqual(before, HostHeap.vulkan.bytes.load(.monotonic));
+}
+
+fn extensionList(comptime names: []const []const u8) [names.len]vk.VkExtensionProperties {
+    var list: [names.len]vk.VkExtensionProperties = undefined;
+    for (names, &list) |name, *entry| {
+        entry.* = std.mem.zeroes(vk.VkExtensionProperties);
+        @memcpy(entry.extensionName[0..name.len], name);
+    }
+    return list;
+}
+
+test "an Android device presents with no present regions and other platforms keep them" {
+    const known = extensionList(&.{ "VK_KHR_swapchain", "VK_KHR_incremental_present" });
+    try std.testing.expect(!presentRegions(&known, true));
+    try std.testing.expect(presentRegions(&known, false));
+    try std.testing.expect(!presentRegions(&extensionList(&.{"VK_KHR_swapchain"}), false));
+}
+
+test "a Vulkan 1.3 device uses core dynamic rendering and enables no extension for it" {
+    const choice = dynamicRendering(vk.VK_API_VERSION_1_3, &.{});
+    try std.testing.expect(choice.missing == null);
+    try std.testing.expectEqual(@as(usize, 0), choice.enable.len);
+}
+
+test "a Vulkan 1.1 device with the dynamic rendering extensions enables them" {
+    const known = extensionList(&.{
+        "VK_KHR_swapchain",
+        "VK_KHR_create_renderpass2",
+        "VK_KHR_depth_stencil_resolve",
+        "VK_KHR_dynamic_rendering",
+    });
+    const choice = dynamicRendering(0x40116b, &known);
+    try std.testing.expect(choice.missing == null);
+    try std.testing.expectEqual(@as(usize, 3), choice.enable.len);
+    for (choice.enable) |name| try std.testing.expect(has(&known, name));
+}
+
+test "a Vulkan 1.1 device without VK_KHR_dynamic_rendering is skipped with that name" {
+    const known = extensionList(&.{ "VK_KHR_create_renderpass2", "VK_KHR_depth_stencil_resolve" });
+    const choice = dynamicRendering(vk.VK_API_VERSION_1_1, &known);
+    try std.testing.expectEqualStrings("VK_KHR_dynamic_rendering", choice.missing.?);
+    try std.testing.expectEqual(@as(usize, 0), choice.enable.len);
+}
+
+test "a Vulkan 1.0 device is skipped with Vulkan 1.1 as the missing thing" {
+    const known = extensionList(&.{
+        "VK_KHR_create_renderpass2",
+        "VK_KHR_depth_stencil_resolve",
+        "VK_KHR_dynamic_rendering",
+    });
+    const choice = dynamicRendering(vk.VK_API_VERSION_1_0, &known);
+    try std.testing.expectEqualStrings("Vulkan 1.1", choice.missing.?);
+    try std.testing.expectEqual(@as(usize, 0), choice.enable.len);
 }

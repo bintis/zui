@@ -24,6 +24,26 @@ pub fn build(b: *std.Build) void {
     link(b, macos, b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }), optimize);
     const check_macos = b.step("check-macos", "Compile zui for aarch64-macos");
     check_macos.dependOn(&b.addTest(.{ .root_module = macos }).step);
+    const mobile = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "check-ios", "aarch64-ios", "ZUI_IOS_LIBC" },
+        .{ "check-ios-simulator", "aarch64-ios-simulator", "ZUI_IOS_SIMULATOR_LIBC" },
+        .{ "check-android", "aarch64-linux-android", "ZUI_ANDROID_LIBC" },
+        .{ "check-android-x86_64", "x86_64-linux-android", "ZUI_ANDROID_X86_64_LIBC" },
+    };
+    for (mobile) |entry| {
+        const step = b.step(entry[0], b.fmt("Compile zui for {s}", .{entry[1]}));
+        const libc = b.graph.environ_map.get(entry[2]) orelse {
+            const message = b.fmt("{s} is not set: give the libc file", .{entry[2]});
+            step.dependOn(&b.addFail(message).step);
+            continue;
+        };
+        const query = std.Target.Query.parse(.{ .arch_os_abi = entry[1] }) catch unreachable;
+        const module = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
+        link(b, module, b.resolveTargetQuery(query), optimize);
+        const compile = b.addTest(.{ .root_module = module });
+        compile.setLibCFile(.{ .cwd_relative = libc });
+        step.dependOn(&compile.step);
+    }
     const check = @import("build-support/line-limit.zig").addCheck(b);
     check.dependOn(check_windows);
     check.dependOn(check_macos);
@@ -47,7 +67,8 @@ fn link(
     const env = &b.graph.environ_map;
     if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
     zui.addImport("vulkan", vulkan.createModule());
-    if (target.result.os.tag == .linux) return zui.linkSystemLibrary("freetype", .{});
+    const desktop_linux = target.result.os.tag == .linux and !target.result.abi.isAndroid();
+    if (desktop_linux) return zui.linkSystemLibrary("freetype", .{});
     const root = env.get("ZUI_FREETYPE") orelse return;
     for ([_][]const u8{ "freetype", "brotlidec", "brotlicommon" }) |name| {
         zui.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/lib{s}.a", .{ root, name }) });

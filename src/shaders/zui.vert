@@ -121,7 +121,7 @@ mat3 world(uint transform, out float shade, out vec2 hue) {
 }
 
 void main() {
-    index = uint(gl_InstanceIndex);
+    index = instance_base + uint(gl_InstanceIndex);
     Instance o = instance(index);
     float shade;
     vec2 hue;
