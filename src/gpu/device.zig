@@ -404,42 +404,17 @@ pub const Device = struct {
         }
         var offered: vk.VkPhysicalDeviceFeatures = undefined;
         i.vkGetPhysicalDeviceFeatures(physical, &offered);
-        const features = vk.VkPhysicalDeviceFeatures{
-            .textureCompressionBC = offered.textureCompressionBC,
-        };
-        const priority: f32 = 1;
-        const queue_info = vk.VkDeviceQueueCreateInfo{
-            .sType = vk.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            .queueFamilyIndex = family,
-            .queueCount = 1,
-            .pQueuePriorities = &priority,
-        };
-        var maintained = vk.VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR{
-            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
-            .swapchainMaintenance1 = 1,
-        };
-        var modern = vk.VkPhysicalDeviceVulkan13Features{
-            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-            .pNext = if (swapchain_maintained) &maintained else null,
-            .dynamicRendering = 1,
-        };
-        var promoted = vk.VkPhysicalDeviceDynamicRenderingFeaturesKHR{
-            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
-            .pNext = modern.pNext,
-            .dynamicRendering = 1,
-        };
-        const device_info = vk.VkDeviceCreateInfo{
-            .sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-            .pNext = if (rendering.enable.len == 0) &modern else &promoted,
-            .queueCreateInfoCount = 1,
-            .pQueueCreateInfos = &queue_info,
-            .enabledExtensionCount = extension_count,
-            .ppEnabledExtensionNames = &extensions,
-            .pEnabledFeatures = &features,
-        };
         const capabilities_call = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
-        var handle: vk.VkDevice = null;
-        try check(i.vkCreateDevice(physical, &device_info, host, &handle));
+        const handle = try createDevice(
+            &i,
+            physical,
+            family,
+            &offered,
+            swapchain_maintained,
+            rendering,
+            extensions[0..extension_count],
+            host,
+        );
         const lookup = DeviceLookup{
             .get = i.vkGetDeviceProcAddr,
             .handle = handle,
@@ -595,6 +570,54 @@ fn deviceCall(lookup: DeviceLookup, name: [:0]const u8) vk.PFN_vkVoidFunction {
         return lookup.get(lookup.handle, call.ptr);
     }
     return lookup.get(lookup.handle, name.ptr);
+}
+
+fn createDevice(
+    i: *const InstanceCalls,
+    physical: vk.VkPhysicalDevice,
+    family: u32,
+    offered: *const vk.VkPhysicalDeviceFeatures,
+    swapchain_maintained: bool,
+    rendering: Rendering,
+    extensions: []const [*c]const u8,
+    host: ?*const vk.VkAllocationCallbacks,
+) !vk.VkDevice {
+    const features = vk.VkPhysicalDeviceFeatures{
+        .textureCompressionBC = offered.textureCompressionBC,
+    };
+    const priority: f32 = 1;
+    const queue_info = vk.VkDeviceQueueCreateInfo{
+        .sType = vk.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = family,
+        .queueCount = 1,
+        .pQueuePriorities = &priority,
+    };
+    var maintained = vk.VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR{
+        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+        .swapchainMaintenance1 = 1,
+    };
+    var modern = vk.VkPhysicalDeviceVulkan13Features{
+        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+        .pNext = if (swapchain_maintained) &maintained else null,
+        .dynamicRendering = 1,
+    };
+    var promoted = vk.VkPhysicalDeviceDynamicRenderingFeaturesKHR{
+        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
+        .pNext = modern.pNext,
+        .dynamicRendering = 1,
+    };
+    const device_info = vk.VkDeviceCreateInfo{
+        .sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .pNext = if (rendering.enable.len == 0) &modern else &promoted,
+        .queueCreateInfoCount = 1,
+        .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = @intCast(extensions.len),
+        .ppEnabledExtensionNames = extensions.ptr,
+        .pEnabledFeatures = &features,
+    };
+    var handle: vk.VkDevice = null;
+    try check(i.vkCreateDevice(physical, &device_info, host, &handle));
+    return handle;
 }
 
 fn drawFamily(
