@@ -31,6 +31,7 @@ pub const Push = extern struct {
     scale: f32,
     now: f32,
     bases: [4]u32,
+    instance_base: u32 = 0,
 };
 
 pub const Filter = extern struct {

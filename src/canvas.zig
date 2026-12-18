@@ -40,6 +40,11 @@ const transfer_write = vk.VK_ACCESS_TRANSFER_WRITE_BIT;
 
 const Record = enum { instances, transforms, clips, gradients, motions };
 
+pub fn screen(phone: bool) zui.Options {
+    if (phone) return .{ .images = 3, .spare = true };
+    return .{ .present = .mailbox, .spare = true };
+}
+
 pub fn cleared(blended: bool, background: zui.Color) [4]f32 {
     const a = if (blended) std.math.clamp(background[3], 0, 1) else 1;
     return .{ background[0] * a, background[1] * a, background[2] * a, a };
@@ -144,11 +149,13 @@ pub const Canvas = struct {
         errdefer atlas.close();
         const display: *system.Connection = @ptrCast(surface.display);
         const window: *system.Window = @ptrCast(surface.window);
-        const target = targets.Target.open(display, window, size.width, size.height) catch
-            return error.Unavailable;
-        target.mailbox = true;
+        const target = targets.Target.open(display, window, size.width, size.height) catch |failure|
+            return gpu.unavailable("Target.open", failure);
+        const options = screen(system.android or @import("builtin").os.tag == .ios);
+        target.mailbox = options.present == .mailbox;
+        target.images = options.images;
         target.lean = false;
-        const c = try adopt(gpa, atlas, target, size, .{ .present = .mailbox, .spare = true });
+        const c = try adopt(gpa, atlas, target, size, options);
         c.owns = true;
         return c;
     }
@@ -162,8 +169,8 @@ pub const Canvas = struct {
     ) zui.Error!*Canvas {
         const display: *system.Connection = @ptrCast(surface.display);
         const window: *system.Window = @ptrCast(surface.window);
-        const target = targets.Target.open(display, window, size.width, size.height) catch
-            return error.Unavailable;
+        const target = targets.Target.open(display, window, size.width, size.height) catch |failure|
+            return gpu.unavailable("Target.open", failure);
         target.mailbox = options.present == .mailbox;
         target.images = options.images;
         target.modal = true;
@@ -186,7 +193,7 @@ pub const Canvas = struct {
             size.height,
             modifiers,
             count,
-        ) catch return error.Unavailable;
+        ) catch |failure| return gpu.unavailable("Target.openExport", failure);
         return adopt(gpa, atlas, target, size, options);
     }
 
@@ -200,12 +207,12 @@ pub const Canvas = struct {
         errdefer target.close();
         const device = target.device;
         if (device.pipelines == null) {
-            device.pipelines = pipes.Pipelines.create(device, target.lean) catch
-                return error.Unavailable;
+            device.pipelines = pipes.Pipelines.create(device, target.lean) catch |failure|
+                return gpu.unavailable("Pipelines.create", failure);
         }
         const c = try gpa.create(Canvas);
         errdefer gpa.destroy(c);
-        const seat = atlas.seat(target) orelse return error.Unavailable;
+        const seat = atlas.seat(target) orelse return gpu.unavailable("atlas.seat", error.NoSeat);
         c.* = .{
             .gpa = gpa,
             .target = target,
@@ -222,7 +229,8 @@ pub const Canvas = struct {
         }
         errdefer c.release();
         for (std.enums.values(Record)) |table| {
-            c.fit(table, @splat(0), @splat(true)) catch return error.Unavailable;
+            c.fit(table, @splat(0), @splat(true)) catch |failure|
+                return gpu.unavailable("fit", failure);
         }
         return c;
     }
@@ -264,6 +272,16 @@ pub const Canvas = struct {
         c.size = size;
         c.target.resize(size.width, size.height);
         for (&c.scenes) |*s| s.scale = size.scale;
+    }
+
+    pub fn attach(c: *Canvas, surface: zui.Surface) zui.Error!void {
+        const display: *system.Connection = @ptrCast(surface.display);
+        const window: *system.Window = @ptrCast(surface.window);
+        c.target.attach(display, window) catch |failure| return gpu.unavailable("attach", failure);
+    }
+
+    pub fn detach(c: *Canvas) void {
+        c.target.detach();
     }
 
     pub fn scene(c: *Canvas, index: u8) *Scene {
@@ -332,7 +350,10 @@ pub const Canvas = struct {
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32 {
         const due = c.atlas.due(c.target, key) orelse return null;
         const item = due.upload orelse return due.size;
-        c.record(item) catch return null;
+        c.record(item) catch |failure| {
+            if (failure != error.Busy) _ = gpu.failedOnce("Canvas.record", failure);
+            return null;
+        };
         c.atlas.sent(due.at);
         return due.size;
     }
@@ -852,13 +873,14 @@ pub const Canvas = struct {
     pub fn show(c: *Canvas, loaded: bool, background: zui.Color, shown: *zui.Frame) bool {
         const t = c.target;
         defer c.atlas.disown(t);
-        const ready = loaded and t.changed() and (t.begin() catch false);
+        const ready = loaded and t.changed() and (t.begin() catch |failure|
+            (failure != error.Busy and gpu.failedOnce("Target.begin", failure)));
         if (!ready or std.meta.isError(c.draw(background, shown))) {
             t.send() catch {};
             return false;
         }
         const rects: []const zui.Box = if (t.whole) &.{} else @ptrCast(t.damage[0..t.damaged]);
-        t.present() catch return false;
+        t.present() catch |failure| return gpu.failedOnce("Target.present", failure);
         shown.rects = rects;
         return true;
     }
@@ -871,7 +893,7 @@ pub const Canvas = struct {
             .extent = .{ .width = t.canvas.width, .height = t.canvas.height },
         };
         const areas = if (t.whole) (&whole)[0..1] else t.damage[0..t.damaged];
-        var logicals: [16]zui.Rect = undefined;
+        var logicals: [targets.damage_limit]zui.Rect = undefined;
         const scale = c.size.scale;
         for (areas, logicals[0..areas.len]) |area, *rect| rect.* = .{
             .x = @as(f32, @floatFromInt(area.offset.x)) / scale,
@@ -1178,9 +1200,13 @@ pub const Canvas = struct {
         try c.program(pass);
         const d = &c.target.device.d;
         const base = c.stores[@backingInt(Record.instances)].base[pass.scene];
+        const layout = c.pipelines.program_layout;
         for (c.steps.items[first..]) |step| switch (step) {
             .draw => |range| {
-                d.vkCmdDraw(pass.buffer, 6, range.count, 0, base + range.first);
+                const at: u32 = base + range.first;
+                const offset = @offsetOf(pipes.Push, "instance_base");
+                d.vkCmdPushConstants(pass.buffer, layout, pipes.stages, offset, @sizeOf(u32), &at);
+                d.vkCmdDraw(pass.buffer, 6, range.count, 0, 0);
                 shown.instances += range.count;
                 shown.draws += 1;
             },
@@ -1348,9 +1374,10 @@ pub const Canvas = struct {
 
     pub fn warmGlass(c: *Canvas, see_through: bool) zui.Error!void {
         if (comptime !features.needs_glass_pipeline) return;
-        _ = c.pipelines.filter() catch return error.Unavailable;
-        _ = c.pipelines.glass(false) catch return error.Unavailable;
-        if (see_through) _ = c.pipelines.glass(true) catch return error.Unavailable;
+        _ = c.pipelines.filter() catch |failure| return gpu.unavailable("filter", failure);
+        _ = c.pipelines.glass(false) catch |failure| return gpu.unavailable("glass", failure);
+        if (see_through) _ = c.pipelines.glass(true) catch |failure|
+            return gpu.unavailable("glass", failure);
     }
 
     pub fn stock(c: *Canvas, layer: *Layer, shape: targets.Shape) !void {

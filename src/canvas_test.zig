@@ -24,6 +24,7 @@ const weight = tex.weight;
 const cleared = canvas.cleared;
 const deferred = tex.deferred;
 const layered = canvas.layered;
+const screen = canvas.screen;
 const chunk = tex.chunk;
 
 test "an upload after the first waits only when the byte cap is spent" {
@@ -311,6 +312,23 @@ test "a frame without damage still submits its recorded uploads" {
     try std.testing.expect(!target.recording and !target.changed());
 }
 
+fn refused(_: vk.VkCommandBuffer) callconv(.c) vk.VkResult {
+    return vk.VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+test "a frame whose command buffer fails to end stops recording and submits nothing" {
+    var device: gpu.Device = undefined;
+    device.d.vkEndCommandBuffer = &refused;
+    device.d.vkQueueSubmit = &submitted;
+    device.d.vkCmdWriteTimestamp = &stamped;
+    var target: targets.Target = .{ .device = &device, .width = 8, .height = 8, .whole = false };
+    target.recording = true;
+    submits = 0;
+    try std.testing.expectError(error.VulkanFailed, target.send());
+    try std.testing.expectEqual(0, submits);
+    try std.testing.expect(!target.recording);
+}
+
 var waited: ?u64 = null;
 
 fn waiting(
@@ -412,6 +430,13 @@ test "memory adds the bytes of each kind of allocation" {
     try std.testing.expectEqual(30, m.layers);
     try std.testing.expectEqual(64 + 7, m.records);
     try std.testing.expectEqual(1 << 20, m.staging);
+}
+
+test "a phone screen asks for 3 FIFO images and a desktop screen keeps mailbox" {
+    const phone: zui.Options = .{ .present = .fifo, .images = 3, .spare = true };
+    try std.testing.expectEqual(phone, screen(true));
+    const desktop: zui.Options = .{ .present = .mailbox, .images = 0, .spare = true };
+    try std.testing.expectEqual(desktop, screen(false));
 }
 
 test "a layer is kept only while a scene has a group that needs one" {
@@ -1131,10 +1156,12 @@ test "a changed route row at scale 2 damages its own device pixels only" {
 }
 
 const Commands = struct {
-    var log: [32]u8 = undefined;
+    var log: [64]u8 = undefined;
     var count: usize = 0;
     var blit: vk.VkImageBlit = undefined;
     var scissor: vk.VkRect2D = undefined;
+    var firsts: [32]u32 = undefined;
+    var first: u32 = 0;
 
     fn note(letter: u8) void {
         log[count] = letter;
@@ -1146,7 +1173,8 @@ const Commands = struct {
     fn finish(_: vk.VkCommandBuffer) callconv(.c) void {
         note('e');
     }
-    fn draw(_: vk.VkCommandBuffer, _: u32, _: u32, _: u32, _: u32) callconv(.c) void {
+    fn draw(_: vk.VkCommandBuffer, _: u32, _: u32, vertex: u32, at: u32) callconv(.c) void {
+        firsts[count] = if (vertex == 0 and at == 0) first else std.math.maxInt(u32);
         note('d');
     }
     fn copy(
@@ -1190,10 +1218,13 @@ const Commands = struct {
         _: vk.VkCommandBuffer,
         _: vk.VkPipelineLayout,
         _: vk.VkShaderStageFlags,
+        offset: u32,
         _: u32,
-        _: u32,
-        _: ?*const anyopaque,
-    ) callconv(.c) void {}
+        values: ?*const anyopaque,
+    ) callconv(.c) void {
+        if (offset != @offsetOf(pipes.Push, "instance_base")) return;
+        first = @as(*const u32, @ptrCast(@alignCast(values))).*;
+    }
     fn barrier(
         _: vk.VkCommandBuffer,
         _: vk.VkPipelineStageFlags,
@@ -1306,6 +1337,39 @@ const Bed = struct {
         return Commands.log[0..Commands.count];
     }
 };
+
+test "each draw range pushes its first instance and draws from vertex 0 and instance 0" {
+    var b: Bed = undefined;
+    try b.open(400, 100, 1);
+    defer b.close();
+    const s = b.c.scene(0);
+    s.begin();
+    for ([3]f32{ 0, 1000, 10 }) |x| for (0..64) |_| s.item(0, model.square(x, 1));
+    s.end();
+    try std.testing.expectEqualStrings("dd", try b.run());
+    const base = b.c.stores[0].base[0];
+    try std.testing.expectEqual([2]u32{ base, base + 128 }, Commands.firsts[0..2].*);
+}
+
+test "a frame with more than 16 damage areas draws each area once with its own scissor" {
+    var b: Bed = undefined;
+    try b.open(800, 100, 1);
+    defer b.close();
+    b.c.stale = false;
+    for (0..17) |at| {
+        const x: i32 = @intCast(at * 40);
+        b.target.addDamage(.{ x, 0, x + 20, 10 });
+    }
+    try std.testing.expectEqual(17, b.target.damaged);
+    b.target.recording = true;
+    Commands.count = 0;
+    var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
+    try b.c.draw(.{ 0, 0, 0, 1 }, &shown);
+    b.target.recording = false;
+    try std.testing.expectEqual(34, Commands.count);
+    for (0..17) |at| try std.testing.expectEqualStrings("be", Commands.log[at * 2 ..][0..2]);
+    try std.testing.expectEqual(b.target.damage[16], Commands.scissor);
+}
 
 test "a scene without effects makes no glass store, buffer, pipeline or pass" {
     var b: Bed = undefined;
@@ -1857,6 +1921,21 @@ test "a cover that the present build asked for, or that is stored again, uploads
     try std.testing.expectEqual(false, Loads.ready(&b, "c"));
     _ = Loads.frame(&b, true, 3);
     try std.testing.expectEqual(true, Loads.ready(&b, "c"));
+}
+
+test "a picture whose record finds every slot busy gives no size and uploads on later frames" {
+    var b: Bed = undefined;
+    try Loads.open(&b);
+    defer Loads.close(&b);
+    const s = b.c.scene(0);
+    try square(&b.atlas.textures, "a", 512);
+    for (&b.target.slots) |*slot| slot.pending = true;
+    s.begin();
+    try std.testing.expectEqual(null, b.c.pictureUse("a"));
+    s.end();
+    try std.testing.expectEqual(false, Loads.ready(&b, "a"));
+    _ = Loads.frame(&b, true, 1);
+    try std.testing.expectEqual(true, Loads.ready(&b, "a"));
 }
 
 test "a fading group keeps its cover layer until the fade ends and two builds pass" {

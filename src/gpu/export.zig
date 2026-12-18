@@ -7,7 +7,8 @@ const gpu = @import("device.zig");
 const targets = @import("target.zig");
 const check = gpu.check;
 
-pub const fourcc: u32 = 0x34325241;
+pub const fourcc: u32 =
+    if (gpu.color_format == vk.VK_FORMAT_B8G8R8A8_UNORM) 0x34325241 else 0x34324241;
 const features = vk.VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
     vk.VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | vk.VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
 const usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT |

@@ -6,6 +6,7 @@ const vk = @import("vulkan");
 const gpu = @import("device.zig");
 const targets = @import("target.zig");
 const surface = @import("../surface.zig");
+const system = @import("window_system.zig");
 const features = @import("../features.zig");
 const check = gpu.check;
 
@@ -141,7 +142,7 @@ fn importMetal(
     fmt: vk.VkFormat,
     m: @FieldType(surface.ExternalHandle, "metal_iosurface"),
 ) !targets.Image {
-    if (builtin.os.tag != .macos) return error.Unsupported;
+    if (!system.apple) return error.Unsupported;
     if (!device.import_metal) return error.Unsupported;
     const shape: targets.Shape = .{ .width = width, .height = height, .array = true };
     if (m.metal_texture) |tex| {

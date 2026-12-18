@@ -422,7 +422,10 @@ pub const Textures = struct {
         const index = spare orelse open orelse return null;
         const slots = &t.slots[index];
         if (spare == null) slots.layers = t.depth(class);
-        slots.free.ensureTotalCapacity(t.gpa, slots.layers) catch return null;
+        slots.free.ensureTotalCapacity(t.gpa, slots.layers) catch |failure| {
+            log.warn("texture slots failed: {t}", .{failure});
+            return null;
+        };
         slots.class = class;
         return .{ .texture = @intCast(index), .layer = slots.take().? };
     }
