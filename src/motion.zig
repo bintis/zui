@@ -159,7 +159,7 @@ pub const Track = struct {
 
     pub fn dueNs(t: Track, now_ns: u64) u64 {
         if (t.repeat == 0) return std.math.maxInt(u64);
-        if (t.curve == .spring or now_ns < t.start_ns) return 0;
+        if (t.curve == .spring or now_ns < t.start_ns) return t.start_ns -| now_ns;
         const span: u64 = @intFromFloat(@max(0, t.duration_ms) * std.time.ns_per_ms);
         return @max(1, (t.start_ns +| span *| t.repeat) -| now_ns);
     }
