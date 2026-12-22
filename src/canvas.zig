@@ -570,17 +570,21 @@ pub const Canvas = struct {
         for (0..2) |phase| {
             var kept: usize = 0;
             var wrote = false;
-            for (t.uploads.items) |u| {
+            var at: usize = 0;
+            while (at < t.uploads.items.len) {
+                const group = tex.strip(t.uploads.items[at..]);
+                at += group.len;
+                const u = group[0];
                 const wanted = (u.bytes.len == 0) == (phase == 0);
                 const capped = u.key != null and !u.immediate;
                 const late = u.waits or (capped and tex.deferred(t.uploaded, u.bytes.len));
-                if (!wanted or late or std.meta.isError(c.record(u))) {
-                    t.uploads.items[kept] = u;
-                    kept += 1;
+                if (!wanted or late or std.meta.isError(c.recordStrip(group))) {
+                    std.mem.copyForwards(tex.Upload, t.uploads.items[kept..], group);
+                    kept += group.len;
                     continue;
                 }
                 wrote = true;
-                t.sent(u);
+                for (group) |one| t.sent(one);
             }
             t.uploads.shrinkRetainingCapacity(kept);
             if (phase > 0 or !wrote) continue;
@@ -757,6 +761,35 @@ pub const Canvas = struct {
         s.cap = cap;
         s.base = base;
         c.stale = true;
+    }
+
+    fn recordStrip(c: *Canvas, group: []const tex.Upload) !void {
+        if (group.len == 1) return c.record(group[0]);
+        const image = &c.atlas.arrays[group[0].texture];
+        try c.target.move(image, write_layout);
+        const texel = tex.texelBytes(c.atlas.held[group[0].texture]);
+        var width: u32 = 0;
+        var height: u32 = 0;
+        for (group) |u| width += u.width + 1;
+        for (group) |u| height = @max(height, u.height);
+        const span = try c.target.reserve(@as(usize, width) * height * texel, 16);
+        var to = span.bytes;
+        for (0..height) |line| for (group) |u| {
+            const long = if (line < u.height) u.width * texel else 0;
+            const whole = (u.width + 1) * texel;
+            if (long != 0) @memcpy(to[0..long], u.bytes[line * u.row ..][0..long]);
+            @memset(to[long..whole], 0);
+            to += whole;
+        };
+        const region = vk.VkBufferImageCopy{
+            .bufferOffset = span.offset,
+            .imageSubresource = targets.sublayers(0, group[0].layer, 1),
+            .imageOffset = .{ .x = @intCast(group[0].x), .y = @intCast(group[0].y), .z = 0 },
+            .imageExtent = .{ .width = width, .height = height, .depth = 1 },
+        };
+        const buffer = try c.target.commands();
+        const d = &c.target.device.d;
+        d.vkCmdCopyBufferToImage(buffer, span.buffer, image.handle, write_layout, 1, &region);
     }
 
     fn record(c: *Canvas, u: tex.Upload) !void {
