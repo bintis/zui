@@ -19,6 +19,7 @@ pub const colored_page: u32 = 1 << 31;
 pub const seat_count = 8;
 pub const canvas_scenes = 4;
 pub const scene_ids = seat_count * canvas_scenes;
+const span = std.math.maxInt(u16);
 
 const upload_bytes = 2 << 20;
 const sides = [4]u32{ 128, 256, 512, 1024 };
@@ -67,7 +68,7 @@ pub const Picture = struct {
     tex_h: u32 = 0,
     ready: bool = false,
     used: u64 = 0,
-    seen: [scene_ids]u64 = @splat(0),
+    seen: [scene_ids]u16 = @splat(0),
     home: u32 = 0,
 };
 
@@ -150,6 +151,7 @@ pub const Textures = struct {
     raster: vector.Raster,
     frame: u64 = 0,
     builds: [scene_ids]u64 = @splat(1),
+    aged: [scene_ids]u64 = @splat(0),
     uploaded: u64 = 0,
     running: bool = false,
     slots: [pipes.arrays]Slots = @splat(.{}),
@@ -179,7 +181,7 @@ pub const Textures = struct {
 
     pub fn picture(t: *Textures, key: []const u8, scene: u5) ?Picture {
         const p = t.pictures.getPtr(key) orelse return null;
-        p.seen[scene] = t.builds[scene];
+        p.seen[scene] = stamp(t.builds[scene]);
         t.slots[p.texture].seen[scene] = t.builds[scene];
         t.slots[p.texture].used = t.frame;
         p.used = t.frame;
@@ -231,7 +233,7 @@ pub const Textures = struct {
                 const p = e.value_ptr;
                 const held = t.slots[p.texture].class;
                 if (!isBucketPicture(held) or large(held) != large(class)) continue;
-                if (!p.ready or t.inUse(p.seen, 1)) continue;
+                if (!p.ready or t.visible(p, 1)) continue;
                 const value = t.rank(p);
                 if (value >= least) continue;
                 least = value;
@@ -251,6 +253,15 @@ pub const Textures = struct {
     }
 
     pub fn start(t: *Textures) void {
+        const build = t.builds[t.building];
+        if (build > t.aged[t.building] + span / 2) {
+            t.aged[t.building] = build;
+            var all = t.pictures.valueIterator();
+            while (all.next()) |p| {
+                const at = &p.seen[t.building];
+                if (lately(build, at.*) == null) at.* = 0;
+            }
+        }
         if (t.running) return;
         t.running = true;
         t.uploaded = 0;
@@ -263,7 +274,7 @@ pub const Textures = struct {
             const u = &t.uploads.items[at];
             const key = u.key orelse continue;
             const p = t.pictures.getPtr(key).?;
-            const shown = t.inUse(p.seen, 0);
+            const shown = t.visible(p, 0);
             const bucket = isBucketPicture(t.slots[u.texture].class);
             u.shown = if (shown) p.used + 1 else 0;
             u.waits = t.limits != null and busy and bucket and !shown;
@@ -276,7 +287,7 @@ pub const Textures = struct {
         const entry = t.pictures.getEntry(key) orelse return null;
         const owned = entry.key_ptr.*;
         if (t.limits != null) {
-            entry.value_ptr.seen[t.building] = t.builds[t.building];
+            entry.value_ptr.seen[t.building] = stamp(t.builds[t.building]);
             t.hold(entry.value_ptr.texture, t.building);
         }
         const at = for (t.uploads.items, 0..) |u, index| {
@@ -306,6 +317,13 @@ pub const Textures = struct {
 
     fn inUse(t: *const Textures, seen: [scene_ids]u64, slack: u64) bool {
         for (seen, t.builds) |at, build| if (at != 0 and at + slack >= build) return true;
+        return false;
+    }
+
+    fn visible(t: *const Textures, p: *const Picture, slack: u64) bool {
+        for (p.seen, t.builds) |at, build| {
+            if (lately(build, at)) |full| if (full + slack >= build) return true;
+        }
         return false;
     }
 
@@ -347,7 +365,7 @@ pub const Textures = struct {
         t.hold(texture, scene);
         var all = t.pictures.valueIterator();
         while (all.next()) |p| {
-            if (p.texture == texture and p.layer == layer) p.seen[scene] = t.builds[scene];
+            if (p.texture == texture and p.layer == layer) p.seen[scene] = stamp(t.builds[scene]);
         }
     }
 
@@ -627,9 +645,11 @@ pub const Textures = struct {
         if (was) |old| {
             entry.seen = old.seen;
             entry.home = old.home;
-            for (&t.slots[place.texture].seen, old.seen) |*to, past| to.* = @max(to.*, past);
+            for (&t.slots[place.texture].seen, old.seen, t.builds) |*to, past, build| {
+                to.* = @max(to.*, lately(build, past) orelse 0);
+            }
         }
-        entry.seen[t.building] = t.builds[t.building];
+        entry.seen[t.building] = stamp(t.builds[t.building]);
         t.hold(place.texture, t.building);
         try t.uploads.ensureUnusedCapacity(t.gpa, 1);
         try t.pictures.put(t.gpa, owned, entry);
@@ -830,6 +850,15 @@ pub const Textures = struct {
     }
 };
 
+fn stamp(build: u64) u16 {
+    return @intCast(build % span + 1);
+}
+
+fn lately(build: u64, at: u16) ?u64 {
+    const back = (build + span + 2 - at) % span;
+    return if (at != 0 and back < 3) build + 1 - back else null;
+}
+
 pub fn isBucketPicture(class: u8) bool {
     return class >= pictures and class < external_class;
 }
@@ -900,6 +929,31 @@ test "a picture stored after the last build stays through arrange and trim until
     _ = t.picture("drawn", 0);
     t.trim(0);
     try std.testing.expect(t.pictures.get("late") == null and t.pictures.get("drawn") != null);
+}
+
+test "a build number that wraps keeps a drawn picture and never brings an old one back" {
+    const bytes: [4 * 4 * 4]u8 = @splat(0);
+    const pixels: zui.Pixels = .{ .format = .rgba8, .width = 4, .height = 4, .bytes = &bytes };
+    for ([_]u64{ 2, 65_534, 65_535, 65_536, 131_070 }) |build| {
+        var t = try Textures.init(std.testing.allocator);
+        defer t.deinit();
+        t.limits = .{ 3 << 23, 1 << 22 };
+        t.builds[0] = build;
+        try t.store("a", pixels, false);
+        for ([_]u64{ build, build - 1 }) |current| {
+            t.builds[0] = current;
+            t.arrange(true);
+            try std.testing.expect(t.pictures.contains("a"));
+        }
+        t.builds[0] = build + 40_000;
+        t.start();
+        for ([_]u64{ build + 65_534, build + 65_535, build + 65_536 }) |later| {
+            t.builds[0] = later;
+            try std.testing.expect(!t.visible(t.pictures.getPtr("a").?, 1));
+        }
+        t.arrange(true);
+        try std.testing.expect(!t.pictures.contains("a"));
+    }
 }
 
 test "masks side by side on one shelf form one strip and a gap or another shelf ends it" {
