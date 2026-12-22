@@ -124,7 +124,23 @@ pub const Upload = struct {
 };
 
 fn newer(_: void, a: Upload, b: Upload) bool {
-    return a.shown > b.shown;
+    return if (a.shown == b.shown) spotOf(a) < spotOf(b) else a.shown > b.shown;
+}
+
+fn spotOf(u: Upload) u64 {
+    if (u.key != null) return 0;
+    const page = (@as(u64, u.texture) << 16) | u.layer;
+    return (page << 32) | (@as(u64, u.y) << 16) | u.x;
+}
+
+pub fn strip(list: []const Upload) []const Upload {
+    for (list[1..], 1..) |b, count| {
+        const a = list[count - 1];
+        const masks = a.key == null and b.key == null and a.bytes.len != 0;
+        const beside = spotOf(b) -% spotOf(a) == a.width + 1;
+        if (!masks or !beside) return list[0..count];
+    }
+    return list;
 }
 
 const Shelf = struct { place: ?Place = null, x: u32 = 0, y: u32 = 0, row: u32 = 0 };
@@ -884,6 +900,18 @@ test "a picture stored after the last build stays through arrange and trim until
     _ = t.picture("drawn", 0);
     t.trim(0);
     try std.testing.expect(t.pictures.get("late") == null and t.pictures.get("drawn") != null);
+}
+
+test "masks side by side on one shelf form one strip and a gap or another shelf ends it" {
+    var one = [_]u8{0};
+    var list: [4]Upload = undefined;
+    for (&list, [_]u32{ 9, 0, 5, 0 }, [_]u32{ 0, 0, 0, 8 }) |*u, x, y| {
+        u.* = .{ .texture = 0, .layer = 0, .x = x, .y = y, .width = 4, .height = 1, .bytes = &one };
+    }
+    std.sort.block(Upload, &list, {}, newer);
+    try std.testing.expectEqual(2, strip(&list).len);
+    try std.testing.expectEqual(1, strip(list[2..]).len);
+    try std.testing.expectEqual(8, list[3].y);
 }
 
 test "a store adopts owned picture bytes and frees owned bytes that it halves" {
