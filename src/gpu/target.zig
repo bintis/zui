@@ -829,8 +829,7 @@ pub const Target = struct {
                 self.stale = true;
                 continue;
             }
-            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT)
-                return gpu.failedOnce("vkAcquireNextImageKHR", result);
+            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT) return false;
             const fine = result == vk.VK_SUCCESS or result == vk.VK_SUBOPTIMAL_KHR;
             if (!fine) {
                 _ = gpu.failedOnce("vkAcquireNextImageKHR", result);
