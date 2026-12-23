@@ -98,7 +98,7 @@ pub const Node = struct {
     depth: u8, first: u32, end: u32 = 0, item_first: u32 = 0, item_end: u32 = 0,
     own: ?Rect = null, bounds: ?Rect = null, mask: ?Rect = null, live: ?Rect = null,
     image: u16 = none, effect: u16 = none, exit: ?zui.Motion = null, leaving: bool = false,
-    content: u64 = 0,
+    shifted: bool = false, content: u64 = 0,
 
     pub fn box(n: Node) ?Rect {
         return boundsOf(mul(n.delta, n.world), n.area orelse return null);
@@ -130,7 +130,7 @@ pub const Scene = struct {
     owned: std.ArrayList(Owned) = .empty, stack: std.ArrayList(u16) = .empty,
     damage: std.ArrayList(Rect) = .empty, going: std.ArrayList(Going) = .empty,
     passing: std.ArrayList(Going) = .empty, sent: std.ArrayList(u64) = .empty, tail: ?Tail = null,
-    whole: bool = false, fresh: bool = false, moved: bool = false,
+    whole: bool = false, fresh: bool = false, moved: bool = false, loose: bool = false,
     failed: bool = false, keeps: bool = false, home: ?*const canvas.Canvas = null,
     step_ns: u64 = std.math.maxInt(u64),
 
@@ -175,6 +175,7 @@ pub const Scene = struct {
         if (!s.failed) s.finish() catch { s.failed = true; };
         if (!s.failed) return;
         std.mem.swap(Build, &s.now, &s.before);
+        s.loose = true;
         s.textures.builds[s.index] -= 1;
     }
 
@@ -441,8 +442,9 @@ pub const Scene = struct {
     pub fn advance(s: *Scene, now_ns: u64) bool {
         s.now_ns = now_ns;
         s.step_ns = std.math.maxInt(u64);
-        var active = false;
+        var active = false; var live = s.moved or s.loose;
         for (s.owned.items) |*o| {
+            live = live or !o.track.rested();
             const state = o.track.at(now_ns);
             const due = if (state.done) std.math.maxInt(u64) else o.track.dueNs(now_ns);
             active = active or due == 0;
@@ -452,33 +454,38 @@ pub const Scene = struct {
             s.moved = true;
         }
         const timed = s.step_ns != std.math.maxInt(u64);
-        for (s.now.nodes.items, 0..) |*n, at| {
+        const nodes = s.now.nodes.items;
+        var shifted = false;
+        for (nodes[0..if (live) nodes.len else 0], 0..) |*n, at| {
+            const led = n.parent != none and nodes[n.parent].shifted;
+            const own = if (n.tag != 0) s.tracks(n.tag) else s.owned.items[0..0];
+            n.shifted = false;
+            if (!s.loose and !led and own.len == 0) continue;
             const delta = n.delta; const shade = n.shade;
             const hue = n.hue; const old_mask = n.mask;
             s.locate(n);
-            if (n.tag != 0) for (s.tracks(n.tag)) |o| {
+            for (own) |o| {
                 s.step_ns = @min(s.step_ns, o.track.stepNs(o.property, n.mask, n.box(), s.scale));
-            };
-            const same = std.meta.eql(delta, n.delta) and std.meta.eql(hue, n.hue);
-            if (same and shade == n.shade) continue;
-            if (n.tag == 0 or s.tracks(n.tag).len == 0) continue;
+            }
+            const same = std.meta.eql(.{ delta, shade, hue }, .{ n.delta, n.shade, n.hue });
+            n.shifted = !same or !std.meta.eql(old_mask, n.mask);
+            shifted = shifted or n.shifted;
+            if (same or own.len == 0) continue;
             const bounds = n.bounds orelse continue;
             const Span = struct { m: [6]f32, k: ?Rect };
             for ([2]Span{ .{ .m = delta, .k = old_mask }, .{ .m = n.delta, .k = n.mask } }) |sp| {
-                const r = s.shown(s.now.nodes.items, @intCast(at), sp.m, sp.k, bounds);
+                const r = s.shown(nodes, @intCast(at), sp.m, sp.k, bounds);
                 if (r) |box| s.mark(box);
             }
         }
-        s.refresh();
+        if (shifted) s.refresh();
         var kept: usize = 0;
         for (s.owned.items) |o| {
-            if (o.track.still(o.property)) {
-                s.moved = true;
-                continue;
-            }
-            s.owned.items[kept] = o;
-            kept += 1;
+            if (o.track.still(o.property)) continue;
+            s.owned.items[kept] = o; kept += 1;
         }
+        s.loose = kept < s.owned.items.len;
+        s.moved = s.moved or s.loose;
         s.owned.shrinkRetainingCapacity(kept);
         var moving: usize = 0;
         for (s.going.items) |held| {
@@ -723,11 +730,13 @@ pub const Scene = struct {
             while (up != none and up > at) up = nodes[up].parent;
             if (up != at) break;
         }
-        var hash = std.hash.Wyhash.init(nodes[at].hash);
+        const n = &nodes[at];
+        var hash = std.hash.Wyhash.init(n.hash);
         hash.update(std.mem.asBytes(&box));
-        hash.update(std.mem.asBytes(&nodes[at].blur));
-        hash.update(std.mem.asBytes(&nodes[at].content));
-        var still = s.going.items.len == 0;
+        hash.update(std.mem.asBytes(&n.blur));
+        hash.update(std.mem.asBytes(&n.content));
+        var still = true;
+        for (s.going.items) |g| still = still and (g.slot < n.first or g.slot >= n.end);
         for (nodes[at..last]) |part| {
             hash.update(std.mem.asBytes(&part.hash));
             hash.update(std.mem.asBytes(&part.world));

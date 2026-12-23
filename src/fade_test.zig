@@ -108,6 +108,48 @@ test "a faded picture has no layer and its pixels equal the layer result within 
     };
 }
 
+test "an ease keeps the key of a layer outside it and a motion moves only its subtree" {
+    var b: model.Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    const ease: zui.Ease = .{ .duration_ms = 100, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
+    var keys: [2]u64 = undefined;
+    for (&keys, [_]f32{ 0, 20 }) |*key, x| {
+        var item = model.square(x, 1);
+        item.box.ease = ease;
+        s.begin();
+        s.push(7, .{ .blur = 8 });
+        s.item(1, model.square(0, 1));
+        s.pop();
+        s.push(9, .{});
+        s.item(5, item);
+        s.pop();
+        s.end();
+        _ = s.advance(0);
+        key.* = s.layerKey(0, .{ 0, 0, 100, 100 });
+    }
+    try std.testing.expectEqual(1, s.going.items.len);
+    try std.testing.expect(keys[0] != 0);
+    try std.testing.expectEqual(keys[0], keys[1]);
+    const ms = std.time.ns_per_ms;
+    const nodes = s.now.nodes.items;
+    for ([_]f32{ 5, 0 }, 0..) |to, at| {
+        const go: zui.Motion = .{
+            .property = .translation, .to = .{ to, 0 }, .duration_ms = 100, .curve = ease.curve,
+        };
+        try s.animate(9, go, at * 50 * ms);
+        s.moved = false;
+        _ = s.advance((at * 100 + 50) * ms);
+        try std.testing.expect(!nodes[0].shifted and nodes[1].shifted);
+        s.moved = false;
+    }
+    try std.testing.expectEqual(0, s.owned.items.len);
+    _ = s.advance(200 * ms);
+    try std.testing.expectEqual([6]f32{ 1, 0, 0, 1, 0, 0 }, nodes[1].delta);
+    try std.testing.expectEqual(@as(f32, 20), nodes[1].live.?.x);
+}
+
 test "a faded picture damages its own device pixels only and is in the draw of its neighbours" {
     var t = try tex.Textures.init(std.testing.allocator);
     defer t.deinit();
