@@ -24,6 +24,7 @@ pub const glass_parts = layer_parts + 1;
 const quiet_share = 4;
 const busy_share = 8;
 const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
+const store_step = 256 / 32;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
 const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -538,6 +539,7 @@ pub const Canvas = struct {
 
     pub fn frame(c: *Canvas, now_ns: u64, background: zui.Color) zui.Frame {
         c.target.now_ns = now_ns;
+        c.target.laps.start();
         c.atlas.collect();
         c.atlas.textures.start();
         defer c.atlas.textures.running = false;
@@ -554,6 +556,7 @@ pub const Canvas = struct {
         c.now = @floatCast(seconds / std.time.ns_per_s);
         const loaded = !std.meta.isError(c.upload());
         c.damageAll();
+        c.target.laps.end(.upload);
         var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
         shown.drawn = c.show(loaded, background, &shown);
         const unread = c.target.unread > 0;
@@ -566,6 +569,8 @@ pub const Canvas = struct {
         c.target.fence = -1;
         const share: u32 = if (c.atlas.textures.uploaded == 0) quiet_share else busy_share;
         if (c.spares) c.spare(share);
+        c.target.laps.end(.after);
+        c.target.laps.tell();
         return shown;
     }
 
@@ -747,7 +752,7 @@ pub const Canvas = struct {
         var grow = !exists;
         for (&cap, counts) |*room, count| {
             if (exists and count <= room.*) continue;
-            room.* = @max(count, room.* * 2, 64);
+            room.* = std.mem.alignForward(u32, @max(count, room.* * 2, 64), store_step);
             grow = true;
         }
         if (!grow) return;
@@ -935,12 +940,14 @@ pub const Canvas = struct {
         defer c.atlas.disown(t);
         const ready = loaded and t.changed() and (t.begin() catch |failure|
             (failure != error.Busy and gpu.failedOnce("Target.begin", failure)));
+        t.laps.end(.acquire);
         if (!ready or std.meta.isError(c.draw(background, shown))) {
             t.send() catch {};
             return false;
         }
         const rects: []const zui.Box = if (t.whole) &.{} else @ptrCast(t.damage[0..t.damaged]);
         t.present() catch |failure| return gpu.failedOnce("Target.present", failure);
+        t.laps.end(.present);
         shown.rects = rects;
         if (!c.pipelines.warmed) c.warm() catch |failure| {
             c.pipelines.warmed = failure != error.Busy;

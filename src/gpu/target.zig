@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
+const linux = std.os.linux;
 const log = std.log.scoped(.zui);
 const vk = @import("vulkan");
 const zui = @import("../root.zig");
@@ -265,6 +267,46 @@ pub const Shot = struct {
     ns: u64 = 0,
 };
 
+const Laps = struct {
+    const Phase = enum { upload, acquire, draw, submit, present, after };
+    const phases = std.enums.values(Phase).len;
+
+    from: [2]u64 = @splat(0),
+    ns: [phases]u64 = @splat(0),
+    pages: [phases]u64 = @splat(0),
+
+    fn now() [2]u64 {
+        if (builtin.os.tag != .linux) return .{ clock(), 0 };
+        var usage: linux.rusage = undefined;
+        const done = linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) == .SUCCESS;
+        return .{ clock(), if (done) @intCast(usage.minflt + usage.majflt) else 0 };
+    }
+
+    pub fn start(laps: *Laps) void {
+        laps.* = .{ .from = now() };
+    }
+
+    pub fn end(laps: *Laps, phase: Phase) void {
+        const at = now();
+        laps.ns[@backingInt(phase)] += at[0] -| laps.from[0];
+        laps.pages[@backingInt(phase)] += at[1] -| laps.from[1];
+        laps.from = at;
+    }
+
+    pub fn tell(laps: *const Laps) void {
+        var us = laps.ns;
+        var all: u64 = 0;
+        for (&us) |*one| {
+            all += one.*;
+            one.* /= std.time.ns_per_us;
+        }
+        if (all <= 2 * std.time.ns_per_ms) return;
+        const line = "slow send: upload, acquire, draw, submit, present, after it " ++
+            "{any} us, pages in {any}";
+        log.info(line, .{ us, laps.pages });
+    }
+};
+
 pub const Target = struct {
     device: *Device,
     width: u32,
@@ -305,6 +347,7 @@ pub const Target = struct {
     unread: usize = 0,
     tapping: bool = false,
     blocks: std.ArrayList(Block) = .empty,
+    laps: Laps = .{},
 
     pub fn addDamage(self: *Target, raw: [4]i32) void {
         self.admit(self.fit(raw), true);
@@ -1086,8 +1129,10 @@ pub const Target = struct {
             .pSignalSemaphores = signal,
         };
         slot.fed = slot.staging.used;
+        self.laps.end(.draw);
         slot.sent_ns = clock();
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
+        self.laps.end(.submit);
         self.await_image = null;
         slot.pending = true;
     }
