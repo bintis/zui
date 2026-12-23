@@ -650,7 +650,7 @@ pub const Textures = struct {
         const kind = @as(usize, @backingInt(format)) * 2 + @intFromBool(!mips);
         const class: u8 = @intCast(pictures + kind * sides.len + size);
         const flat = t.limits != null and large(class) and chunk(class).levels > 1;
-        return if (flat) class + sides.len else class;
+        return if (flat) class + @as(u8, sides.len) else class;
     }
 
     fn enter(
