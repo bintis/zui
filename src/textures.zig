@@ -256,7 +256,7 @@ pub const Textures = struct {
             const p = t.pictures.getPtr(key).?;
             const place: Place = .{ .texture = p.texture, .layer = p.layer };
             if (t.slots[place.texture].class != class) {
-                t.drop(key);
+                if (t.shrink(large(class)) == null) t.drop(key);
                 continue;
             }
             t.gpa.free(t.pictures.fetchRemove(key).?.key);
@@ -855,36 +855,39 @@ pub const Textures = struct {
         for (t.slots) |slots| {
             if (isBucketPicture(slots.class)) total += t.bulk(slots);
         }
-        while (total > limit_bytes) {
-            var chosen: ?usize = null;
-            var least: u64 = std.math.maxInt(u64);
-            var ranks: [pipes.arrays]u64 = @splat(0);
-            var all = t.pictures.valueIterator();
-            while (all.next()) |p| ranks[p.texture] = @max(ranks[p.texture], t.rank(p));
-            for (t.slots, ranks, 0..) |slots, kept, index| {
-                if (!isBucketPicture(slots.class)) continue;
-                if (t.inUse(slots.seen, 0)) continue;
-                const spare = @as(u64, @intFromBool(slots.live == 0)) << 63;
-                const value = spare | @max(slots.used, kept);
-                if (value >= least) continue;
-                least = value;
-                chosen = index;
-            }
-            const index = chosen orelse return;
-            const was = t.bulk(t.slots[index]);
-            var keys: [depths[0]][]const u8 = undefined;
-            var count: usize = 0;
-            var entries = t.pictures.iterator();
-            while (entries.next()) |e| {
-                if (e.value_ptr.texture != index or count == keys.len) continue;
-                keys[count] = e.key_ptr.*;
-                count += 1;
-            }
-            if (count == 0 and t.slots[index].live > 0) return;
-            for (keys[0..count]) |key| t.drop(key);
-            if (t.slots[index].live == 0) t.clear(@intCast(index));
-            if (t.slots[index].class == empty) total -= was;
+        while (total > limit_bytes) total -= t.shrink(null) orelse return;
+    }
+
+    fn shrink(t: *Textures, group: ?bool) ?u64 {
+        var chosen: ?usize = null;
+        var least: u64 = std.math.maxInt(u64);
+        var ranks: [pipes.arrays]u64 = @splat(0);
+        var all = t.pictures.valueIterator();
+        while (all.next()) |p| ranks[p.texture] = @max(ranks[p.texture], t.rank(p));
+        for (t.slots, ranks, 0..) |slots, kept, index| {
+            if (!isBucketPicture(slots.class)) continue;
+            if (group) |big| if (large(slots.class) != big) continue;
+            if (t.inUse(slots.seen, @intFromBool(group != null))) continue;
+            const spare = @as(u64, @intFromBool(slots.live == 0)) << 63;
+            const value = spare | @max(slots.used, kept);
+            if (value >= least) continue;
+            least = value;
+            chosen = index;
         }
+        const index = chosen orelse return null;
+        const was = t.bulk(t.slots[index]);
+        var keys: [depths[0]][]const u8 = undefined;
+        var count: usize = 0;
+        var entries = t.pictures.iterator();
+        while (entries.next()) |e| {
+            if (e.value_ptr.texture != index or count == keys.len) continue;
+            keys[count] = e.key_ptr.*;
+            count += 1;
+        }
+        if (count == 0 and t.slots[index].live > 0) return null;
+        for (keys[0..count]) |key| t.drop(key);
+        if (t.slots[index].live == 0) t.clear(@intCast(index));
+        return if (t.slots[index].class == empty) was else 0;
     }
 
     fn bulk(t: *const Textures, slots: Slots) u64 {
