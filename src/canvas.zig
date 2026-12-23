@@ -358,6 +358,34 @@ pub const Canvas = struct {
         return due.size;
     }
 
+    pub fn pictureRead(
+        c: *Canvas,
+        key: []const u8,
+        size: [2]u32,
+        levels: u8,
+        source: anytype,
+    ) !bool {
+        if (!c.atlas.device.compressed) return false;
+        const t = &c.atlas.textures;
+        t.start();
+        try c.atlas.own(c.target);
+        const u = try t.reserve(key, size, levels) orelse return false;
+        errdefer t.drop(key);
+        try c.atlas.sync(u.texture);
+        var bytes: usize = 0;
+        for (0..u.levels) |level| bytes += tex.levelBytes(true, u.width, u.height, level);
+        const span = try c.target.reserve(bytes, 16);
+        if (!source.fill(span.bytes[0..bytes])) {
+            t.drop(key);
+            return false;
+        }
+        const image = &c.atlas.arrays[u.texture];
+        try c.target.move(image, write_layout);
+        try c.copyLevels(image, u, span);
+        t.pictures.getPtr(key).?.ready = true;
+        return true;
+    }
+
     pub fn pictureTrim(c: *Canvas, limit_bytes: u64) void {
         c.atlas.pictureTrim(limit_bytes);
         if (comptime features.needs_glass_pipeline) glass.restStores(c);
@@ -819,30 +847,30 @@ pub const Canvas = struct {
         }
         const span = try c.target.reserve(u.bytes.len, 16);
         @memcpy(span.bytes[0..u.bytes.len], u.bytes);
+        try c.copyLevels(image, u, span);
+        if (u.key != null and !k.block) try c.mips(image, u);
+    }
+
+    fn copyLevels(c: *Canvas, image: *Image, u: tex.Upload, span: targets.Span) !void {
+        const class = c.atlas.held[u.texture];
+        const block = tex.chunk(class).block;
         var regions: [16]vk.VkBufferImageCopy = undefined;
         var offset = span.offset;
         for (regions[0..u.levels], 0..) |*region, level| {
             const shift: u5 = @intCast(level);
-            const limit = k.side >> shift;
-            const plain = [2]u32{ @max(1, u.width >> shift), @max(1, u.height >> shift) };
-            const whole = [2]u32{
-                @min(tex.blocks(u.width >> shift) * 4, limit),
-                @min(tex.blocks(u.height >> shift) * 4, limit),
-            };
-            const extent = if (k.block) whole else plain;
+            const extent = [2]u32{ @max(1, u.width >> shift), @max(1, u.height >> shift) };
             region.* = .{
                 .bufferOffset = offset,
-                .bufferRowLength = if (k.block or level > 0) 0 else u.row / tex.texelBytes(class),
+                .bufferRowLength = if (block or level > 0) 0 else u.row / tex.texelBytes(class),
                 .imageSubresource = targets.sublayers(level, u.layer, 1),
                 .imageOffset = .{ .x = @intCast(u.x), .y = @intCast(u.y), .z = 0 },
                 .imageExtent = .{ .width = extent[0], .height = extent[1], .depth = 1 },
             };
-            offset += tex.levelBytes(k.block, u.width, u.height, level);
+            offset += tex.levelBytes(block, u.width, u.height, level);
         }
         const buffer = try c.target.commands();
-        const handle = image.handle;
-        d.vkCmdCopyBufferToImage(buffer, span.buffer, handle, write_layout, u.levels, &regions);
-        if (u.key != null and !k.block) try c.mips(image, u);
+        const copy = c.target.device.d.vkCmdCopyBufferToImage;
+        copy(buffer, span.buffer, image.handle, write_layout, u.levels, &regions);
     }
 
     fn wipe(c: *Canvas, image: *Image, layer: u32) !void {

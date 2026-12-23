@@ -164,6 +164,7 @@ pub const Textures = struct {
     limits: ?[2]u64 = null,
     homes: [16]Home = @splat(.{}),
     building: u5 = 0,
+    dropped: u32 = 0,
 
     pub fn init(gpa: Allocator) !Textures {
         return .{ .gpa = gpa, .raster = try vector.Raster.open() };
@@ -240,6 +241,7 @@ pub const Textures = struct {
                 chosen = e.key_ptr.*;
             }
             const key = chosen orelse return null;
+            t.dropped +%= 1;
             const p = t.pictures.getPtr(key).?;
             const place: Place = .{ .texture = p.texture, .layer = p.layer };
             if (t.slots[place.texture].class != class) {
@@ -299,7 +301,8 @@ pub const Textures = struct {
     }
 
     pub fn sent(t: *Textures, u: Upload) void {
-        t.uploaded += u.bytes.len;
+        const class = t.slots[u.texture].class;
+        if (!isBucketPicture(class) or !chunk(class).block) t.uploaded += u.bytes.len;
         (u.heap orelse t.heap(u.key != null)).free(u.bytes);
         const key = u.key orelse return;
         t.pictures.getPtr(key).?.ready = true;
@@ -489,7 +492,8 @@ pub const Textures = struct {
             if (slots.class == class and !slots.stale) most = @max(most, slots.layers);
         }
         const per: u64 = if (limited) t.limits.?[1] / footprint(class, 1) else k.layers;
-        return @intCast(@min(k.layers, @max(k.layers / 4, per), @max(1, most * 2)));
+        const least: u16 = if (k.block) k.layers / 4 else 1;
+        return @intCast(@min(k.layers, @max(k.layers / 4, per), @max(least, most * 2)));
     }
 
     pub fn give(t: *Textures, texture: u8, layer: u16) void {
@@ -574,6 +578,10 @@ pub const Textures = struct {
         t.drop(key);
         const block = pixels.format == .bc7;
         var p = pixels;
+        if (block) {
+            const at = sizeOf(@max(p.width, p.height)) orelse return;
+            p.width, p.height = .{ sides[at], sides[at] };
+        }
         p.levels = @max(1, p.levels);
         var need: usize = 0;
         for (0..p.levels) |level| need += levelBytes(block, p.width, p.height, level);
@@ -588,17 +596,8 @@ pub const Textures = struct {
         var halves: u5 = 0;
         var long = @max(p.width, p.height);
         while (long > largest) : (halves += 1) long = (long + 1) >> 1;
-        if (block and halves > 0) return;
-        const size = for (sides, 0..) |side, index| {
-            if (long <= side) break index;
-        } else return;
-        const kind = @as(usize, @backingInt(p.format)) * 2 + @intFromBool(!pixels.mips);
-        var class: u8 = @intCast(pictures + kind * sides.len + size);
-        if (t.limits != null and large(class) and chunk(class).levels > 1) class += sides.len;
-        const place = t.vacate(class) orelse t.claim(class) orelse return;
+        const class = t.classOf(p.format, pixels.mips, sizeOf(long) orelse return);
         if (chunk(class).levels == 1) p.bytes = p.bytes[0..levelBytes(block, p.width, p.height, 0)];
-        t.slots[place.texture].used = t.frame;
-        errdefer t.give(place.texture, place.layer);
         const adopt = pixels.owner != null and halves == 0 and p.bytes.len == pixels.bytes.len;
         const mem = if (adopt) pixels.owner.? else t.heap(true);
         const first = levelBytes(false, p.width + 1, p.height + 1, 1);
@@ -631,16 +630,51 @@ pub const Textures = struct {
             p.height = high;
         }
         if (halves > 1) bytes = try mem.realloc(bytes, levelBytes(false, p.width, p.height, 0));
+        try t.uploads.ensureUnusedCapacity(t.gpa, 1);
+        const shown = if (block) pixels else p;
+        const got = try t.enter(key, class, .{ shown.width, shown.height }, p.levels, was);
+        var upload = got orelse return if (!adopt) mem.free(bytes);
+        upload.row = p.width * 4;
+        upload.bytes = bytes;
+        upload.heap = if (adopt) mem else null;
+        t.uploads.appendAssumeCapacity(upload);
+        kept = adopt;
+    }
+
+    pub fn reserve(t: *Textures, key: []const u8, size: [2]u32, levels: u8) !?Upload {
+        const at = sizeOf(@max(size[0], size[1])) orelse return null;
+        return t.enter(key, t.classOf(.bc7, true, at), size, levels, null);
+    }
+
+    fn classOf(t: *const Textures, format: zui.Format, mips: bool, size: usize) u8 {
+        const kind = @as(usize, @backingInt(format)) * 2 + @intFromBool(!mips);
+        const class: u8 = @intCast(pictures + kind * sides.len + size);
+        const flat = t.limits != null and large(class) and chunk(class).levels > 1;
+        return if (flat) class + sides.len else class;
+    }
+
+    fn enter(
+        t: *Textures,
+        key: []const u8,
+        class: u8,
+        size: [2]u32,
+        levels: u8,
+        was: ?Picture,
+    ) !?Upload {
+        const k = chunk(class);
+        const place = t.vacate(class) orelse t.claim(class) orelse return null;
+        t.slots[place.texture].used = t.frame;
+        errdefer t.give(place.texture, place.layer);
         const owned = try t.gpa.dupe(u8, key);
         errdefer t.gpa.free(owned);
         var entry: Picture = .{
             .texture = place.texture,
             .layer = place.layer,
-            .width = p.width,
-            .height = p.height,
-            .side = sides[size],
+            .width = size[0],
+            .height = size[1],
+            .side = k.side,
             .used = t.frame,
-            .levels = @intCast(@max(1, @min(p.levels, chunk(class).levels))),
+            .levels = @intCast(@max(1, @min(levels, k.levels))),
         };
         if (was) |old| {
             entry.seen = old.seen;
@@ -651,22 +685,17 @@ pub const Textures = struct {
         }
         entry.seen[t.building] = stamp(t.builds[t.building]);
         t.hold(place.texture, t.building);
-        try t.uploads.ensureUnusedCapacity(t.gpa, 1);
         try t.pictures.put(t.gpa, owned, entry);
-        const upload: Upload = .{
+        return .{
             .texture = place.texture,
             .layer = place.layer,
-            .width = p.width,
-            .height = p.height,
+            .width = if (k.block) k.side else size[0],
+            .height = if (k.block) k.side else size[1],
             .levels = entry.levels,
-            .row = p.width * 4,
-            .bytes = bytes,
             .key = owned,
             .shown = 0,
-            .heap = if (adopt) mem else null,
+            .immediate = k.block,
         };
-        t.uploads.appendAssumeCapacity(upload);
-        kept = adopt;
     }
 
     pub fn storeFullRes(
@@ -859,6 +888,12 @@ fn lately(build: u64, at: u16) ?u64 {
     return if (at != 0 and back < 3) build + 1 - back else null;
 }
 
+fn sizeOf(long: u32) ?usize {
+    return for (sides, 0..) |side, index| {
+        if (long <= side) break index;
+    } else null;
+}
+
 pub fn isBucketPicture(class: u8) bool {
     return class >= pictures and class < external_class;
 }
@@ -993,6 +1028,31 @@ test "a store adopts owned picture bytes and frees owned bytes that it halves" {
     }, false);
     try std.testing.expect(t.uploads.items[1].heap == null);
     try std.testing.expectEqual(2, t.uploads.items.len);
+}
+
+test "a bc7 picture fills its layer, uses no byte cap, and the small limit holds 368 of them" {
+    var t = try Textures.init(std.testing.allocator);
+    defer t.deinit();
+    t.limits = .{ 3 << 23, 1 << 22 };
+    const bytes: [21_840]u8 = @splat(0);
+    var pixels: zui.Pixels = .{ .format = .bc7, .width = 100, .height = 60, .bytes = &bytes };
+    pixels.levels = 6;
+    var name: [3]u8 = undefined;
+    for (0..400) |at| {
+        try t.store(try std.fmt.bufPrint(&name, "{d}", .{at}), pixels, true);
+        const u = t.uploads.pop() orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual([3]u32{ 128, 128, 6 }, [3]u32{ u.width, u.height, u.levels });
+        t.sent(u);
+        t.builds[0] += 2;
+    }
+    try std.testing.expectEqual(0, t.uploaded);
+    try std.testing.expectEqual(368, t.pictures.count());
+    try std.testing.expectEqual(32, t.dropped);
+    const last = t.pictures.get("399") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual([2]u32{ 100, 60 }, [2]u32{ last.width, last.height });
+    pixels.bytes = bytes[1..];
+    try t.store("short", pixels, true);
+    try std.testing.expect(t.pictures.get("short") == null);
 }
 
 test "80 covers of 256 px on screen stay stored, and under picture limits none of them has mips" {
