@@ -403,7 +403,7 @@ pub const Scene = struct {
         const tail = s.tail orelse return;
         const nodes = s.now.nodes.items;
         for (nodes[tail.node..]) |n| {
-            if (n.parent != none) continue;
+            if (n.parent != none or n.shade < 1.0 / 512.0) continue;
             for (s.tracks(n.tag)) |o| if (!o.track.at(now_ns).done) return;
         }
         for (nodes[tail.node..], 0..) |n, at| if (n.bounds) |b| {
@@ -1594,6 +1594,20 @@ test "a group with an exit motion stays drawn until its exit ends and then goes"
     try testing.expectEqual(1, s.now.instances.items.len);
     try testing.expect(s.damage.items.len > 0);
     try testing.expectEqual(0, s.owned.items.len);
+}
+
+test "an exit group goes as soon as no colour step of it is left" {
+    var b: Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    fading(s, true);
+    _ = s.advance(0);
+    fading(s, false);
+    for ([_]u64{ 99 * ms, 99 * ms + ms * 9 / 10 }, [_]usize{ 1, 0 }) |at, nodes| {
+        _ = s.advance(at);
+        try testing.expectEqual(nodes, s.now.nodes.items.len);
+    }
 }
 
 test "a group that comes back cancels its exit" {
