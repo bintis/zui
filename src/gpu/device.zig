@@ -215,6 +215,8 @@ pub const Device = struct {
     import_metal: bool = false,
     max_image_dim: u32 = 4096,
     tick: f64,
+    zero: [2]u64 = .{ 0, 0 },
+    calibrate: ?Pfn("GetCalibratedTimestampsKHR") = null,
     capabilities: ?Pfn("GetPhysicalDeviceSurfaceCapabilities2KHR") = null,
     exporting: ?ExportCalls = null,
     i: InstanceCalls,
@@ -359,6 +361,7 @@ pub const Device = struct {
         const optional = [_][:0]const u8{
             "VK_KHR_incremental_present",
             "VK_KHR_portability_subset",
+            "VK_EXT_calibrated_timestamps",
             maintenance1,
         };
         for (optional) |name| {
@@ -415,6 +418,7 @@ pub const Device = struct {
             extensions[0..extension_count],
             host,
         );
+        const monotonic = builtin.os.tag == .linux and !system.android;
         const lookup = DeviceLookup{
             .get = i.vkGetDeviceProcAddr,
             .handle = handle,
@@ -451,6 +455,10 @@ pub const Device = struct {
                 .device = properties.deviceID,
                 .uuid = properties.pipelineCacheUUID,
             },
+            .calibrate = if (monotonic and has(known, "VK_EXT_calibrated_timestamps"))
+                @ptrCast(i.vkGetDeviceProcAddr(handle, "vkGetCalibratedTimestampsEXT"))
+            else
+                null,
             .capabilities = if (swapchain_maintained) @ptrCast(capabilities_call) else null,
             .exporting = if (exportable) export_calls else null,
             .i = i,
@@ -460,6 +468,27 @@ pub const Device = struct {
         };
         d.vkGetDeviceQueue(handle, family, 0, &self.queue);
         i.vkGetPhysicalDeviceMemoryProperties(physical, &self.memory);
+    }
+
+    pub fn measure(self: *Device, now_ns: u64) void {
+        const sample = self.calibrate orelse return;
+        if (now_ns -% self.zero[1] < std.time.ns_per_s) return;
+        var infos: [2]vk.VkCalibratedTimestampInfoKHR = @splat(.{
+            .sType = vk.VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR,
+            .timeDomain = vk.VK_TIME_DOMAIN_DEVICE_KHR,
+        });
+        infos[1].timeDomain = vk.VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+        var stamps: [2]u64 = undefined;
+        var deviation: u64 = 0;
+        const result = sample(self.handle, infos.len, &infos, &stamps, &deviation);
+        if (result == vk.VK_SUCCESS) self.zero = stamps;
+    }
+
+    pub fn sinceUs(self: *const Device, stamp: u64, from_ns: u64) i64 {
+        const ticks: i64 = @bitCast(stamp -% self.zero[0]);
+        const passed_ns: i64 = @intFromFloat(@as(f64, @floatFromInt(ticks)) * self.tick);
+        const start_ns: i64 = @bitCast(self.zero[1] -% from_ns);
+        return @divTrunc(start_ns + passed_ns, std.time.ns_per_us);
     }
 
     pub fn allocate(
@@ -489,6 +518,30 @@ pub const Device = struct {
         return memory;
     }
 };
+
+pub fn cpuNs() u64 {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    return @intCast(std.Io.Clock.cpu_thread.now(io).nanoseconds);
+}
+
+pub fn firstUse(step: enum { copy, clear, scale }, format: vk.VkFormat) ?u64 {
+    const Seen = struct {
+        var formats: [3][8]vk.VkFormat = @splat(@splat(vk.VK_FORMAT_UNDEFINED));
+    };
+    for (&Seen.formats[@backingInt(step)]) |*held| {
+        if (held.* == format) return null;
+        if (held.* != vk.VK_FORMAT_UNDEFINED) continue;
+        held.* = format;
+        return cpuNs();
+    }
+    return null;
+}
+
+pub fn tellUse(step: []const u8, format: vk.VkFormat, from: ?u64) void {
+    const from_ns = from orelse return;
+    const spent_us = (cpuNs() - from_ns) / std.time.ns_per_us;
+    log.info("first {s} of format {d} took {d} us of CPU", .{ step, format, spent_us });
+}
 
 pub fn check(result: vk.VkResult) !void {
     if (result == vk.VK_SUCCESS) return;

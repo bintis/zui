@@ -16,6 +16,7 @@ pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
 const part_limit = 256 << 10;
+const late_us = 1000;
 pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
@@ -59,6 +60,7 @@ pub const Image = struct {
     layers: u32 = 1,
     levels: u32 = 1,
     layout: Layout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
+    format: vk.VkFormat = vk.VK_FORMAT_UNDEFINED,
     footprint: u64 = 0,
     part: ?u64 = null,
 
@@ -116,6 +118,7 @@ pub const Image = struct {
             .height = shape.height,
             .layers = shape.layers,
             .levels = shape.levels,
+            .format = format,
         };
         try check(d.vkCreateImage(device.handle, &info, null, &image.handle));
         var needs: vk.VkMemoryRequirements = undefined;
@@ -241,6 +244,10 @@ const Slot = struct {
     round: u32 = 0,
     touched: u64 = 0,
     crowded: u64 = 0,
+    sent_ns: u64 = 0,
+    passes: u32 = 0,
+    texels: u64 = 0,
+    fed: usize = 0,
 };
 
 pub const Shot = struct {
@@ -647,6 +654,8 @@ pub const Target = struct {
         const staging = &slot.staging;
         if (self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = 0;
+        slot.passes = 0;
+        slot.texels = 0;
         try checked("vkResetCommandPool", d.vkResetCommandPool(self.device.handle, slot.pool, 0));
         const info = vk.VkCommandBufferBeginInfo{
             .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -1030,6 +1039,9 @@ pub const Target = struct {
         };
         device.d.vkCmdSetViewport(buffer, 0, 1, &viewport);
         device.d.vkCmdSetScissor(buffer, 0, 1, &area);
+        const slot = &self.slots[self.slot];
+        slot.passes += 1;
+        slot.texels += @as(u64, area.extent.width) * area.extent.height;
         self.rendering = true;
         return buffer;
     }
@@ -1068,6 +1080,8 @@ pub const Target = struct {
             .signalSemaphoreCount = @intFromBool(signal != null),
             .pSignalSemaphores = signal,
         };
+        slot.fed = slot.staging.used;
+        slot.sent_ns = clock();
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
         self.await_image = null;
         slot.pending = true;
@@ -1086,6 +1100,14 @@ pub const Target = struct {
         slot.timed = false;
         const ticks: f64 = @floatFromInt(stamps[1] -% stamps[0]);
         self.gpu_ns += @intFromFloat(ticks * self.device.tick);
+        if (self.device.zero[1] == 0) return;
+        const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
+        const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
+        if (ended_us <= late_us) return;
+        const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
+            "{d} px, {d} KiB in";
+        const kib = slot.fed >> 10;
+        log.info(line, .{ slot.sent_ns, began_us, ended_us, slot.passes, slot.texels, kib });
     }
 
     pub fn elapsed(self: *Target) u64 {
@@ -1174,8 +1196,7 @@ pub const Target = struct {
         };
         const result = d.vkQueuePresentKHR(device.queue, &info);
         if (shot) |taken| {
-            const io = std.Io.Threaded.global_single_threaded.io();
-            taken.ns = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+            taken.ns = clock();
             self.shot = (self.shot + 1) % self.shots.len;
             self.unread = @min(self.unread + 1, self.shots.len);
         }
@@ -1184,6 +1205,7 @@ pub const Target = struct {
             if (outdated) _ = gpu.failedOnce("vkQueuePresentKHR", result);
             self.stale = self.stale or outdated or system.rebuild_suboptimal;
         } else try checked("vkQueuePresentKHR", result);
+        device.measure(clock());
     }
 };
 
