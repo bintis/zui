@@ -81,12 +81,17 @@ pub const Image = struct {
         extra: Extra,
     ) !Image {
         const d = &device.d;
+        const from_ns = clock();
         var image: Image = .{};
         const needs = try image.form(device, shape, format, usage, extra);
         errdefer d.vkDestroyImage(device.handle, image.handle, null);
         image.memory = try device.allocate(needs, memory_kinds[1], extra.memory);
         errdefer d.vkFreeMemory(device.handle, image.memory, null);
         try image.bind(device, format, shape.array);
+        const took_us = (clock() - from_ns) / std.time.ns_per_us;
+        const values = .{ shape.width, shape.height, shape.layers, format, took_us };
+        const line = "image {d}x{d} with {d} layers of format {d} made in {d} us";
+        if (took_us > late_us) log.info(line, values);
         return image;
     }
 

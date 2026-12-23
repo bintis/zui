@@ -394,6 +394,7 @@ pub const Canvas = struct {
         const t = c.target;
         if (t.recording or t.changed() or t.exports.len > 0) return false;
         if (!t.trim(targets.staging_keep)) return true;
+        if (c.spares) c.spare(tex.rest_share);
         var done: u64 = 0;
         for (&c.scenes) |*s| for (s.now.nodes.items, 0..) |*n, at| {
             if (!n.layered()) continue;
@@ -563,13 +564,14 @@ pub const Canvas = struct {
         shown.fence = c.target.fence;
         c.target.shown = null;
         c.target.fence = -1;
-        if (c.spares) c.spare();
+        const share: u32 = if (c.atlas.textures.uploaded == 0) quiet_share else busy_share;
+        if (c.spares) c.spare(share);
         return shown;
     }
 
-    fn spare(c: *Canvas) void {
+    fn spare(c: *Canvas, share: u32) void {
         const t = &c.atlas.textures;
-        const class = t.needy(if (t.uploaded == 0) quiet_share else busy_share) orelse return;
+        const class = t.needy(share) orelse return;
         const index = for (t.slots, 0..) |slots, at| {
             if (slots.class == tex.empty) break at;
         } else return;
