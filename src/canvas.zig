@@ -358,13 +358,7 @@ pub const Canvas = struct {
         return due.size;
     }
 
-    pub fn pictureRead(
-        c: *Canvas,
-        key: []const u8,
-        size: [2]u32,
-        levels: u8,
-        source: anytype,
-    ) !bool {
+    pub fn pictureRead(c: *Canvas, key: []const u8, size: [2]u32, levels: u8, file: anytype) !bool {
         if (!c.atlas.device.compressed) return false;
         const t = &c.atlas.textures;
         t.start();
@@ -375,10 +369,7 @@ pub const Canvas = struct {
         var bytes: usize = 0;
         for (0..u.levels) |level| bytes += tex.levelBytes(true, u.width, u.height, level);
         const span = try c.target.reserve(bytes, 16);
-        if (!source.fill(span.bytes[0..bytes])) {
-            t.drop(key);
-            return false;
-        }
+        if (!file.fill(span.bytes[0..bytes])) return error.Unavailable;
         const image = &c.atlas.arrays[u.texture];
         try c.target.move(image, write_layout);
         try c.copyLevels(image, u, span);
