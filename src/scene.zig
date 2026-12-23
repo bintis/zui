@@ -295,12 +295,6 @@ pub const Scene = struct {
         defer chain.deinit(s.gpa);
         var at: usize = 0;
         while (at < was.len) {
-            var last = at + 1;
-            while (last < was.len) : (last += 1) {
-                var up = was[last].parent;
-                while (up != none and up > at) up = was[up].parent;
-                if (up != at) break;
-            }
             const n = was[at];
             const gone = n.tag != 0 and n.exit != null and !s.known(n.tag);
             if (n.leaving and !gone and n.tag != 0) {
@@ -310,6 +304,12 @@ pub const Scene = struct {
                 try starts.append(s.gpa, .{ .tag = n.tag, .motion = home });
             }
             if (!gone) { at += 1; continue; }
+            var last = at + 1;
+            while (last < was.len) : (last += 1) {
+                var up = was[last].parent;
+                while (up != none and up > at) up = was[up].parent;
+                if (up != at) break;
+            }
             const now = &s.now;
             if (now.nodes.items.len + last - at >= varied) return error.OutOfMemory;
             const base: u16 = @intCast(now.nodes.items.len);
@@ -774,11 +774,15 @@ pub const Scene = struct {
         const index = s.now.nodes.items.len;
         if (index >= varied) return error.OutOfMemory;
         const up = s.now.node(parent);
+        const hash = if (s.diff) hashOf(up.hash, g) else 0;
+        if (tag == 0 and g.clip != null and hash != 0) {
+            if (s.again(parent, hash)) |same| return s.stack.append(s.gpa, same);
+        }
         const moved = tag != 0 or !std.meta.eql(g.transform, identity);
         var made: Node = .{
             .tag = tag, .parent = parent, .frame = if (moved) @intCast(index) else up.frame,
             .local = g.transform, .world = if (moved) mul(up.world, g.transform) else up.world,
-            .hash = if (s.diff) hashOf(up.hash, g) else 0, .clip = up.clip,
+            .hash = hash, .clip = up.clip,
             .area = if (g.clip) |c| c.rect else null, .alpha = up.alpha * g.alpha,
             .tone = .{ up.tone[0] * g.tone[0], up.tone[1] * g.tone[1] },
             .fade = g.fade, .exit = g.exit, .blur = @max(0, g.blur),
@@ -800,6 +804,20 @@ pub const Scene = struct {
         if (g.clip) |c| made.clip = try s.cut(made, c);
         try s.now.nodes.append(s.gpa, made);
         try s.stack.append(s.gpa, @intCast(index));
+    }
+
+    fn again(s: *const Scene, parent: u16, hash: u64) ?u16 {
+        const nodes = s.now.nodes.items;
+        if (nodes.len == 0) return null;
+        var at: u16 = @intCast(nodes.len - 1);
+        while (nodes[at].parent != parent) {
+            at = nodes[at].parent;
+            if (at == none) return null;
+        }
+        const n = &nodes[at];
+        const plain = n.tag == 0 and !n.layered() and !n.hasBackdrop();
+        const last = n.end == s.now.instances.items.len and n.item_end == s.now.items.items.len;
+        return if (n.hash == hash and plain and last) at else null;
     }
 
     fn cut(s: *Scene, made: Node, c: zui.Clip) !u16 {
@@ -1126,7 +1144,17 @@ fn hashOf(seed: u64, value: anytype) u64 {
             h.update(std.mem.sliceAsBytes(g.quads));
             return h.final();
         },
+        .path => |p| if (p.id != 0) {
+            var h = std.hash.Wyhash.init(seed ^ 4);
+            feed(&h, .{ p.id, p.fill, p.stroke });
+            return h.final();
+        },
         else => {},
+    };
+    if (@TypeOf(value) == zui.Group) if (value.clip) |c| {
+        if (std.meta.eql(value, .{ .clip = c })) {
+            return std.hash.Wyhash.hash(seed ^ 3, std.mem.asBytes(&c));
+        }
     };
     var h = std.hash.Wyhash.init(seed);
     feed(&h, value);
@@ -1762,6 +1790,24 @@ test "steps skips off-area and clipped groups and splits draws around them" {
         .{ out.items[2].draw.first, out.items[2].draw.count },
     };
     try testing.expectEqual([3][2]u32{ .{ 0, 1 }, .{ 2, 1 }, .{ 4, 1 } }, got);
+}
+
+test "equal clip groups in a row share one node until an item or another clip comes between" {
+    var b: Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    s.begin();
+    for ([_]f32{ 20, 20, 30, 30 }, 0..) |wide, at| {
+        if (at == 3) s.item(1, square(0, 1));
+        s.push(0, .{ .clip = .{ .rect = .{ .w = wide, .h = 20 } } });
+        s.item(1, square(@floatFromInt(at * 5), 1));
+        s.pop();
+    }
+    s.end();
+    try testing.expectEqual(3, s.now.nodes.items.len);
+    try testing.expectEqual(2, s.now.nodes.items[0].end);
+    try testing.expectEqual(3, s.now.clips.items.len);
 }
 
 test "advance clips group motion damage to an outer stationary clip" {
