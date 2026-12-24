@@ -599,7 +599,8 @@ fn takeBackdrop(
     const wide = @divTrunc(b[2] - b[0] + step - 1, step);
     const high = @divTrunc(b[3] - b[1] + step - 1, step);
     layer.down = down;
-    layer.box = .{ b[0], b[1], wide * step, high * step };
+    const spot = @Vector(4, i32){ b[0], b[1], wide * step, high * step };
+    layer.box = @as(@Vector(4, f32), @floatFromInt(spot));
     t.drawn();
     try t.move(pass.target, targets.source_layout);
     const image = &layer.image;
@@ -660,8 +661,7 @@ pub fn drawPane(c: *Canvas, pass: canvas.Pass, s: *const model.Scene, at: u16) !
     var size = [2]f32{ @floatFromInt(b[2] - b[0]), @floatFromInt(b[3] - b[1]) };
     if (e.reads()) {
         for (&size, layer.span(), layer.box[2..4]) |*long, full, used| {
-            const whole = long.* * @as(f32, @floatFromInt(full));
-            long.* = whole / @as(f32, @floatFromInt(used));
+            long.* = long.* * @as(f32, @floatFromInt(full)) / used;
         }
     } else if (layer.image.layout != targets.read_layout) {
         t.drawn();

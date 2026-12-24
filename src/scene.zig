@@ -718,7 +718,7 @@ pub const Scene = struct {
         return .{ .rect = box, .radius = if (fits) radius else 0 };
     }
 
-    pub fn layerKey(s: *const Scene, at: u16, box: [4]i32) u64 {
+    pub fn layerKey(s: *const Scene, at: u16, box: [4]f32) u64 {
         const nodes = s.now.nodes.items;
         var last = @as(usize, at) + 1;
         while (last < nodes.len) : (last += 1) {
@@ -728,7 +728,7 @@ pub const Scene = struct {
         }
         const n = &nodes[at];
         const spot: Rect = n.bounds orelse .{};
-        const from = [2]f32{ @floatFromInt(box[0]), @floatFromInt(box[1]) };
+        const from = [2]f32{ box[0], box[1] };
         var hash = std.hash.Wyhash.init(n.content);
         feed(&hash, .{ box[2], box[3], n.blur });
         var clip = n.clip;
@@ -790,12 +790,11 @@ pub const Scene = struct {
         return hash.final();
     }
 
-    fn sidesOf(s: *const Scene, c: ClipRecord, box: [4]i32) Place {
+    fn sidesOf(s: *const Scene, c: ClipRecord, box: [4]f32) Place {
         const V = @Vector(4, f32);
         const frame = s.now.node(c.transform);
         const m = mul(frame.delta, frame.world);
-        const region: zui.Region = .{ .x = box[0], .y = box[1], .w = box[2], .h = box[3] };
-        const ends: V = @floatFromInt(@as(@Vector(4, i32), region.ends()));
+        const ends: V = asRect(box).ends();
         const r = asRect(c.rect);
         if (m[1] != 0 or m[2] != 0) return placed(m, r, .{ ends[0], ends[1] }, s.scale);
         const near = 8 + 2 * c.radius * @max(@abs(m[0]), @abs(m[3])) * s.scale;

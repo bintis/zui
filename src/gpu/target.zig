@@ -321,6 +321,7 @@ pub const Target = struct {
     slot: usize = 0,
     timer: vk.VkQueryPool = null,
     gpu_ns: u64 = 0,
+    gpu_jobs: u32 = 0,
     recording: bool = false,
     rendering: bool = false,
     blended: bool = false,
@@ -1150,6 +1151,7 @@ pub const Target = struct {
         slot.timed = false;
         const ticks: f64 = @floatFromInt(stamps[1] -% stamps[0]);
         self.gpu_ns += @intFromFloat(ticks * self.device.tick);
+        self.gpu_jobs += 1;
         if (self.device.zero[1] == 0) return;
         const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
@@ -1162,8 +1164,13 @@ pub const Target = struct {
 
     pub fn elapsed(self: *Target) u64 {
         for (0..self.slots.len) |index| self.collect(index);
-        defer self.gpu_ns = 0;
-        return self.gpu_ns;
+        const sum, const jobs = .{ self.gpu_ns, self.gpu_jobs };
+        self.gpu_ns = 0;
+        self.gpu_jobs = 0;
+        const line = "image at {d} ns: {d} gpu jobs since the image before took {d} us";
+        const values = .{ self.now_ns, jobs, sum / std.time.ns_per_us };
+        if (sum > 2 * std.time.ns_per_ms) log.info(line, values);
+        return sum;
     }
 
     fn hand(self: *Target, index: u32, count: usize) !void {

@@ -1668,9 +1668,7 @@ const Refit = struct {
                 .footprint = @as(u64, size[0]) * size[1] * 4,
                 .layout = targets.read_layout,
             };
-            const box = [4]i32{
-                @intFromFloat(r.x), @intFromFloat(r.y), @intFromFloat(r.w), @intFromFloat(r.h),
-            };
+            const box = [4]f32{ r.x, r.y, r.w, r.h };
             try c.layers.append(c.gpa, .{
                 .image = held,
                 .soft = if (blur > 0) held else .{},
