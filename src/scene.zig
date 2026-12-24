@@ -900,7 +900,9 @@ pub const Scene = struct {
             }
             if (plain and group == o.transform) {
                 const both = rect.overlap(boundsOf(rel, asRect(o.rect)));
-                if (c.radius == 0 or std.meta.eql(both, rect)) {
+                const V = @Vector(4, f32);
+                const lost = @abs(@as(V, both.ends()) - @as(V, rect.ends()));
+                if (c.radius == 0 or @reduce(.Max, lost) < 1.0 / 1024.0) {
                     rect = both;
                     outer = o.parent;
                 }
