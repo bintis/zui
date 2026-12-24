@@ -945,7 +945,8 @@ pub const Canvas = struct {
             t.send() catch {};
             return false;
         }
-        const rects: []const zui.Box = if (t.whole) &.{} else @ptrCast(t.damage[0..t.damaged]);
+        const all = t.whole or t.fresh;
+        const rects: []const zui.Box = if (all) &.{} else @ptrCast(t.damage[0..t.damaged]);
         t.present() catch |failure| return gpu.failedOnce("Target.present", failure);
         t.laps.end(.present);
         shown.rects = rects;

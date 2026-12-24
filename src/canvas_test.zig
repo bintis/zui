@@ -2025,6 +2025,46 @@ test "an empty blur group makes no layer, and all filled groups get theirs in on
     try std.testing.expect(!Loads.frame(&b, false, 1).more);
 }
 
+test "a fresh show with no change copies the canvas, tells full damage and paints nothing" {
+    const Output = struct {
+        var presents: u32 = 0;
+        var partial: bool = false;
+
+        fn present(_: vk.VkQueue, info: [*c]const vk.VkPresentInfoKHR) callconv(.c) vk.VkResult {
+            presents += 1;
+            partial = info.*.pNext != null;
+            return vk.VK_SUCCESS;
+        }
+    };
+    var b: Bed = undefined;
+    try Loads.open(&b);
+    defer Loads.close(&b);
+    b.device.d.vkQueuePresentKHR = &Output.present;
+    b.device.present_regions = true;
+    b.device.calibrate = null;
+    b.pipelines.warmed = true;
+    var frames = [_]Image{.{ .handle = @ptrFromInt(8), .width = 400, .height = 100 }};
+    var finished = [_]vk.VkSemaphore{@ptrFromInt(8)};
+    b.target.exports = &.{};
+    b.target.surface = @ptrFromInt(8);
+    b.target.frames = &frames;
+    b.target.finished = &finished;
+    for ([_][2]bool{ .{ true, false }, .{ true, true }, .{ false, true } }) |case| {
+        b.target.fresh = case[0];
+        b.target.current = 0;
+        Commands.count = 0;
+        Refit.copied = 0;
+        Output.presents = 0;
+        const shown = Loads.frame(&b, case[1], 1);
+        try std.testing.expect(shown.drawn and !shown.more and !b.target.changed());
+        const passes = if (case[1]) "be" else "";
+        try std.testing.expectEqualStrings(passes, Commands.log[0..Commands.count]);
+        try std.testing.expectEqual([2]u32{ 1, 1 }, [2]u32{ Refit.copied, Output.presents });
+        try std.testing.expectEqual(!case[0], Output.partial);
+        try std.testing.expectEqual(case[0], shown.rects.len == 0);
+    }
+}
+
 test "a frost pane copies its box, blurs on both axes and a sheet adds no pass" {
     var b: Bed = undefined;
     try b.open(400, 100, 1);

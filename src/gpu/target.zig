@@ -342,6 +342,7 @@ pub const Target = struct {
     damage: [damage_limit]vk.VkRect2D = undefined,
     damaged: usize = 0,
     whole: bool = true,
+    fresh: bool = false,
     shots: [3]Shot = @splat(.{}),
     shot: usize = 0,
     unread: usize = 0,
@@ -427,7 +428,7 @@ pub const Target = struct {
     }
 
     pub fn changed(self: *const Target) bool {
-        return self.whole or self.damaged > 0;
+        return self.whole or self.fresh or self.damaged > 0;
     }
 
     pub fn open(
@@ -1171,7 +1172,7 @@ pub const Target = struct {
         const buffer = try self.commands();
         const shot = if (self.tapping) try self.snap(buffer, count) else null;
         try self.move(&self.canvas, general);
-        self.last_whole = self.whole;
+        self.last_whole = count == 0;
         self.last_count = count;
         @memcpy(self.last[0..count], self.damage[0..count]);
         self.whole = false;
@@ -1197,7 +1198,8 @@ pub const Target = struct {
         const index = self.current orelse return self.send();
         self.drawn();
         var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
-        const count = if (self.whole) 0 else self.damaged;
+        const count = if (self.whole or self.fresh) 0 else self.damaged;
+        self.fresh = false;
         for (self.damage[0..count], rects[0..count]) |box, *shown| {
             shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
         }
