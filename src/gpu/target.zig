@@ -320,6 +320,7 @@ pub const Target = struct {
     frames: []Image = &.{},
     finished: []vk.VkSemaphore = &.{},
     current: ?u32 = null,
+    filled: bool = false,
     await_image: vk.VkSemaphore = null,
     canvas: Image = .{},
     slots: [2]Slot = .{ .{}, .{} },
@@ -898,9 +899,10 @@ pub const Target = struct {
                 _ = gpu.failedOnce("vkAcquireNextImageKHR", result);
                 return error.VulkanFailed;
             }
-            self.current = index;
+            self.current, self.filled = .{ index, false };
             self.await_image = slot.acquired;
             self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
+            if (!self.changed()) try self.fill(index);
             return true;
         }
         _ = gpu.failedOnce("vkAcquireNextImageKHR", vk.VK_ERROR_OUT_OF_DATE_KHR);
@@ -1121,7 +1123,7 @@ pub const Target = struct {
         const present_layout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         const at = self.current orelse 0;
         const chained = self.exports.len == 0 and self.current != null;
-        const shown = chained and self.frames[at].layout == present_layout;
+        const shown = chained and !self.filled and self.frames[at].layout == present_layout;
         const handed = self.exports.len > 0 and self.canvas.layout == general;
         const signal = if (shown) &self.finished[at] else if (handed) &self.signal else null;
         const info = vk.VkSubmitInfo{
@@ -1140,6 +1142,7 @@ pub const Target = struct {
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
         self.laps.end(.submit);
         self.await_image = null;
+        self.filled = self.filled or shown;
         slot.pending = true;
     }
 
@@ -1204,20 +1207,16 @@ pub const Target = struct {
         }
     }
 
-    pub fn present(self: *Target) !void {
-        const device = self.device;
-        const index = self.current orelse return self.send();
-        self.drawn();
-        var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
-        const count = if (self.whole or self.fresh) 0 else self.damaged;
-        self.fresh = false;
-        for (self.damage[0..count], rects[0..count]) |box, *shown| {
-            shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
-        }
-        if (self.exports.len > 0) return self.hand(index, count);
-        self.whole = false;
-        self.damaged = 0;
+    fn fill(self: *Target, index: u32) !void {
         const image = &self.frames[index];
+        const buffer = try self.commands();
+        if (self.filled) {
+            const slot = &self.slots[self.slot];
+            std.mem.swap(vk.VkSemaphore, &self.finished[index], &slot.acquired);
+            self.await_image = slot.acquired;
+            self.filled = false;
+            image.layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
+        }
         try self.move(&self.canvas, source_layout);
         try self.move(image, write_layout);
         const layers = sublayers(0, 0, 1);
@@ -1230,14 +1229,30 @@ pub const Target = struct {
                 .depth = 1,
             },
         };
-        const buffer = try self.commands();
         const canvas = self.canvas.handle;
         const target = image.handle;
-        const d = &device.d;
+        const d = &self.device.d;
         d.vkCmdCopyImage(buffer, canvas, source_layout, target, write_layout, 1, &copy);
-        const shot = if (self.tapping) try self.snap(buffer, count) else null;
         try self.move(image, vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-        try self.send();
+    }
+
+    pub fn present(self: *Target) !void {
+        const device = self.device;
+        const index = self.current orelse return self.send();
+        self.drawn();
+        var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
+        const count = if (self.whole or self.fresh) 0 else self.damaged;
+        self.fresh = false;
+        for (self.damage[0..count], rects[0..count]) |box, *shown| {
+            shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
+        }
+        if (self.exports.len > 0) return self.hand(index, count);
+        const ahead = self.filled and !self.tapping and !self.changed();
+        self.whole = false;
+        self.damaged = 0;
+        if (!ahead) try self.fill(index);
+        const shot = if (self.tapping) try self.snap(try self.commands(), count) else null;
+        if (!ahead) try self.send();
         self.current = null;
         const region = vk.VkPresentRegionKHR{
             .rectangleCount = @intCast(count),
@@ -1257,7 +1272,7 @@ pub const Target = struct {
             .pSwapchains = &self.swapchain,
             .pImageIndices = &index,
         };
-        const result = d.vkQueuePresentKHR(device.queue, &info);
+        const result = device.d.vkQueuePresentKHR(device.queue, &info);
         if (shot) |taken| {
             taken.ns = clock();
             self.shot = (self.shot + 1) % self.shots.len;
@@ -1268,6 +1283,7 @@ pub const Target = struct {
             if (outdated) _ = gpu.failedOnce("vkQueuePresentKHR", result);
             self.stale = self.stale or outdated or system.rebuild_suboptimal;
         } else try checked("vkQueuePresentKHR", result);
+        try self.send();
         device.measure(clock());
     }
 };

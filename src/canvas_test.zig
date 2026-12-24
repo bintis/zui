@@ -2023,7 +2023,7 @@ test "an empty blur group makes no layer, and all filled groups get theirs in on
     try std.testing.expect(!Loads.frame(&b, false, 1).more);
 }
 
-test "a fresh show with no change copies the canvas, tells full damage and paints nothing" {
+test "a fresh show with no change paints nothing and shows an image filled ahead with no copy" {
     const Output = struct {
         var presents: u32 = 0;
         var partial: bool = false;
@@ -2033,11 +2033,23 @@ test "a fresh show with no change copies the canvas, tells full damage and paint
             partial = info.*.pNext != null;
             return vk.VK_SUCCESS;
         }
+        fn acquire(
+            _: vk.VkDevice,
+            _: vk.VkSwapchainKHR,
+            _: u64,
+            _: vk.VkSemaphore,
+            _: vk.VkFence,
+            index: [*c]u32,
+        ) callconv(.c) vk.VkResult {
+            index.* = 0;
+            return vk.VK_SUCCESS;
+        }
     };
     var b: Bed = undefined;
     try Loads.open(&b);
     defer Loads.close(&b);
     b.device.d.vkQueuePresentKHR = &Output.present;
+    b.device.d.vkAcquireNextImageKHR = &Output.acquire;
     b.device.present_regions = true;
     b.device.calibrate = null;
     b.pipelines.warmed = true;
@@ -2047,9 +2059,15 @@ test "a fresh show with no change copies the canvas, tells full damage and paint
     b.target.surface = @ptrFromInt(8);
     b.target.frames = &frames;
     b.target.finished = &finished;
-    for ([_][2]bool{ .{ true, false }, .{ true, true }, .{ false, true } }) |case| {
+    b.target.stale = false;
+    for ([_][3]bool{
+        .{ true, false, false }, .{ true, true, false }, .{ false, true, false },
+        .{ true, false, true },  .{ true, true, true },
+    }) |case| {
+        b.target.current = if (case[2]) null else 0;
+        if (case[2]) try std.testing.expect(try b.target.begin());
+        try b.target.send();
         b.target.fresh = case[0];
-        b.target.current = 0;
         Commands.count = 0;
         Refit.copied = 0;
         Output.presents = 0;
@@ -2057,7 +2075,8 @@ test "a fresh show with no change copies the canvas, tells full damage and paint
         try std.testing.expect(shown.drawn and !shown.more and !b.target.changed());
         const passes = if (case[1]) "be" else "";
         try std.testing.expectEqualStrings(passes, Commands.log[0..Commands.count]);
-        try std.testing.expectEqual([2]u32{ 1, 1 }, [2]u32{ Refit.copied, Output.presents });
+        const copies: u32 = @intFromBool(case[1] or !case[2]);
+        try std.testing.expectEqual([2]u32{ copies, 1 }, [2]u32{ Refit.copied, Output.presents });
         try std.testing.expectEqual(!case[0], Output.partial);
         try std.testing.expectEqual(case[0], shown.rects.len == 0);
     }
