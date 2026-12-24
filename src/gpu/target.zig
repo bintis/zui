@@ -266,7 +266,7 @@ pub const Shot = struct {
 };
 
 const Laps = struct {
-    const Phase = enum { upload, acquire, draw, submit, present, after };
+    const Phase = enum { upload, commands, acquire, draw, submit, present, after };
     const phases = std.enums.values(Phase).len;
 
     from: [2]u64 = @splat(0),
@@ -299,9 +299,9 @@ const Laps = struct {
             one.* /= std.time.ns_per_us;
         }
         if (all <= 2 * std.time.ns_per_ms) return;
-        const line = "slow send: upload, acquire, draw, submit, present, after it " ++
-            "{any} us, pages in {any}";
-        log.info(line, .{ us, laps.pages });
+        const line = "slow send at {d} ns: upload, commands, acquire, draw, submit, " ++
+            "present, after it {any} us, pages in {any}";
+        log.info(line, .{ laps.from[0] -| all, us, laps.pages });
     }
 };
 
@@ -876,6 +876,7 @@ pub const Target = struct {
         _ = try self.commands();
         const device = self.device;
         const slot = &self.slots[self.slot];
+        self.laps.end(.commands);
         for (0..2) |_| {
             if (self.stale and !try self.rebuild()) return false;
             var index: u32 = 0;
