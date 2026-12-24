@@ -64,6 +64,7 @@ pub const Image = struct {
     layout: Layout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
     footprint: u64 = 0,
     part: ?u64 = null,
+    presented_ns: u64 = 0,
 
     pub fn create(
         device: *Device,
@@ -250,6 +251,7 @@ const Slot = struct {
     touched: u64 = 0,
     crowded: u64 = 0,
     sent_ns: u64 = 0,
+    image_ns: u64 = 0,
     passes: u32 = 0,
     texels: u64 = 0,
     fed: usize = 0,
@@ -708,6 +710,7 @@ pub const Target = struct {
         const staging = &slot.staging;
         if (self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = 0;
+        slot.image_ns = 0;
         slot.passes = 0;
         slot.texels = 0;
         try checked("vkResetCommandPool", d.vkResetCommandPool(self.device.handle, slot.pool, 0));
@@ -901,6 +904,7 @@ pub const Target = struct {
             }
             self.current, self.filled = .{ index, false };
             self.await_image = slot.acquired;
+            slot.image_ns = self.frames[index].presented_ns;
             self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
             if (!self.changed()) try self.fill(index);
             return true;
@@ -1165,9 +1169,10 @@ pub const Target = struct {
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
         if (ended_us <= late_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
-            "{d} px, {d} KiB in";
+            "{d} px, {d} KiB in, its image presented before at {d} ns";
         const kib = slot.fed >> 10;
-        log.info(line, .{ slot.sent_ns, began_us, ended_us, slot.passes, slot.texels, kib });
+        const work = .{ slot.passes, slot.texels, kib, slot.image_ns };
+        log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work);
     }
 
     pub fn elapsed(self: *Target) u64 {
@@ -1284,7 +1289,8 @@ pub const Target = struct {
             self.stale = self.stale or outdated or system.rebuild_suboptimal;
         } else try checked("vkQueuePresentKHR", result);
         try self.send();
-        device.measure(clock());
+        self.frames[index].presented_ns = clock();
+        device.measure(self.frames[index].presented_ns);
     }
 };
 
