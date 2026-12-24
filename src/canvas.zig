@@ -554,7 +554,7 @@ pub const Canvas = struct {
         c.glass.planned = false;
         const seconds: f64 = @floatFromInt(now_ns -% c.epoch_ns);
         c.now = @floatCast(seconds / std.time.ns_per_s);
-        const loaded = !std.meta.isError(c.upload());
+        const loaded = c.still() or !std.meta.isError(c.upload());
         c.damageAll();
         c.target.laps.end(.upload);
         var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
@@ -572,6 +572,16 @@ pub const Canvas = struct {
         c.target.laps.end(.after);
         c.target.laps.tell();
         return shown;
+    }
+
+    fn still(c: *const Canvas) bool {
+        const t = c.target;
+        if (t.changed() or t.recording or t.unread > 0 or t.exports.len > 0) return false;
+        for (&c.scenes) |*s| if (s.whole or s.damage.items.len > 0) return false;
+        for (&c.atlas.textures.slots, c.atlas.held) |*slots, class| {
+            if (slots.class != class) return false;
+        }
+        return c.atlas.textures.uploads.items.len == 0;
     }
 
     fn spare(c: *Canvas, share: u32) void {
@@ -1760,6 +1770,17 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
             try std.testing.expectEqual(high, Mock.scissors[0].extent.height);
         }
     }
+    target.recording, target.whole, s.whole = .{ false, false, false };
+    s.damage.clearRetainingCapacity();
+    shown = c.frame(2 * epoch_limit_ns, @splat(0));
+    try std.testing.expect(!shown.drawn and !shown.more and s.fresh and s.moved);
+    try std.testing.expectEqual(2 * epoch_limit_ns, c.epoch_ns);
+    try std.testing.expect(c.still());
+    target.unread = 1;
+    try std.testing.expect(!c.still());
+    target.unread = 0;
+    c.damage(card);
+    try std.testing.expect(!c.still());
 }
 
 test "an empty fade group does not hide the item after it" {
