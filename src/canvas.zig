@@ -1735,3 +1735,199 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         try std.testing.expectEqual(@as(u32, 3840), Mock.scissors[1].extent.width);
     }
 }
+
+test "an empty fade group does not hide the item after it" {
+    var b: model.Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    s.begin();
+    s.push(0, .{ .fade = .{ 4, 4, 4, 4 } });
+    s.pop();
+    s.item(1, model.square(0, 1));
+    s.end();
+    var out: std.ArrayList(model.Step) = .empty;
+    defer out.deinit(std.testing.allocator);
+    try s.steps(.{ .w = 100, .h = 100 }, null, &out);
+    try std.testing.expectEqual(2, out.items.len);
+    try std.testing.expectEqual(0, out.items[0].layer);
+    const draw = out.items[1].draw;
+    try std.testing.expectEqual([2]u32{ 0, 1 }, [2]u32{ draw.first, draw.count });
+}
+
+test "without layers each damage rectangle gets one draw" {
+    var b: model.Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    s.begin();
+    for (0..10) |at| s.item(0, model.square(@as(f32, @floatFromInt(at)) * 20, 1));
+    s.end();
+    var out: std.ArrayList(model.Step) = .empty;
+    defer out.deinit(std.testing.allocator);
+    const areas = [_]zui.Rect{ .{ .x = 25, .w = 30, .h = 10 }, .{ .x = 150, .w = 100, .h = 10 } };
+    const draws = [_][2]u32{ .{ 1, 2 }, .{ 8, 2 } };
+    for (areas, draws) |area, draw| {
+        out.clearRetainingCapacity();
+        try s.steps(area, null, &out);
+        try std.testing.expectEqual(1, out.items.len);
+        const got = out.items[0].draw;
+        try std.testing.expectEqual(draw, [2]u32{ got.first, got.count });
+    }
+}
+
+test "a blurred group draws through its own layer" {
+    var b: model.Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    s.begin();
+    s.push(0, .{ .blur = 8 });
+    s.item(1, model.square(0, 1));
+    s.pop();
+    s.end();
+    var out: std.ArrayList(model.Step) = .empty;
+    defer out.deinit(std.testing.allocator);
+    try s.steps(.{ .w = 100, .h = 100 }, null, &out);
+    try std.testing.expectEqual(1, out.items.len);
+    try std.testing.expectEqual(0, out.items[0].layer);
+    try std.testing.expectEqual(1, s.now.nodes.items[0].depth);
+    try std.testing.expect(!s.keeps);
+    const box = [4]i32{ 0, 0, 100, 100 };
+    const first = s.layerKey(0, box);
+    try std.testing.expect(first != 0);
+    s.begin();
+    s.push(0, .{ .blur = 8 });
+    s.item(1, model.square(4, 1));
+    s.pop();
+    s.end();
+    try std.testing.expect(s.layerKey(0, box) != first);
+}
+
+test "a layer key holds while the group is still and changes with its content" {
+    var b: model.Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    const box = [4]i32{ 0, 0, 100, 100 };
+    var keys: [4]u64 = undefined;
+    for (&keys, [_]f32{ 0, 0, 4, 4 }, [_]f32{ 8, 8, 8, 4 }) |*key, x, blur| {
+        s.begin();
+        s.push(7, .{ .blur = blur });
+        s.item(1, model.square(x, 1));
+        s.pop();
+        s.end();
+        _ = s.advance(0);
+        key.* = s.layerKey(0, box);
+    }
+    try std.testing.expect(keys[0] != 0);
+    try std.testing.expectEqual(keys[0], keys[1]);
+    try std.testing.expect(keys[2] != keys[1]);
+    try std.testing.expect(keys[3] != keys[2]);
+    try std.testing.expect(s.layerKey(0, .{ 0, 0, 50, 100 }) != keys[3]);
+    const fade: zui.Motion = .{
+        .property = .opacity,
+        .to = .{ 0.5, 0 },
+        .duration_ms = 100,
+        .curve = .{ .cubic = .{ 0, 0, 1, 1 } },
+    };
+    try s.animate(7, fade, 0);
+    try std.testing.expect(s.advance(50 * std.time.ns_per_ms));
+    try std.testing.expectEqual(0, s.layerKey(0, box));
+    _ = s.advance(100 * std.time.ns_per_ms);
+    try std.testing.expect(s.layerKey(0, box) != 0);
+}
+
+test "a card that only moves keeps its layer key and a change of its pixels makes another key" {
+    const bench = @import("canvas_test.zig");
+    const Card = struct {
+        at: [2]f32 = .{ 20, 40 },
+        view: zui.Rect = .{ .x = -100, .y = -100, .w = 400, .h = 500 },
+        rows: usize = 0,
+        art: []const u8 = "a",
+        shift: f32 = 0,
+        red: f32 = 1,
+
+        fn key(card: @This(), c: *Canvas) u64 {
+            const s = c.scene(0);
+            const rect: zui.Rect = .{ .x = card.at[0], .y = card.at[1], .w = 100, .h = 60 };
+            const part: zui.Rect = .{ .x = rect.x + card.shift, .y = rect.y, .w = 40, .h = 60 };
+            const stops = [_]zui.Stop{
+                .{ .color = .{ card.red, 0, 0, 1 }, .position = 0 },
+                .{ .color = .{ 0, 0, 0, 1 }, .position = 1 },
+            };
+            const fill: zui.Fill = .{
+                .gradient = .{ .linear = .{ .angle_degrees = 0, .stops = &stops } },
+            };
+            s.begin();
+            s.push(0, .{ .clip = .{ .rect = card.view, .radius = 30 } });
+            for (0..card.rows) |at| {
+                s.push(0, .{ .clip = .{ .rect = .{ .w = 10, .h = @floatFromInt(at + 1) } } });
+                s.item(0, .{ .box = .{ .rect = rect, .fill = fill } });
+                s.pop();
+            }
+            s.push(9, .{});
+            s.push(0, .{ .clip = .{ .rect = rect, .radius = 12 } });
+            s.push(0, .{ .clip = .{ .rect = rect }, .blur = 8 });
+            s.item(0, .{ .box = .{ .rect = rect, .fill = fill } });
+            s.push(0, .{ .clip = .{ .rect = part, .radius = 4 } });
+            s.item(0, .{ .picture = .{ .key = card.art, .rect = part } });
+            s.end();
+            return now(c);
+        }
+
+        fn now(c: *Canvas) u64 {
+            const s = c.scene(0);
+            for (s.now.nodes.items, 0..) |n, at| {
+                if (n.layered()) return s.layerKey(@intCast(at), c.layerFit(s, @intCast(at)).box);
+            }
+            return 0;
+        }
+    };
+    var t = try tex.Textures.init(std.testing.allocator);
+    defer t.deinit();
+    var target: targets.Target = undefined;
+    var c: Canvas = undefined;
+    bench.stage(&c, &target, &t, 2);
+    defer for (&c.scenes) |*s| s.deinit();
+    target.width = 800;
+    target.height = 800;
+    const s = c.scene(0);
+    s.scale = 2;
+    try bench.square(&t, "a", 16);
+    t.pictures.getPtr("a").?.ready = true;
+    const still = (Card{}).key(&c);
+    try std.testing.expect(still != 0);
+    const far: zui.Rect = .{ .x = -100, .y = -140, .w = 400, .h = 540 };
+    const moved = [_]Card{ .{ .at = .{ 33, 47.5 } }, .{ .rows = 3 }, .{ .view = far } };
+    for (moved) |card| try std.testing.expectEqual(still, card.key(&c));
+    const low: zui.Rect = .{ .x = -100, .y = 70, .w = 400, .h = 330 };
+    const changed = [_]Card{
+        .{ .at = .{ 20.25, 40 } }, .{ .shift = 0.25 }, .{ .red = 0.5 }, .{ .view = low },
+    };
+    for (changed) |card| try std.testing.expect(card.key(&c) != still);
+    var cuts: [2]u64 = undefined;
+    for (&cuts, [_]f32{ 40, 36 }) |*cut, top| {
+        const view: zui.Rect = .{ .x = 20, .y = top, .w = 280, .h = 360 };
+        cut.* = (Card{ .view = view }).key(&c);
+    }
+    try std.testing.expect(cuts[0] != cuts[1]);
+    const held = t.pictures.get("a").?;
+    t.drop("a");
+    try bench.square(&t, "b", 16);
+    t.pictures.getPtr("b").?.ready = true;
+    const next = t.pictures.get("b").?;
+    try std.testing.expectEqual(held.texture, next.texture);
+    try std.testing.expectEqual(held.layer, next.layer);
+    const other = (Card{ .art = "b" }).key(&c);
+    try std.testing.expect(other != still);
+    try s.animate(9, .{
+        .property = .translation,
+        .to = .{ 0, 10 },
+        .duration_ms = 100,
+        .curve = .{ .cubic = .{ 0, 0, 1, 1 } },
+    }, 0);
+    _ = s.advance(100 * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(f32, 10), s.now.nodes.items[1].delta[5]);
+    try std.testing.expectEqual(other, Card.now(&c));
+}

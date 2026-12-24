@@ -25,11 +25,12 @@ pub const Instance = extern struct {
     rect: [4]f32, radii: [4]f16 = @splat(0), fill: u32 = 0, edge_color: u32 = 0,
     edge_width: f16 = 0, soft: f16 = 0, source: [4]u16 = @splat(0), layer: u16 = 0,
     kind: Kind, flags: u8 = 0, transform: u16, clip: u16, opacity: f16, tone: [2]u8,
-    texture: u8 = 0, spare: [7]u8 = @splat(0),
+    texture: u8 = 0, mark: [7]u8 = @splat(0),
 };
 comptime {
     std.debug.assert(@sizeOf(Instance) == 64);
 }
+const Place = extern struct { turn: [4]f32, at: [4]i32 };
 pub const TransformRecord = extern struct {
     matrix: [6]f32, parent: u16, motion: u16, spare: u32 = 0,
 };
@@ -224,13 +225,8 @@ pub const Scene = struct {
         for (s.now.nodes.items) |*n| s.locate(n);
         s.refresh();
         if (s.diff) diff.compare(s);
+        for (nodes, 0..) |*n, index| if (n.layered()) { n.content = s.contentOf(@intCast(index)); };
         s.ease();
-        for (s.now.nodes.items) |*n| if (n.layered()) {
-            var hash = std.hash.Wyhash.init(n.hash);
-            hash.update(std.mem.sliceAsBytes(s.now.instances.items[n.first..n.end]));
-            for (items[n.item_first..n.item_end]) |e| hash.update(std.mem.asBytes(&e.hash));
-            n.content = hash.final();
-        };
         s.keeps = s.now.eased.items.len > 0 or s.tail != null;
         for (s.now.nodes.items) |n| s.keeps = s.keeps or n.exit != null;
         try s.sent.resize(s.gpa, (s.now.instances.items.len + 16383) >> 14);
@@ -731,23 +727,85 @@ pub const Scene = struct {
             if (up != at) break;
         }
         const n = &nodes[at];
-        var hash = std.hash.Wyhash.init(n.hash);
-        hash.update(std.mem.asBytes(&box));
-        hash.update(std.mem.asBytes(&n.blur));
-        hash.update(std.mem.asBytes(&n.content));
+        const spot: Rect = n.bounds orelse .{};
+        const from = [2]f32{ @floatFromInt(box[0]), @floatFromInt(box[1]) };
+        var hash = std.hash.Wyhash.init(n.content);
+        feed(&hash, .{ box[2], box[3], n.blur });
+        var clip = n.clip;
+        while (clip != none) : (clip = s.now.clips.items[clip].parent) {
+            const c = s.now.clips.items[clip];
+            feed(&hash, .{ s.sidesOf(c, box), c.radius });
+        }
         var still = true;
         for (s.going.items) |g| still = still and (g.slot < n.first or g.slot >= n.end);
-        for (nodes[at..last]) |part| {
-            hash.update(std.mem.asBytes(&part.hash));
-            hash.update(std.mem.asBytes(&part.world));
-            hash.update(std.mem.asBytes(&part.alpha));
-            hash.update(std.mem.asBytes(&part.hue));
-            hash.update(std.mem.asBytes(&part.delta));
-            hash.update(std.mem.asBytes(&part.shade));
+        for (nodes[at..last], at..) |part, index| {
+            feed(&hash, .{ placed(part.delta, spot, from, s.scale), part.shade, part.hue });
+            if (part.hasBackdrop()) feed(&hash, .{ part.hash, part.world, box });
+            if (index > at and part.layered()) {
+                const k = s.clipped(@intCast(index));
+                feed(&hash, .{ part.blur, part.fade, if (k) |o| o.radius else 0 });
+                for ([2]?Rect{ part.box(), if (k) |o| o.rect else null }) |edge| {
+                    const r = edge orelse Rect{ .x = -from[0], .y = -from[1], .w = -1 };
+                    feed(&hash, placed(identity, r, from, s.scale));
+                }
+            }
             if (part.tag == 0) continue;
             for (s.tracks(part.tag)) |o| still = still and o.track.at(s.now_ns).done;
         }
         return if (still) hash.final() else 0;
+    }
+
+    fn contentOf(s: *const Scene, at: u16) u64 {
+        const n = &s.now.nodes.items[at];
+        const spot: Rect = n.bounds orelse .{};
+        const from = [2]f32{ spot.x * s.scale, spot.y * s.scale };
+        var hash = std.hash.Wyhash.init(@as(u32, @bitCast(s.scale)));
+        var held: u32 = std.math.maxInt(u32);
+        for (s.now.instances.items[n.first..n.end]) |one| {
+            var slot = one;
+            slot.clip = @intFromBool(held != one.clip);
+            slot.transform = if (one.transform == none) 0 else one.transform -| at;
+            if (slot.clip != 0) {
+                held = one.clip;
+                var clip = one.clip;
+                while (clip != none and (n.clip == none or clip > n.clip)) {
+                    const c = s.now.clips.items[clip];
+                    const owner = if (c.transform == none) 0 else c.transform -| at;
+                    const m = s.now.node(c.transform).world;
+                    feed(&hash, .{ placed(m, asRect(c.rect), from, s.scale), c.radius, owner });
+                    clip = c.parent;
+                }
+                var outer: u32 = 0;
+                while (clip != none) : (outer += 1) clip = s.now.clips.items[clip].parent;
+                feed(&hash, outer);
+            }
+            if (slot.flags & flag_gradient != 0) {
+                feed(&hash, s.now.gradients.items[slot.fill]);
+                slot.fill = 0;
+            }
+            const m = s.now.node(one.transform).world;
+            feed(&hash, placed(m, asRect(one.rect), from, s.scale));
+            hash.update(std.mem.asBytes(&slot)[16..]);
+        }
+        return hash.final();
+    }
+
+    fn sidesOf(s: *const Scene, c: ClipRecord, box: [4]i32) Place {
+        const V = @Vector(4, f32);
+        const frame = s.now.node(c.transform);
+        const m = mul(frame.delta, frame.world);
+        const region: zui.Region = .{ .x = box[0], .y = box[1], .w = box[2], .h = box[3] };
+        const ends: V = @floatFromInt(@as(@Vector(4, i32), region.ends()));
+        const r = asRect(c.rect);
+        if (m[1] != 0 or m[2] != 0) return placed(m, r, .{ ends[0], ends[1] }, s.scale);
+        const near = 8 + 2 * c.radius * @max(@abs(m[0]), @abs(m[3])) * s.scale;
+        const far = std.math.inf(f32);
+        const sides = @as(V, boundsOf(m, r).ends()) * @as(V, @splat(s.scale)) - ends;
+        const inner = @min(sides, V{ far, far, near, near });
+        return .{
+            .turn = .{ m[0], m[1], m[2], m[3] },
+            .at = grain(@max(inner, V{ -near, -near, -far, -far })),
+        };
     }
 
     fn locate(s: *Scene, n: *Node) void {
@@ -955,11 +1013,12 @@ pub const Scene = struct {
                     std.math.hypot(w[0], w[1]) * s.scale,
                     std.math.hypot(w[2], w[3]) * s.scale,
                 };
+                const id = if (p.id != 0) p.id else hash;
                 if (p.fill) |fill| if (try s.textures.path(p, scale, .fill, s.index)) |spot| {
-                    try s.paint(try s.mask(spot, scale), fill);
+                    try s.paint(try s.mask(spot, scale, id), fill);
                 };
                 if (p.stroke) |stroke| if (try s.textures.path(p, scale, .stroke, s.index)) |spot| {
-                    (try s.mask(spot, scale)).fill = pack(stroke.color);
+                    (try s.mask(spot, scale, ~id)).fill = pack(stroke.color);
                 };
             },
         }
@@ -1031,6 +1090,8 @@ pub const Scene = struct {
         slot.radii = toHalf(p.radii);
         slot.texture = found.texture;
         slot.layer = found.layer;
+        const id = std.hash.Wyhash.hash(0, p.key);
+        std.mem.writeInt(u56, &slot.mark, @truncate(id), .little);
         slot.fill = @truncate(ends);
         slot.edge_color = @intCast(ends >> 32);
         if (ends != 0) slot.flags = flag_faded;
@@ -1052,7 +1113,7 @@ pub const Scene = struct {
         return slot;
     }
 
-    fn mask(s: *Scene, spot: tex.Spot, scale: [2]f32) !*Instance {
+    fn mask(s: *Scene, spot: tex.Spot, scale: [2]f32, id: u64) !*Instance {
         const width: f32 = @floatFromInt(spot.width);
         const height: f32 = @floatFromInt(spot.height);
         const rect: Rect = .{
@@ -1062,6 +1123,7 @@ pub const Scene = struct {
         const slot = try s.put(.mask, rect, 1);
         slot.texture = spot.texture;
         slot.layer = spot.layer;
+        std.mem.writeInt(u56, &slot.mark, @truncate(id), .little);
         const at = [2]f32{ @floatFromInt(spot.x), @floatFromInt(spot.y) };
         const source: Rect = .{ .x = at[0], .y = at[1], .w = width, .h = height };
         const side: f32 = @floatFromInt(zui.glyph_side);
@@ -1216,6 +1278,21 @@ fn mul(a: [6]f32, b: [6]f32) [6]f32 {
         a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
         a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
     };
+}
+
+fn placed(m: [6]f32, r: Rect, from: [2]f32, scale: f32) Place {
+    return .{ .turn = .{ m[0], m[1], m[2], m[3] }, .at = grain(.{
+        (m[0] * r.x + m[2] * r.y + m[4]) * scale - from[0],
+        (m[1] * r.x + m[3] * r.y + m[5]) * scale - from[1],
+        r.w * (@abs(m[0]) + @abs(m[1])) * scale,
+        r.h * (@abs(m[2]) + @abs(m[3])) * scale,
+    }) };
+}
+
+fn grain(v: @Vector(4, f32)) [4]i32 {
+    const most: @Vector(4, f32) = @splat(1 << 30);
+    const fine = @round(v * @as(@Vector(4, f32), @splat(256)));
+    return @as(@Vector(4, i32), @intFromFloat(@max(-most, @min(fine, most))));
 }
 
 fn invert(m: [6]f32) [6]f32 {
@@ -1454,45 +1531,6 @@ test "a motion with a start value begins there and keeps the velocity" {
     try expectMoved(s, 150 * ms, false, &.{ 19, 0 });
 }
 
-test "an empty fade group does not hide the item after it" {
-    var b: Bench = undefined;
-    try b.open();
-    defer b.close();
-    const s = &b.scene;
-    s.begin();
-    s.push(0, .{ .fade = .{ 4, 4, 4, 4 } });
-    s.pop();
-    s.item(1, square(0, 1));
-    s.end();
-    var out: std.ArrayList(Step) = .empty;
-    defer out.deinit(testing.allocator);
-    try s.steps(.{ .w = 100, .h = 100 }, null, &out);
-    try testing.expectEqual(2, out.items.len);
-    try testing.expectEqual(0, out.items[0].layer);
-    const draw = out.items[1].draw;
-    try testing.expectEqual([2]u32{ 0, 1 }, [2]u32{ draw.first, draw.count });
-}
-
-test "without layers each damage rectangle gets one draw" {
-    var b: Bench = undefined;
-    try b.open();
-    defer b.close();
-    const s = &b.scene;
-    s.begin();
-    for (0..10) |at| s.item(0, square(@as(f32, @floatFromInt(at)) * 20, 1));
-    s.end();
-    var out: std.ArrayList(Step) = .empty;
-    defer out.deinit(testing.allocator);
-    const areas = [_]Rect{ .{ .x = 25, .w = 30, .h = 10 }, .{ .x = 150, .w = 100, .h = 10 } };
-    const draws = [_][2]u32{ .{ 1, 2 }, .{ 8, 2 } };
-    for (areas, draws) |area, draw| {
-        out.clearRetainingCapacity();
-        try s.steps(area, null, &out);
-        try testing.expectEqual(1, out.items.len);
-        try testing.expectEqual(draw, [2]u32{ out.items[0].draw.first, out.items[0].draw.count });
-    }
-}
-
 fn painted(s: *Scene, red: f32, x: f32) void {
     var item = square(x, red);
     item.box.ease = .{ .duration_ms = 100, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
@@ -1672,33 +1710,6 @@ test "a backdrop blur group emits a backdrop step before its own items and for e
     try testing.expectEqual(@as(u16, 1), out.items[3].backdrop);
 }
 
-test "a blurred group draws through its own layer" {
-    var b: Bench = undefined;
-    try b.open();
-    defer b.close();
-    const s = &b.scene;
-    s.begin();
-    s.push(0, .{ .blur = 8 });
-    s.item(1, square(0, 1));
-    s.pop();
-    s.end();
-    var out: std.ArrayList(Step) = .empty;
-    defer out.deinit(testing.allocator);
-    try s.steps(.{ .w = 100, .h = 100 }, null, &out);
-    try testing.expectEqual(1, out.items.len);
-    try testing.expectEqual(0, out.items[0].layer);
-    try testing.expectEqual(1, s.now.nodes.items[0].depth);
-    try testing.expect(!s.keeps);
-    const first = s.now.nodes.items[0].content;
-    try testing.expect(first != 0);
-    s.begin();
-    s.push(0, .{ .blur = 8 });
-    s.item(1, square(4, 1));
-    s.pop();
-    s.end();
-    try testing.expect(s.now.nodes.items[0].content != first);
-}
-
 test "a tone motion tints the group and its children on the GPU chain and goes at rest" {
     var b: Bench = undefined;
     try b.open();
@@ -1741,40 +1752,6 @@ test "a tone motion tints the group and its children on the GPU chain and goes a
     try testing.expect(!s.advance(200 * ms));
     try testing.expectEqual(0, s.owned.items.len);
     try testing.expectEqual([2]f32{ 1, 1 }, nodes[1].hue);
-}
-
-test "a layer key holds while the group is still and changes with its content" {
-    var b: Bench = undefined;
-    try b.open();
-    defer b.close();
-    const s = &b.scene;
-    const box = [4]i32{ 0, 0, 100, 100 };
-    var keys: [4]u64 = undefined;
-    for (&keys, [_]f32{ 0, 0, 4, 4 }, [_]f32{ 8, 8, 8, 4 }) |*key, x, blur| {
-        s.begin();
-        s.push(7, .{ .blur = blur });
-        s.item(1, square(x, 1));
-        s.pop();
-        s.end();
-        _ = s.advance(0);
-        key.* = s.layerKey(0, box);
-    }
-    try testing.expect(keys[0] != 0);
-    try testing.expectEqual(keys[0], keys[1]);
-    try testing.expect(keys[2] != keys[1]);
-    try testing.expect(keys[3] != keys[2]);
-    try testing.expect(s.layerKey(0, .{ 0, 0, 50, 100 }) != keys[3]);
-    const fade: zui.Motion = .{
-        .property = .opacity,
-        .to = .{ 0.5, 0 },
-        .duration_ms = 100,
-        .curve = .{ .cubic = .{ 0, 0, 1, 1 } },
-    };
-    try s.animate(7, fade, 0);
-    try testing.expect(s.advance(50 * ms));
-    try testing.expectEqual(0, s.layerKey(0, box));
-    _ = s.advance(100 * ms);
-    try testing.expect(s.layerKey(0, box) != 0);
 }
 
 test "steps skips off-area and clipped groups and splits draws around them" {
