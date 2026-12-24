@@ -269,19 +269,23 @@ const Laps = struct {
     const Phase = enum { upload, commands, acquire, draw, submit, present, after };
     const phases = std.enums.values(Phase).len;
 
-    from: [2]u64 = @splat(0),
+    from: [4]u64 = @splat(0),
+    began: [4]u64 = @splat(0),
     ns: [phases]u64 = @splat(0),
     pages: [phases]u64 = @splat(0),
 
-    fn now() [2]u64 {
-        if (builtin.os.tag != .linux) return .{ clock(), 0 };
+    fn now() [4]u64 {
+        if (builtin.os.tag != .linux) return .{ clock(), 0, 0, 0 };
         var usage: linux.rusage = undefined;
         const done = linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) == .SUCCESS;
-        return .{ clock(), if (done) @intCast(usage.minflt + usage.majflt) else 0 };
+        if (!done) return .{ clock(), 0, 0, 0 };
+        const pages: u64 = @intCast(usage.minflt + usage.majflt);
+        return .{ clock(), pages, @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
     }
 
     pub fn start(laps: *Laps) void {
-        laps.* = .{ .from = now() };
+        const at = now();
+        laps.* = .{ .from = at, .began = at };
     }
 
     pub fn end(laps: *Laps, phase: Phase) void {
@@ -300,8 +304,9 @@ const Laps = struct {
         }
         if (all <= 2 * std.time.ns_per_ms) return;
         const line = "slow send at {d} ns: upload, commands, acquire, draw, submit, " ++
-            "present, after it {any} us, pages in {any}";
-        log.info(line, .{ laps.from[0] -| all, us, laps.pages });
+            "present, after it {any} us, pages in {any}, {d} sleeps, {d} times put off the CPU";
+        const slept, const off = .{ laps.from[2] -| laps.began[2], laps.from[3] -| laps.began[3] };
+        log.info(line, .{ laps.from[0] -| all, us, laps.pages, slept, off });
     }
 };
 
