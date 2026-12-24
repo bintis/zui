@@ -166,7 +166,6 @@ pub const Textures = struct {
     limits: ?[2]u64 = null,
     homes: [16]Home = @splat(.{}),
     building: u5 = 0,
-    dropped: u32 = 0,
 
     pub fn init(gpa: Allocator) !Textures {
         return .{ .gpa = gpa, .raster = try vector.Raster.open() };
@@ -252,7 +251,6 @@ pub const Textures = struct {
         if (t.roomy(class)) return null;
         while (!t.fits(class)) {
             const key = t.oldest(class, std.math.maxInt(u64)) orelse return null;
-            t.dropped +%= 1;
             const p = t.pictures.getPtr(key).?;
             const place: Place = .{ .texture = p.texture, .layer = p.layer };
             if (t.slots[place.texture].class != class) {
@@ -657,10 +655,7 @@ pub const Textures = struct {
     pub fn reserve(t: *Textures, key: []const u8, size: [2]u32, levels: u8) !?Upload {
         const at = sizeOf(@max(size[0], size[1])) orelse return null;
         const class = t.classOf(.bc7, true, at);
-        if (!t.roomy(class)) if (t.oldest(class, pinned_rank)) |left| {
-            t.dropped +%= 1;
-            t.drop(left);
-        };
+        if (!t.roomy(class)) if (t.oldest(class, pinned_rank)) |left| t.drop(left);
         return t.enter(key, class, size, levels, null);
     }
 
@@ -1068,7 +1063,6 @@ test "a bc7 picture fills its layer, uses no byte cap, and the small limit holds
     }
     try std.testing.expectEqual(0, t.uploaded);
     try std.testing.expectEqual(368, t.pictures.count());
-    try std.testing.expectEqual(32, t.dropped);
     const last = t.pictures.get("399") orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual([2]u32{ 100, 60 }, [2]u32{ last.width, last.height });
     pixels.bytes = bytes[1..];

@@ -851,8 +851,6 @@ pub const Canvas = struct {
     }
 
     fn copyLevels(c: *Canvas, class: u8, image: *Image, u: tex.Upload, span: targets.Span) !void {
-        const from = gpu.firstUse(.copy, image.format);
-        defer gpu.tellUse("copy", image.format, from);
         const block = tex.chunk(class).block;
         var regions: [16]vk.VkBufferImageCopy = undefined;
         var offset = span.offset;
@@ -874,8 +872,6 @@ pub const Canvas = struct {
     }
 
     fn wipe(c: *Canvas, image: *Image, layer: u32) !void {
-        const from = gpu.firstUse(.clear, image.format);
-        defer gpu.tellUse("clear", image.format, from);
         const zero: vk.VkClearColorValue = .{ .float32 = .{ 0, 0, 0, 0 } };
         const range = targets.subrange(0, image.levels, layer, 1);
         const buffer = try c.target.commands();
@@ -887,8 +883,6 @@ pub const Canvas = struct {
         const t = c.target;
         const d = &t.device.d;
         if (u.levels >= image.levels) return;
-        const from = gpu.firstUse(.scale, image.format);
-        defer gpu.tellUse("scale", image.format, from);
         const corner = vk.VkOffset3D{ .x = 0, .y = 0, .z = 0 };
         const shift: u5 = @intCast(u.levels - 1);
         const top = [2]u32{ u.width >> shift, u.height >> shift };

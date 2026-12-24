@@ -62,7 +62,6 @@ pub const Image = struct {
     layers: u32 = 1,
     levels: u32 = 1,
     layout: Layout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
-    format: vk.VkFormat = vk.VK_FORMAT_UNDEFINED,
     footprint: u64 = 0,
     part: ?u64 = null,
 
@@ -125,7 +124,6 @@ pub const Image = struct {
             .height = shape.height,
             .layers = shape.layers,
             .levels = shape.levels,
-            .format = format,
         };
         try check(d.vkCreateImage(device.handle, &info, null, &image.handle));
         var needs: vk.VkMemoryRequirements = undefined;

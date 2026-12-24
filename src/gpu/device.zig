@@ -524,25 +524,6 @@ pub fn cpuNs() u64 {
     return @intCast(std.Io.Clock.cpu_thread.now(io).nanoseconds);
 }
 
-pub fn firstUse(step: enum { copy, clear, scale }, format: vk.VkFormat) ?u64 {
-    const Seen = struct {
-        var formats: [3][8]vk.VkFormat = @splat(@splat(vk.VK_FORMAT_UNDEFINED));
-    };
-    for (&Seen.formats[@backingInt(step)]) |*held| {
-        if (held.* == format) return null;
-        if (held.* != vk.VK_FORMAT_UNDEFINED) continue;
-        held.* = format;
-        return cpuNs();
-    }
-    return null;
-}
-
-pub fn tellUse(step: []const u8, format: vk.VkFormat, from: ?u64) void {
-    const from_ns = from orelse return;
-    const spent_us = (cpuNs() - from_ns) / std.time.ns_per_us;
-    log.info("first {s} of format {d} took {d} us of CPU", .{ step, format, spent_us });
-}
-
 pub fn check(result: vk.VkResult) !void {
     if (result == vk.VK_SUCCESS) return;
     log.warn("vulkan call failed: VkResult {d}", .{result});
