@@ -9,6 +9,7 @@ const pipeline_cache = @import("pipeline_cache.zig");
 const Device = gpu.Device;
 const check = gpu.check;
 const allocator = std.heap.c_allocator;
+const log = std.log.scoped(.zui);
 
 pub const stores = 5;
 pub const arrays = 64;
@@ -59,6 +60,7 @@ pub const Pipelines = struct {
     cache: vk.VkPipelineCache = null,
     cache_saved: usize = 0,
     cache_grew: bool = false,
+    warmed: bool = false,
 
     pub fn create(device: *Device, lean: bool) !*Pipelines {
         const self = try allocator.create(Pipelines);
@@ -259,6 +261,7 @@ pub const Pipelines = struct {
         topology: vk.VkPrimitiveTopology,
         mask: vk.VkColorComponentFlags,
     ) !vk.VkPipeline {
+        const from_ns = gpu.cpuNs();
         const device = self.device;
         const d = &device.d;
         const vertex = try self.module(vert ++ ".vert.spv");
@@ -345,6 +348,8 @@ pub const Pipelines = struct {
         var result: vk.VkPipeline = null;
         try check(d.vkCreateGraphicsPipelines(device.handle, self.cache, 1, &info, null, &result));
         self.cache_grew = true;
+        const spent_us = (gpu.cpuNs() - from_ns) / std.time.ns_per_us;
+        log.info("pipeline {s} with mask {x} took {d} us of CPU", .{ frag, mask, spent_us });
         return result;
     }
 

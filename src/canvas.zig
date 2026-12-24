@@ -24,8 +24,10 @@ pub const glass_parts = layer_parts + 1;
 const quiet_share = 4;
 const busy_share = 8;
 const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
+const store_step = 256 / 32;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
+const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 const source_layout = targets.source_layout;
 const copy_usage = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 const store_usage = vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | copy_usage;
@@ -39,6 +41,7 @@ const shader_read = vk.VK_ACCESS_SHADER_READ_BIT;
 const transfer_write = vk.VK_ACCESS_TRANSFER_WRITE_BIT;
 
 const Record = enum { instances, transforms, clips, gradients, motions };
+const Stage = enum { paint, painted, blur, ready };
 
 pub fn screen(phone: bool) zui.Options {
     if (phone) return .{ .images = 3, .spare = true };
@@ -358,6 +361,25 @@ pub const Canvas = struct {
         return due.size;
     }
 
+    pub fn pictureRead(c: *Canvas, key: []const u8, size: [2]u32, levels: u8, file: anytype) !bool {
+        if (!c.atlas.device.compressed) return false;
+        const t = &c.atlas.textures;
+        t.start();
+        try c.atlas.own(c.target);
+        const u = try t.reserve(key, size, levels) orelse return false;
+        errdefer t.drop(key);
+        try c.atlas.sync(u.texture);
+        var bytes: usize = 0;
+        for (0..u.levels) |level| bytes += tex.levelBytes(true, u.width, u.height, level);
+        const span = try c.target.reserve(bytes, 16);
+        if (!file.fill(span.bytes[0..bytes])) return error.Unavailable;
+        const image = &c.atlas.arrays[u.texture];
+        try c.target.move(image, write_layout);
+        try c.copyLevels(c.atlas.held[u.texture], image, u, span);
+        t.pictures.getPtr(key).?.ready = true;
+        return true;
+    }
+
     pub fn pictureTrim(c: *Canvas, limit_bytes: u64) void {
         c.atlas.pictureTrim(limit_bytes);
         if (comptime features.needs_glass_pipeline) glass.restStores(c);
@@ -373,7 +395,7 @@ pub const Canvas = struct {
         const t = c.target;
         if (t.recording or t.changed() or t.exports.len > 0) return false;
         if (!t.trim(targets.staging_keep)) return true;
-        _ = c.pipelines.filter() catch return false;
+        if (c.spares) c.spare(tex.rest_share);
         var done: u64 = 0;
         for (&c.scenes) |*s| for (s.now.nodes.items, 0..) |*n, at| {
             if (!n.layered()) continue;
@@ -517,6 +539,7 @@ pub const Canvas = struct {
 
     pub fn frame(c: *Canvas, now_ns: u64, background: zui.Color) zui.Frame {
         c.target.now_ns = now_ns;
+        c.target.laps.start();
         c.atlas.collect();
         c.atlas.textures.start();
         defer c.atlas.textures.running = false;
@@ -533,6 +556,7 @@ pub const Canvas = struct {
         c.now = @floatCast(seconds / std.time.ns_per_s);
         const loaded = !std.meta.isError(c.upload());
         c.damageAll();
+        c.target.laps.end(.upload);
         var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
         shown.drawn = c.show(loaded, background, &shown);
         const unread = c.target.unread > 0;
@@ -543,13 +567,16 @@ pub const Canvas = struct {
         shown.fence = c.target.fence;
         c.target.shown = null;
         c.target.fence = -1;
-        if (c.spares) c.spare();
+        const share: u32 = if (c.atlas.textures.uploaded == 0) quiet_share else busy_share;
+        if (c.spares) c.spare(share);
+        c.target.laps.end(.after);
+        c.target.laps.tell();
         return shown;
     }
 
-    fn spare(c: *Canvas) void {
+    fn spare(c: *Canvas, share: u32) void {
         const t = &c.atlas.textures;
-        const class = t.needy(if (t.uploaded == 0) quiet_share else busy_share) orelse return;
+        const class = t.needy(share) orelse return;
         const index = for (t.slots, 0..) |slots, at| {
             if (slots.class == tex.empty) break at;
         } else return;
@@ -725,7 +752,7 @@ pub const Canvas = struct {
         var grow = !exists;
         for (&cap, counts) |*room, count| {
             if (exists and count <= room.*) continue;
-            room.* = @max(count, room.* * 2, 64);
+            room.* = std.mem.alignForward(u32, @max(count, room.* * 2, 64), store_step);
             grow = true;
         }
         if (!grow) return;
@@ -819,30 +846,29 @@ pub const Canvas = struct {
         }
         const span = try c.target.reserve(u.bytes.len, 16);
         @memcpy(span.bytes[0..u.bytes.len], u.bytes);
+        try c.copyLevels(class, image, u, span);
+        if (u.key != null and !k.block) try c.mips(image, u);
+    }
+
+    fn copyLevels(c: *Canvas, class: u8, image: *Image, u: tex.Upload, span: targets.Span) !void {
+        const block = tex.chunk(class).block;
         var regions: [16]vk.VkBufferImageCopy = undefined;
         var offset = span.offset;
         for (regions[0..u.levels], 0..) |*region, level| {
             const shift: u5 = @intCast(level);
-            const limit = k.side >> shift;
-            const plain = [2]u32{ @max(1, u.width >> shift), @max(1, u.height >> shift) };
-            const whole = [2]u32{
-                @min(tex.blocks(u.width >> shift) * 4, limit),
-                @min(tex.blocks(u.height >> shift) * 4, limit),
-            };
-            const extent = if (k.block) whole else plain;
+            const extent = [2]u32{ @max(1, u.width >> shift), @max(1, u.height >> shift) };
             region.* = .{
                 .bufferOffset = offset,
-                .bufferRowLength = if (k.block or level > 0) 0 else u.row / tex.texelBytes(class),
+                .bufferRowLength = if (block or level > 0) 0 else u.row / tex.texelBytes(class),
                 .imageSubresource = targets.sublayers(level, u.layer, 1),
                 .imageOffset = .{ .x = @intCast(u.x), .y = @intCast(u.y), .z = 0 },
                 .imageExtent = .{ .width = extent[0], .height = extent[1], .depth = 1 },
             };
-            offset += tex.levelBytes(k.block, u.width, u.height, level);
+            offset += tex.levelBytes(block, u.width, u.height, level);
         }
         const buffer = try c.target.commands();
-        const handle = image.handle;
-        d.vkCmdCopyBufferToImage(buffer, span.buffer, handle, write_layout, u.levels, &regions);
-        if (u.key != null and !k.block) try c.mips(image, u);
+        const copy = c.target.device.d.vkCmdCopyBufferToImage;
+        copy(buffer, span.buffer, image.handle, write_layout, u.levels, &regions);
     }
 
     fn wipe(c: *Canvas, image: *Image, layer: u32) !void {
@@ -908,14 +934,48 @@ pub const Canvas = struct {
         defer c.atlas.disown(t);
         const ready = loaded and t.changed() and (t.begin() catch |failure|
             (failure != error.Busy and gpu.failedOnce("Target.begin", failure)));
+        t.laps.end(.acquire);
         if (!ready or std.meta.isError(c.draw(background, shown))) {
             t.send() catch {};
             return false;
         }
-        const rects: []const zui.Box = if (t.whole) &.{} else @ptrCast(t.damage[0..t.damaged]);
+        const all = t.whole or t.fresh;
+        const rects: []const zui.Box = if (all) &.{} else @ptrCast(t.damage[0..t.damaged]);
         t.present() catch |failure| return gpu.failedOnce("Target.present", failure);
+        t.laps.end(.present);
         shown.rects = rects;
+        if (!c.pipelines.warmed) c.warm() catch |failure| {
+            c.pipelines.warmed = failure != error.Busy;
+            if (failure != error.Busy) _ = gpu.failedOnce("Canvas.warm", failure);
+        };
         return true;
+    }
+
+    fn warm(c: *Canvas) !void {
+        const t = c.target;
+        _ = try c.pipelines.filter();
+        var coded = tex.pictures;
+        while (!tex.chunk(coded).block) coded += 1;
+        const usage = vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        for ([_]u8{ tex.glyphs, tex.pictures, coded }) |class| {
+            const k = tex.chunk(class);
+            if (k.block and !t.device.compressed) continue;
+            var shape: targets.Shape = .{ .width = 4, .height = 4, .array = true };
+            shape.levels = @min(k.levels, 2);
+            const span = try t.reserve(64, 16);
+            try t.hold(1);
+            var image = try Image.create(t.device, shape, k.format, usage);
+            defer t.retire(.{ .image = image });
+            try t.move(&image, write_layout);
+            if (!k.block) try c.wipe(&image, 0);
+            try c.guard(transfer, transfer_write, transfer, transfer_access);
+            const u: tex.Upload = .{ .texture = 0, .layer = 0, .width = 4, .height = 4, .row = 16 };
+            try c.copyLevels(class, &image, u, span);
+            if (!k.block) try c.mips(&image, u);
+        }
+        try t.send();
+        c.pipelines.warmed = true;
     }
 
     pub fn draw(c: *Canvas, background: zui.Color, shown: *zui.Frame) !void {
@@ -927,13 +987,10 @@ pub const Canvas = struct {
         };
         const areas = if (t.whole) (&whole)[0..1] else t.damage[0..t.damaged];
         var logicals: [targets.damage_limit]zui.Rect = undefined;
-        const scale = c.size.scale;
-        for (areas, logicals[0..areas.len]) |area, *rect| rect.* = .{
-            .x = @as(f32, @floatFromInt(area.offset.x)) / scale,
-            .y = @as(f32, @floatFromInt(area.offset.y)) / scale,
-            .w = @as(f32, @floatFromInt(area.extent.width)) / scale,
-            .h = @as(f32, @floatFromInt(area.extent.height)) / scale,
-        };
+        for (areas, logicals[0..areas.len]) |area, *rect| {
+            const box = targets.boxOf(area);
+            rect.* = c.logical(.{ box.x, box.y, box.w, box.h });
+        }
         const rects = logicals[0..areas.len];
         var used: u16 = 0;
         for (&c.scenes) |*s| {
@@ -964,15 +1021,7 @@ pub const Canvas = struct {
             }
         };
         try c.furnish();
-        for (&c.scenes, 0..) |*s, index| {
-            var at = s.now.nodes.items.len;
-            while (at > 0) {
-                at -= 1;
-                if (s.now.nodes.items[at].image == model.none) continue;
-                try c.paint(s, index, @intCast(at), shown);
-            }
-        }
-        try c.ship(null, rects, null);
+        try c.paintLayers(rects, shown);
         const clear = cleared(t.blended, background);
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
         for (areas, rects) |area, rect| {
@@ -1046,27 +1095,66 @@ pub const Canvas = struct {
         }
     }
 
+    fn logical(c: *const Canvas, box: [4]i32) zui.Rect {
+        const device: @Vector(4, i32) = box;
+        const sides: @Vector(4, f32) = @floatFromInt(device);
+        const at = sides / @as(@Vector(4, f32), @splat(c.size.scale));
+        return .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
+    }
+
+    fn paintLayers(c: *Canvas, rects: []const zui.Rect, shown: *zui.Frame) !void {
+        const t = c.target;
+        var level: u8 = 0;
+        for (&c.scenes, 0..) |*s, index| for (s.now.nodes.items, 0..) |*n, at| {
+            if (n.image == model.none) continue;
+            const layer = &c.layers.items[n.image];
+            const group: u16 = @intCast(at);
+            const room = c.layerFit(s, group);
+            layer.box = room.box;
+            if (layer.key != 0 and layer.key == layer.want) continue;
+            layer.key = 0;
+            layer.down = room.down;
+            layer.tag = n.tag;
+            level = @max(level, n.depth);
+            try c.ship(index, &.{c.logical(room.box)}, group);
+            try t.move(&layer.image, color_layout);
+            if (n.blur > 0) try t.move(&layer.soft, color_layout);
+        };
+        try c.ship(null, rects, null);
+        while (level > 0) : (level -= 1) {
+            for (std.enums.values(Stage)) |stage| try c.advance(level, stage, shown);
+        }
+    }
+
+    fn advance(c: *Canvas, level: u8, stage: Stage, shown: *zui.Frame) !void {
+        const t = c.target;
+        for (&c.scenes, 0..) |*s, index| for (s.now.nodes.items, 0..) |*n, at| {
+            if (n.image == model.none or n.depth != level) continue;
+            const layer = &c.layers.items[n.image];
+            if (layer.key != 0) continue;
+            switch (stage) {
+                .paint => try c.paint(s, index, @intCast(at), shown),
+                .painted => try t.move(&layer.image, read_layout),
+                .blur => if (n.blur > 0) {
+                    const wide: f32 = @floatFromInt(layer.span()[0]);
+                    const step = n.blur * c.size.scale / 12 / wide;
+                    const most = layer.limit(layer.image);
+                    try c.sweep(layer.set, &layer.soft, .{ step, 0 }, most);
+                },
+                .ready => {
+                    if (n.blur > 0) try t.move(&layer.soft, read_layout);
+                    layer.key = layer.want;
+                },
+            }
+        };
+    }
+
     fn paint(c: *Canvas, s: *Scene, index: usize, at: u16, shown: *zui.Frame) !void {
         const t = c.target;
-        const n = s.now.nodes.items[at];
-        const layer = &c.layers.items[n.image];
+        const layer = &c.layers.items[s.now.nodes.items[at].image];
         const room = c.layerFit(s, at);
-        const box = room.box;
-        layer.box = box;
-        const key = layer.want;
-        if (key != 0 and key == layer.key) return;
-        layer.key = 0;
-        layer.down = room.down;
-        layer.tag = n.tag;
-        const scale = c.size.scale;
-        const origin = [2]f32{ @floatFromInt(box[0]), @floatFromInt(box[1]) };
-        const area: zui.Rect = .{
-            .x = origin[0] / scale,
-            .y = origin[1] / scale,
-            .w = @as(f32, @floatFromInt(box[2])) / scale,
-            .h = @as(f32, @floatFromInt(box[3])) / scale,
-        };
-        try c.ship(index, (&area)[0..1], at);
+        const origin = [2]f32{ @floatFromInt(room.box[0]), @floatFromInt(room.box[1]) };
+        const area = c.logical(room.box);
         const full = vk.VkRect2D{
             .offset = .{ .x = 0, .y = 0 },
             .extent = .{ .width = layer.image.width, .height = layer.image.height },
@@ -1105,9 +1193,6 @@ pub const Canvas = struct {
         };
         try c.run(pass, s, area, at, shown);
         t.drawn();
-        try t.move(&layer.image, read_layout);
-        if (n.blur > 0) try c.soften(layer, n.blur * scale);
-        layer.key = key;
     }
 
     fn layerFit(c: *const Canvas, s: *const Scene, at: u16) Fit {
@@ -1182,6 +1267,17 @@ pub const Canvas = struct {
         step: [2]f32,
         most: [2]f32,
     ) !void {
+        try c.sweep(from, to, step, most);
+        try c.target.move(to, read_layout);
+    }
+
+    fn sweep(
+        c: *Canvas,
+        from: vk.VkDescriptorSet,
+        to: *Image,
+        step: [2]f32,
+        most: [2]f32,
+    ) !void {
         const t = c.target;
         const full = vk.VkRect2D{
             .offset = .{ .x = 0, .y = 0 },
@@ -1215,7 +1311,6 @@ pub const Canvas = struct {
         d.vkCmdPushConstants(buffer, filter, pipes.stages, 0, @sizeOf(pipes.Filter), &values);
         d.vkCmdDraw(buffer, 4, 1, 0, 0);
         t.drawn();
-        try t.move(to, read_layout);
     }
 
     pub fn run(
@@ -1622,7 +1717,7 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         Mock.sc_count = 0;
         Mock.push_view = .{ 0, 0 };
         Mock.paint_vp = .{ .x = 0, .y = 0, .width = 0, .height = 0, .minDepth = 0, .maxDepth = 1 };
-        try c.paint(s, 0, 0, &shown);
+        try c.paintLayers(&.{}, &shown);
         try std.testing.expectEqual([2]f32{ 608, 304 }, Mock.push_view);
         try std.testing.expectEqual(@as(f32, 152), Mock.paint_vp.width);
         try std.testing.expectEqual(@as(f32, 76), Mock.paint_vp.height);

@@ -403,7 +403,7 @@ pub const Scene = struct {
         const tail = s.tail orelse return;
         const nodes = s.now.nodes.items;
         for (nodes[tail.node..]) |n| {
-            if (n.parent != none) continue;
+            if (n.parent != none or n.shade < 1.0 / 512.0) continue;
             for (s.tracks(n.tag)) |o| if (!o.track.at(now_ns).done) return;
         }
         for (nodes[tail.node..], 0..) |n, at| if (n.bounds) |b| {
@@ -632,11 +632,11 @@ pub const Scene = struct {
     pub fn gather(s: *Scene, rect: ?Rect) void {
         const r = rect orelse return;
         if (!(r.w > 0 and r.h > 0)) return;
-        if (s.home) |c| if (c.target.holds(c.deviceBox(r))) return;
         for (s.damage.items) |d| {
             const wide = r.x >= d.x and r.x + r.w <= d.x + d.w;
             if (wide and r.y >= d.y and r.y + r.h <= d.y + d.h) return;
         }
+        if (s.home) |c| if (c.target.holds(c.deviceBox(r))) return;
         s.mark(r);
         const list = s.damage.items;
         const given = if (s.home) |c| c.target.damaged > 0 else false;
@@ -1161,9 +1161,10 @@ fn hashOf(seed: u64, value: anytype) u64 {
         else => {},
     };
     if (@TypeOf(value) == zui.Group) if (value.clip) |c| {
-        if (std.meta.eql(value, .{ .clip = c })) {
+        if (std.meta.eql(value, .{ .clip = c }))
             return std.hash.Wyhash.hash(seed ^ 3, std.mem.asBytes(&c));
-        }
+    } else if (std.meta.eql(value, .{ .transform = value.transform })) {
+        return std.hash.Wyhash.hash(seed ^ 5, std.mem.asBytes(&value.transform));
     };
     var h = std.hash.Wyhash.init(seed);
     feed(&h, value);
@@ -1594,6 +1595,20 @@ test "a group with an exit motion stays drawn until its exit ends and then goes"
     try testing.expectEqual(1, s.now.instances.items.len);
     try testing.expect(s.damage.items.len > 0);
     try testing.expectEqual(0, s.owned.items.len);
+}
+
+test "an exit group goes as soon as no colour step of it is left" {
+    var b: Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    fading(s, true);
+    _ = s.advance(0);
+    fading(s, false);
+    for ([_]u64{ 99 * ms, 99 * ms + ms * 9 / 10 }, [_]usize{ 1, 0 }) |at, nodes| {
+        _ = s.advance(at);
+        try testing.expectEqual(nodes, s.now.nodes.items.len);
+    }
 }
 
 test "a group that comes back cancels its exit" {

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
+const linux = std.os.linux;
 const log = std.log.scoped(.zui);
 const vk = @import("vulkan");
 const zui = @import("../root.zig");
@@ -16,6 +18,7 @@ pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
 const part_limit = 256 << 10;
+const late_us = 1000;
 pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
@@ -79,12 +82,17 @@ pub const Image = struct {
         extra: Extra,
     ) !Image {
         const d = &device.d;
+        const from_ns = clock();
         var image: Image = .{};
         const needs = try image.form(device, shape, format, usage, extra);
         errdefer d.vkDestroyImage(device.handle, image.handle, null);
         image.memory = try device.allocate(needs, memory_kinds[1], extra.memory);
         errdefer d.vkFreeMemory(device.handle, image.memory, null);
         try image.bind(device, format, shape.array);
+        const took_us = (clock() - from_ns) / std.time.ns_per_us;
+        const values = .{ shape.width, shape.height, shape.layers, format, took_us };
+        const line = "image {d}x{d} with {d} layers of format {d} made in {d} us";
+        if (took_us > late_us) log.info(line, values);
         return image;
     }
 
@@ -241,6 +249,10 @@ const Slot = struct {
     round: u32 = 0,
     touched: u64 = 0,
     crowded: u64 = 0,
+    sent_ns: u64 = 0,
+    passes: u32 = 0,
+    texels: u64 = 0,
+    fed: usize = 0,
 };
 
 pub const Shot = struct {
@@ -251,6 +263,46 @@ pub const Shot = struct {
     slot: usize = 0,
     round: u32 = 0,
     ns: u64 = 0,
+};
+
+const Laps = struct {
+    const Phase = enum { upload, acquire, draw, submit, present, after };
+    const phases = std.enums.values(Phase).len;
+
+    from: [2]u64 = @splat(0),
+    ns: [phases]u64 = @splat(0),
+    pages: [phases]u64 = @splat(0),
+
+    fn now() [2]u64 {
+        if (builtin.os.tag != .linux) return .{ clock(), 0 };
+        var usage: linux.rusage = undefined;
+        const done = linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) == .SUCCESS;
+        return .{ clock(), if (done) @intCast(usage.minflt + usage.majflt) else 0 };
+    }
+
+    pub fn start(laps: *Laps) void {
+        laps.* = .{ .from = now() };
+    }
+
+    pub fn end(laps: *Laps, phase: Phase) void {
+        const at = now();
+        laps.ns[@backingInt(phase)] += at[0] -| laps.from[0];
+        laps.pages[@backingInt(phase)] += at[1] -| laps.from[1];
+        laps.from = at;
+    }
+
+    pub fn tell(laps: *const Laps) void {
+        var us = laps.ns;
+        var all: u64 = 0;
+        for (&us) |*one| {
+            all += one.*;
+            one.* /= std.time.ns_per_us;
+        }
+        if (all <= 2 * std.time.ns_per_ms) return;
+        const line = "slow send: upload, acquire, draw, submit, present, after it " ++
+            "{any} us, pages in {any}";
+        log.info(line, .{ us, laps.pages });
+    }
 };
 
 pub const Target = struct {
@@ -288,11 +340,13 @@ pub const Target = struct {
     damage: [damage_limit]vk.VkRect2D = undefined,
     damaged: usize = 0,
     whole: bool = true,
+    fresh: bool = false,
     shots: [3]Shot = @splat(.{}),
     shot: usize = 0,
     unread: usize = 0,
     tapping: bool = false,
     blocks: std.ArrayList(Block) = .empty,
+    laps: Laps = .{},
 
     pub fn addDamage(self: *Target, raw: [4]i32) void {
         self.admit(self.fit(raw), true);
@@ -372,7 +426,7 @@ pub const Target = struct {
     }
 
     pub fn changed(self: *const Target) bool {
-        return self.whole or self.damaged > 0;
+        return self.whole or self.fresh or self.damaged > 0;
     }
 
     pub fn open(
@@ -647,6 +701,8 @@ pub const Target = struct {
         const staging = &slot.staging;
         if (self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = 0;
+        slot.passes = 0;
+        slot.texels = 0;
         try checked("vkResetCommandPool", d.vkResetCommandPool(self.device.handle, slot.pool, 0));
         const info = vk.VkCommandBufferBeginInfo{
             .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -1030,6 +1086,9 @@ pub const Target = struct {
         };
         device.d.vkCmdSetViewport(buffer, 0, 1, &viewport);
         device.d.vkCmdSetScissor(buffer, 0, 1, &area);
+        const slot = &self.slots[self.slot];
+        slot.passes += 1;
+        slot.texels += @as(u64, area.extent.width) * area.extent.height;
         self.rendering = true;
         return buffer;
     }
@@ -1068,7 +1127,11 @@ pub const Target = struct {
             .signalSemaphoreCount = @intFromBool(signal != null),
             .pSignalSemaphores = signal,
         };
+        slot.fed = slot.staging.used;
+        self.laps.end(.draw);
+        slot.sent_ns = clock();
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
+        self.laps.end(.submit);
         self.await_image = null;
         slot.pending = true;
     }
@@ -1086,6 +1149,14 @@ pub const Target = struct {
         slot.timed = false;
         const ticks: f64 = @floatFromInt(stamps[1] -% stamps[0]);
         self.gpu_ns += @intFromFloat(ticks * self.device.tick);
+        if (self.device.zero[1] == 0) return;
+        const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
+        const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
+        if (ended_us <= late_us) return;
+        const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
+            "{d} px, {d} KiB in";
+        const kib = slot.fed >> 10;
+        log.info(line, .{ slot.sent_ns, began_us, ended_us, slot.passes, slot.texels, kib });
     }
 
     pub fn elapsed(self: *Target) u64 {
@@ -1099,7 +1170,7 @@ pub const Target = struct {
         const buffer = try self.commands();
         const shot = if (self.tapping) try self.snap(buffer, count) else null;
         try self.move(&self.canvas, general);
-        self.last_whole = self.whole;
+        self.last_whole = count == 0;
         self.last_count = count;
         @memcpy(self.last[0..count], self.damage[0..count]);
         self.whole = false;
@@ -1125,7 +1196,8 @@ pub const Target = struct {
         const index = self.current orelse return self.send();
         self.drawn();
         var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
-        const count = if (self.whole) 0 else self.damaged;
+        const count = if (self.whole or self.fresh) 0 else self.damaged;
+        self.fresh = false;
         for (self.damage[0..count], rects[0..count]) |box, *shown| {
             shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
         }
@@ -1174,8 +1246,7 @@ pub const Target = struct {
         };
         const result = d.vkQueuePresentKHR(device.queue, &info);
         if (shot) |taken| {
-            const io = std.Io.Threaded.global_single_threaded.io();
-            taken.ns = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+            taken.ns = clock();
             self.shot = (self.shot + 1) % self.shots.len;
             self.unread = @min(self.unread + 1, self.shots.len);
         }
@@ -1184,6 +1255,7 @@ pub const Target = struct {
             if (outdated) _ = gpu.failedOnce("vkQueuePresentKHR", result);
             self.stale = self.stale or outdated or system.rebuild_suboptimal;
         } else try checked("vkQueuePresentKHR", result);
+        device.measure(clock());
     }
 };
 
