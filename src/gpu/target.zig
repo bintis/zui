@@ -20,7 +20,6 @@ const staging_idle_ns = 2 * std.time.ns_per_s;
 pub const part_limit = 256 << 10;
 const late_us = 1000;
 const behind_us = 3000;
-const laid_us = 100;
 pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
@@ -143,7 +142,7 @@ pub const Image = struct {
         image.view = try image.look(device, views[@intFromBool(array)], format, range);
     }
 
-    fn look(
+    pub fn look(
         image: *const Image,
         device: *Device,
         kind: vk.VkImageViewType,
@@ -319,8 +318,7 @@ const Laps = struct {
             all += one.*;
             one.* /= std.time.ns_per_us;
         }
-        const laid = us[@backingInt(Phase.made)] + us[@backingInt(Phase.layers)];
-        if (all <= 2 * std.time.ns_per_ms and laid <= laid_us) return;
+        if (all <= 2 * std.time.ns_per_ms) return;
         const line = "slow send at {d} ns: upload, commands, acquire, draw, made, layers, " ++
             "submit, present, after it {any} us, pages in {any}, {d} sleeps, " ++
             "{d} times put off the CPU";
@@ -346,7 +344,6 @@ pub const Target = struct {
     slot: usize = 0,
     timer: vk.VkQueryPool = null,
     gpu_ns: u64 = 0,
-    gpu_jobs: u32 = 0,
     recording: bool = false,
     rendering: bool = false,
     blended: bool = false,
@@ -1181,7 +1178,6 @@ pub const Target = struct {
         slot.timed = false;
         const ticks: f64 = @floatFromInt(stamps[1] -% stamps[0]);
         self.gpu_ns += @intFromFloat(ticks * self.device.tick);
-        self.gpu_jobs += 1;
         if (self.device.zero[1] == 0) return;
         const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
@@ -1195,12 +1191,8 @@ pub const Target = struct {
 
     pub fn elapsed(self: *Target) u64 {
         for (0..self.slots.len) |index| self.collect(index);
-        const sum, const jobs = .{ self.gpu_ns, self.gpu_jobs };
+        const sum = self.gpu_ns;
         self.gpu_ns = 0;
-        self.gpu_jobs = 0;
-        const line = "image at {d} ns: {d} gpu jobs since the image before took {d} us";
-        const values = .{ self.now_ns, jobs, sum / std.time.ns_per_us };
-        if (sum > 2 * std.time.ns_per_ms) log.info(line, values);
         return sum;
     }
 

@@ -179,14 +179,8 @@ fn createWithoutMemory(
     var img = targets.Image{ .width = shape.width, .height = shape.height };
     try check(d.vkCreateImage(device.handle, &info, null, &img.handle));
     errdefer d.vkDestroyImage(device.handle, img.handle, null);
-    const view_info = vk.VkImageViewCreateInfo{
-        .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = img.handle,
-        .viewType = vk.VK_IMAGE_VIEW_TYPE_2D_ARRAY,
-        .format = fmt,
-        .subresourceRange = targets.subrange(0, 1, 0, 1),
-    };
-    try check(d.vkCreateImageView(device.handle, &view_info, null, &img.view));
+    const range = targets.subrange(0, 1, 0, 1);
+    img.view = try img.look(device, vk.VK_IMAGE_VIEW_TYPE_2D_ARRAY, fmt, range);
     return img;
 }
 
