@@ -1549,7 +1549,7 @@ test "a full staging buffer takes the room of the other slot while that slot is 
     for (&target.slots, &rooms) |*slot, *room| {
         slot.staging = .{ .size = room.len, .bytes = room };
     }
-    const first = try target.reserve(48, 16);
+    const first = try target.reserve(56, 16);
     const second = try target.reserve(40, 16);
     const third = try target.reserve(16, 16);
     try std.testing.expectEqual(@as([*]u8, &rooms[0]), first.bytes);
