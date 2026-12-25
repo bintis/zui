@@ -19,6 +19,7 @@ const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
 pub const part_limit = 256 << 10;
 const late_us = 1000;
+const behind_us = 3000;
 const laid_us = 100;
 pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
@@ -1184,7 +1185,7 @@ pub const Target = struct {
         if (self.device.zero[1] == 0) return;
         const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
-        if (ended_us <= late_us) return;
+        if (ended_us <= behind_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
             "{d} px, {d} KiB in, its image presented before at {d} ns";
         const kib = slot.fed >> 10;
