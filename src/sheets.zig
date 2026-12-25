@@ -274,9 +274,37 @@ pub fn paint(c: *Canvas, shown: *zui.Frame) !void {
             const wide: f32 = @floatFromInt(layer.span()[0]);
             const step = n.blur * c.size.scale / 12 / wide;
             const most = layer.limit(layer.image);
-            try c.sweep(sheet.set, &into, .{ step, 0 }, most, .{ @floatFromInt(at), rows });
+            const row = [2]f32{ @floatFromInt(at), rows };
+            try c.sweep(sheet.set, &into, .{ step, 0 }, most, row, .{ 0, 1 });
+        }
+        try t.move(&sheet.soft, targets.read_layout);
+        var parts: [most_cells]vk.VkImageCopy = undefined;
+        var count: u32 = 0;
+        for (jobs, 0..) |found, at| {
+            const job = found orelse continue;
+            const n = &c.scenes[job.scene].now.nodes.items[job.node];
+            const layer = &c.layers.items[n.image];
+            const cell: u32 = @intCast(at);
+            const long: f32 = @floatFromInt(layer.span()[1]);
+            const step = [2]f32{ 0, n.blur * c.size.scale / 12 / long };
+            const most = layer.limit(layer.soft);
+            const seat = [2]u32{ cell, sheet.soft.layers };
+            try c.sweep(sheet.sets[at], &sheet.sharp, step, most, .{ 0, 1 }, seat);
+            parts[count] = .{
+                .srcSubresource = targets.sublayers(0, 0, 1),
+                .srcOffset = .{ .x = 0, .y = @intCast(cell * high), .z = 0 },
+                .dstSubresource = targets.sublayers(0, cell, 1),
+                .extent = .{ .width = sheet.soft.width, .height = high, .depth = 1 },
+            };
+            count += 1;
             layer.key = layer.want;
         }
+        try t.move(&sheet.sharp, targets.source_layout);
+        try t.move(&sheet.soft, targets.write_layout);
+        const buffer = try t.commands();
+        const from, const to = .{ sheet.sharp, sheet.soft };
+        const copy = t.device.d.vkCmdCopyImage;
+        copy(buffer, from.handle, from.layout, to.handle, to.layout, count, &parts);
         try t.move(&sheet.soft, targets.read_layout);
     }
 }
@@ -318,7 +346,7 @@ test "blurred groups share two images and one paint pass, and later content make
     const s = c.scene(0);
     var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
     const composed = "bddddde";
-    const painted = composed ++ "bdebdebdebdebde" ++ composed;
+    const painted = composed ++ ("bde" ** 10) ++ composed;
     for ([_]f32{ 1, 1, 0.5 }, [_][]const u8{ painted, composed, painted }) |red, passes| {
         const fill: zui.Fill = .{ .color = .{ red, 0, 0, 1 } };
         s.begin();

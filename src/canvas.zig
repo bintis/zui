@@ -32,8 +32,8 @@ pub const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 const source_layout = targets.source_layout;
 const copy_usage = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 const store_usage = vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | copy_usage;
-pub const layer_usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-    vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+pub const layer_usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT |
+    vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 const vertex_stage = vk.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
 const shader_stages = vertex_stage | vk.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 const transfer = vk.VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -424,13 +424,12 @@ pub const Canvas = struct {
     fn refit(c: *Canvas, layer: *Layer, shape: targets.Shape, blurred: bool) !void {
         const t = c.target;
         try t.hold(glass_parts);
-        const usage = layer_usage | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        var image = try Image.create(t.device, shape, gpu.color_format, usage);
+        var image = try Image.create(t.device, shape, gpu.color_format, layer_usage);
         errdefer image.destroy(t.device);
         const set = try c.pipelines.textureSet(image.view);
         errdefer c.pipelines.free(set);
         var soft: Image = .{};
-        if (blurred) soft = try Image.create(t.device, shape, gpu.color_format, usage);
+        if (blurred) soft = try Image.create(t.device, shape, gpu.color_format, layer_usage);
         errdefer soft.destroy(t.device);
         const soft_set = if (blurred) try c.pipelines.textureSet(soft.view) else null;
         errdefer if (blurred) c.pipelines.free(soft_set);
@@ -1113,10 +1112,15 @@ pub const Canvas = struct {
                     const wide: f32 = @floatFromInt(layer.span()[0]);
                     const step = n.blur * c.size.scale / 12 / wide;
                     const most = layer.limit(layer.image);
-                    try c.sweep(layer.set, &layer.soft, .{ step, 0 }, most, .{ 0, 1 });
+                    try c.smear(layer.set, &layer.soft, .{ step, 0 }, most);
                 },
                 .ready => {
-                    if (n.blur > 0) try t.move(&layer.soft, read_layout);
+                    if (n.blur > 0) {
+                        const high: f32 = @floatFromInt(layer.span()[1]);
+                        const step = n.blur * c.size.scale / 12 / high;
+                        const most = layer.limit(layer.soft);
+                        try c.smear(layer.soft_set, &layer.image, .{ 0, step }, most);
+                    }
                     layer.key = layer.want;
                 },
             }
@@ -1260,7 +1264,7 @@ pub const Canvas = struct {
         step: [2]f32,
         most: [2]f32,
     ) !void {
-        try c.sweep(from, to, step, most, .{ 0, 1 });
+        try c.sweep(from, to, step, most, .{ 0, 1 }, .{ 0, 1 });
         try c.target.move(to, read_layout);
     }
 
@@ -1271,27 +1275,28 @@ pub const Canvas = struct {
         step: [2]f32,
         most: [2]f32,
         row: [2]f32,
+        seat: [2]u32,
     ) !void {
         const t = c.target;
-        const full = vk.VkRect2D{
-            .offset = .{ .x = 0, .y = 0 },
-            .extent = .{ .width = to.width, .height = to.height },
+        const size = [2]u32{ to.width, to.height / seat[1] };
+        var cut = vk.VkRect2D{
+            .offset = .{ .x = 0, .y = @intCast(seat[0] * size[1]) },
+            .extent = .{ .width = size[0], .height = size[1] },
         };
-        const buffer = try t.draw(to, .{ 0, 0, 0, 0 }, full);
+        const buffer = try t.draw(to, .{ 0, 0, 0, 0 }, cut);
         const d = &t.device.d;
         var ext: [2]u32 = undefined;
-        for (&ext, [2]u32{ to.width, to.height }, most) |*e, lim, m| {
+        for (&ext, size, most) |*e, lim, m| {
             const end = std.math.clamp(m, 0, 1) * @as(f32, @floatFromInt(lim)) + 1.5;
             e.* = @min(lim, @max(1, @as(u32, @intFromFloat(@ceil(end)))));
         }
-        const cut = vk.VkRect2D{
-            .offset = .{ .x = 0, .y = 0 },
-            .extent = .{ .width = ext[0], .height = ext[1] },
-        };
+        cut.extent = .{ .width = ext[0], .height = ext[1] };
         d.vkCmdSetScissor(buffer, 0, 1, &cut);
         const p = c.pipelines;
+        const at: f32 = @floatFromInt(seat[0]);
+        const rows: f32 = @floatFromInt(seat[1]);
         const values: pipes.Filter = .{
-            .destination = .{ -1, -1 - 2 * row[0], 2, 2 * row[1] },
+            .destination = .{ -1, 2 * (at - row[0]) / rows - 1, 2, 2 * row[1] / rows },
             .edge_width = @splat(0),
             .edge_box = .{ 0, 0, 1, 1 },
             .layer_box = .{ 0, 0, 1, 1 },
@@ -1337,7 +1342,7 @@ pub const Canvas = struct {
                 if (n.image == model.none) continue;
                 const own: ?zui.Clip = if (n.box()) |r| .{ .rect = r } else null;
                 const clip = c.edge(if (n.fade == null) s.clipped(at) else own);
-                try c.composite(pass, c.layers.items[n.image], n.blur, n.fade, .{ 1, 1 }, 1, clip);
+                try c.composite(pass, c.layers.items[n.image], 0, n.fade, .{ 1, 1 }, 1, clip);
                 try c.program(pass);
             },
             .backdrop => |at| {
@@ -1479,7 +1484,8 @@ pub const Canvas = struct {
         const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
         d.vkCmdBindPipeline(pass.buffer, graphics, try p.filter());
         const filter = p.filter_layout;
-        const source = if (blur > 0) &layer.soft_set else &layer.set;
+        const soft = blur > 0 or layer.cell != null;
+        const source = if (soft) &layer.soft_set else &layer.set;
         d.vkCmdBindDescriptorSets(pass.buffer, graphics, filter, 0, 1, source, 0, null);
         d.vkCmdSetScissor(pass.buffer, 0, 1, &cut);
         const whole = at[1] == @floor(at[1]);
@@ -1730,6 +1736,8 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         try std.testing.expectEqual(@as(u32, 76), Mock.scissors[1].extent.height);
         try std.testing.expectEqual(@as(u32, @min(sz[0], 153)), Mock.scissors[3].extent.width);
         try std.testing.expectEqual(@as(u32, @min(sz[1], 77)), Mock.scissors[3].extent.height);
+        try std.testing.expectEqual(6, Mock.sc_count);
+        try std.testing.expectEqual(Mock.scissors[3].extent, Mock.scissors[5].extent);
         Mock.sc_count = 0;
         try c.composite(pass, c.layers.items[0], 24, null, .{ 1, 1 }, 1, clip);
         try std.testing.expectEqual(@as(usize, 2), Mock.sc_count);

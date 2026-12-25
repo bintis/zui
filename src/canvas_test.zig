@@ -1161,7 +1161,7 @@ pub const Commands = struct {
     pub var count: usize = 0;
     var blit: vk.VkImageBlit = undefined;
     var scissor: vk.VkRect2D = undefined;
-    var firsts: [32]u32 = undefined;
+    var firsts: [64]u32 = undefined;
     var first: u32 = 0;
 
     fn note(letter: u8) void {
