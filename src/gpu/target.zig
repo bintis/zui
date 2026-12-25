@@ -17,8 +17,9 @@ const allocator = std.heap.c_allocator;
 pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
-const part_limit = 256 << 10;
+pub const part_limit = 256 << 10;
 const late_us = 1000;
+const behind_us = 3000;
 pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
@@ -64,6 +65,7 @@ pub const Image = struct {
     layout: Layout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
     footprint: u64 = 0,
     part: ?u64 = null,
+    presented_ns: u64 = 0,
 
     pub fn create(
         device: *Device,
@@ -136,14 +138,27 @@ pub const Image = struct {
         const d = &device.d;
         const at = image.part orelse 0;
         try check(d.vkBindImageMemory(device.handle, image.handle, image.memory, at));
-        const view_info = vk.VkImageViewCreateInfo{
+        const range = subrange(0, image.levels, 0, image.layers);
+        image.view = try image.look(device, views[@intFromBool(array)], format, range);
+    }
+
+    pub fn look(
+        image: *const Image,
+        device: *Device,
+        kind: vk.VkImageViewType,
+        format: vk.VkFormat,
+        range: vk.VkImageSubresourceRange,
+    ) !vk.VkImageView {
+        const info = vk.VkImageViewCreateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = image.handle,
-            .viewType = views[@intFromBool(array)],
+            .viewType = kind,
             .format = format,
-            .subresourceRange = subrange(0, image.levels, 0, image.layers),
+            .subresourceRange = range,
         };
-        try check(d.vkCreateImageView(device.handle, &view_info, null, &image.view));
+        var view: vk.VkImageView = null;
+        try check(device.d.vkCreateImageView(device.handle, &info, null, &view));
+        return view;
     }
 
     pub fn destroy(self: *Image, device: *Device) void {
@@ -250,6 +265,7 @@ const Slot = struct {
     touched: u64 = 0,
     crowded: u64 = 0,
     sent_ns: u64 = 0,
+    image_ns: u64 = 0,
     passes: u32 = 0,
     texels: u64 = 0,
     fed: usize = 0,
@@ -266,22 +282,26 @@ pub const Shot = struct {
 };
 
 const Laps = struct {
-    const Phase = enum { upload, commands, acquire, draw, submit, present, after };
+    const Phase = enum { upload, commands, acquire, draw, made, layers, submit, present, after };
     const phases = std.enums.values(Phase).len;
 
-    from: [2]u64 = @splat(0),
+    from: [4]u64 = @splat(0),
+    began: [4]u64 = @splat(0),
     ns: [phases]u64 = @splat(0),
     pages: [phases]u64 = @splat(0),
 
-    fn now() [2]u64 {
-        if (builtin.os.tag != .linux) return .{ clock(), 0 };
+    fn now() [4]u64 {
+        if (builtin.os.tag != .linux) return .{ clock(), 0, 0, 0 };
         var usage: linux.rusage = undefined;
         const done = linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) == .SUCCESS;
-        return .{ clock(), if (done) @intCast(usage.minflt + usage.majflt) else 0 };
+        if (!done) return .{ clock(), 0, 0, 0 };
+        const pages: u64 = @intCast(usage.minflt + usage.majflt);
+        return .{ clock(), pages, @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
     }
 
     pub fn start(laps: *Laps) void {
-        laps.* = .{ .from = now() };
+        const at = now();
+        laps.* = .{ .from = at, .began = at };
     }
 
     pub fn end(laps: *Laps, phase: Phase) void {
@@ -299,9 +319,11 @@ const Laps = struct {
             one.* /= std.time.ns_per_us;
         }
         if (all <= 2 * std.time.ns_per_ms) return;
-        const line = "slow send at {d} ns: upload, commands, acquire, draw, submit, " ++
-            "present, after it {any} us, pages in {any}";
-        log.info(line, .{ laps.from[0] -| all, us, laps.pages });
+        const line = "slow send at {d} ns: upload, commands, acquire, draw, made, layers, " ++
+            "submit, present, after it {any} us, pages in {any}, {d} sleeps, " ++
+            "{d} times put off the CPU";
+        const slept, const off = .{ laps.from[2] -| laps.began[2], laps.from[3] -| laps.began[3] };
+        log.info(line, .{ laps.from[0] -| all, us, laps.pages, slept, off });
     }
 };
 
@@ -315,6 +337,7 @@ pub const Target = struct {
     frames: []Image = &.{},
     finished: []vk.VkSemaphore = &.{},
     current: ?u32 = null,
+    filled: bool = false,
     await_image: vk.VkSemaphore = null,
     canvas: Image = .{},
     slots: [2]Slot = .{ .{}, .{} },
@@ -605,6 +628,7 @@ pub const Target = struct {
         self: *Target,
         shapes: []const Shape,
         usage: vk.VkImageUsageFlags,
+        limit: u64,
         out: []Image,
     ) !void {
         const device = self.device;
@@ -619,7 +643,7 @@ pub const Target = struct {
         var needs: vk.VkMemoryRequirements = undefined;
         for (shapes, out) |shape, *image| {
             needs = try image.form(device, shape, format, usage, .{});
-            if (needs.size > part_limit) {
+            if (needs.size > limit) {
                 image.memory = try device.allocate(needs, memory_kinds[1], null);
             } else if (!try self.place(image, needs)) {
                 total = std.mem.alignForward(u64, total, needs.alignment) + needs.size;
@@ -631,12 +655,12 @@ pub const Target = struct {
             const memory = try device.allocate(needs, memory_kinds[1], null);
             self.blocks.appendAssumeCapacity(.{ .memory = memory, .size = total });
         }
-        for (out) |*image| {
+        for (shapes, out) |shape, *image| {
             if (image.memory == null) {
                 d.vkGetImageMemoryRequirements(device.handle, image.handle, &needs);
                 if (!try self.place(image, needs)) return error.VulkanFailed;
             }
-            try image.bind(device, format, false);
+            try image.bind(device, format, shape.array);
         }
     }
 
@@ -701,6 +725,7 @@ pub const Target = struct {
         const staging = &slot.staging;
         if (self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = 0;
+        slot.image_ns = 0;
         slot.passes = 0;
         slot.texels = 0;
         try checked("vkResetCommandPool", d.vkResetCommandPool(self.device.handle, slot.pool, 0));
@@ -892,9 +917,11 @@ pub const Target = struct {
                 _ = gpu.failedOnce("vkAcquireNextImageKHR", result);
                 return error.VulkanFailed;
             }
-            self.current = index;
+            self.current, self.filled = .{ index, false };
             self.await_image = slot.acquired;
+            slot.image_ns = self.frames[index].presented_ns;
             self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
+            if (!self.changed()) try self.fill(index);
             return true;
         }
         _ = gpu.failedOnce("vkAcquireNextImageKHR", vk.VK_ERROR_OUT_OF_DATE_KHR);
@@ -1115,7 +1142,7 @@ pub const Target = struct {
         const present_layout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         const at = self.current orelse 0;
         const chained = self.exports.len == 0 and self.current != null;
-        const shown = chained and self.frames[at].layout == present_layout;
+        const shown = chained and !self.filled and self.frames[at].layout == present_layout;
         const handed = self.exports.len > 0 and self.canvas.layout == general;
         const signal = if (shown) &self.finished[at] else if (handed) &self.signal else null;
         const info = vk.VkSubmitInfo{
@@ -1134,6 +1161,7 @@ pub const Target = struct {
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
         self.laps.end(.submit);
         self.await_image = null;
+        self.filled = self.filled or shown;
         slot.pending = true;
     }
 
@@ -1153,17 +1181,19 @@ pub const Target = struct {
         if (self.device.zero[1] == 0) return;
         const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
-        if (ended_us <= late_us) return;
+        if (ended_us <= behind_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
-            "{d} px, {d} KiB in";
+            "{d} px, {d} KiB in, its image presented before at {d} ns";
         const kib = slot.fed >> 10;
-        log.info(line, .{ slot.sent_ns, began_us, ended_us, slot.passes, slot.texels, kib });
+        const work = .{ slot.passes, slot.texels, kib, slot.image_ns };
+        log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work);
     }
 
     pub fn elapsed(self: *Target) u64 {
         for (0..self.slots.len) |index| self.collect(index);
-        defer self.gpu_ns = 0;
-        return self.gpu_ns;
+        const sum = self.gpu_ns;
+        self.gpu_ns = 0;
+        return sum;
     }
 
     fn hand(self: *Target, index: u32, count: usize) !void {
@@ -1192,20 +1222,16 @@ pub const Target = struct {
         }
     }
 
-    pub fn present(self: *Target) !void {
-        const device = self.device;
-        const index = self.current orelse return self.send();
-        self.drawn();
-        var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
-        const count = if (self.whole or self.fresh) 0 else self.damaged;
-        self.fresh = false;
-        for (self.damage[0..count], rects[0..count]) |box, *shown| {
-            shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
-        }
-        if (self.exports.len > 0) return self.hand(index, count);
-        self.whole = false;
-        self.damaged = 0;
+    fn fill(self: *Target, index: u32) !void {
         const image = &self.frames[index];
+        const buffer = try self.commands();
+        if (self.filled) {
+            const slot = &self.slots[self.slot];
+            std.mem.swap(vk.VkSemaphore, &self.finished[index], &slot.acquired);
+            self.await_image = slot.acquired;
+            self.filled = false;
+            image.layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
+        }
         try self.move(&self.canvas, source_layout);
         try self.move(image, write_layout);
         const layers = sublayers(0, 0, 1);
@@ -1218,14 +1244,30 @@ pub const Target = struct {
                 .depth = 1,
             },
         };
-        const buffer = try self.commands();
         const canvas = self.canvas.handle;
         const target = image.handle;
-        const d = &device.d;
+        const d = &self.device.d;
         d.vkCmdCopyImage(buffer, canvas, source_layout, target, write_layout, 1, &copy);
-        const shot = if (self.tapping) try self.snap(buffer, count) else null;
         try self.move(image, vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-        try self.send();
+    }
+
+    pub fn present(self: *Target) !void {
+        const device = self.device;
+        const index = self.current orelse return self.send();
+        self.drawn();
+        var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
+        const count = if (self.whole or self.fresh) 0 else self.damaged;
+        self.fresh = false;
+        for (self.damage[0..count], rects[0..count]) |box, *shown| {
+            shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
+        }
+        if (self.exports.len > 0) return self.hand(index, count);
+        const ahead = self.filled and !self.tapping and !self.changed();
+        self.whole = false;
+        self.damaged = 0;
+        if (!ahead) try self.fill(index);
+        const shot = if (self.tapping) try self.snap(try self.commands(), count) else null;
+        if (!ahead) try self.send();
         self.current = null;
         const region = vk.VkPresentRegionKHR{
             .rectangleCount = @intCast(count),
@@ -1245,7 +1287,7 @@ pub const Target = struct {
             .pSwapchains = &self.swapchain,
             .pImageIndices = &index,
         };
-        const result = d.vkQueuePresentKHR(device.queue, &info);
+        const result = device.d.vkQueuePresentKHR(device.queue, &info);
         if (shot) |taken| {
             taken.ns = clock();
             self.shot = (self.shot + 1) % self.shots.len;
@@ -1256,7 +1298,9 @@ pub const Target = struct {
             if (outdated) _ = gpu.failedOnce("vkQueuePresentKHR", result);
             self.stale = self.stale or outdated or system.rebuild_suboptimal;
         } else try checked("vkQueuePresentKHR", result);
-        device.measure(clock());
+        try self.send();
+        self.frames[index].presented_ns = clock();
+        device.measure(self.frames[index].presented_ns);
     }
 };
 

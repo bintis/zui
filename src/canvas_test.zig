@@ -410,6 +410,7 @@ test "memory adds the bytes of each kind of allocation" {
     c.atlas.held = @splat(empty);
     c.stores = @splat(.{});
     c.layers = .empty;
+    c.sheets = .empty;
     c.backdrop = .{};
     c.glass = .{};
     c.backdrop.image.footprint = 10;
@@ -1155,12 +1156,12 @@ test "a changed route row at scale 2 damages its own device pixels only" {
     try expectHeld(&target, &.{.{ 24, 656, 416, 68 }});
 }
 
-const Commands = struct {
-    var log: [64]u8 = undefined;
-    var count: usize = 0;
+pub const Commands = struct {
+    pub var log: [64]u8 = undefined;
+    pub var count: usize = 0;
     var blit: vk.VkImageBlit = undefined;
     var scissor: vk.VkRect2D = undefined;
-    var firsts: [32]u32 = undefined;
+    var firsts: [64]u32 = undefined;
     var first: u32 = 0;
 
     fn note(letter: u8) void {
@@ -1251,7 +1252,7 @@ const Commands = struct {
 
 const Pane = struct { rect: zui.Rect, value: zui.Glass };
 
-const Bed = struct {
+pub const Bed = struct {
     device: gpu.Device,
     target: targets.Target,
     pipelines: pipes.Pipelines,
@@ -1489,12 +1490,12 @@ test "a rest frees the stores that no node uses and without glass the buffer too
     try std.testing.expect(c.glass.buffer.handle == null);
 }
 
-const Refit = struct {
-    var made: u32 = 0;
+pub const Refit = struct {
+    pub var made: u32 = 0;
     var copied: u32 = 0;
-    var freed: u32 = 0;
+    pub var freed: u32 = 0;
     var bytes: u64 = 0;
-    var grants: usize = 0;
+    pub var grants: usize = 0;
 
     fn image(
         _: vk.VkDevice,
@@ -1624,6 +1625,7 @@ const Refit = struct {
         d.vkQueueSubmit = &submitted;
         d.vkWaitForFences = &waiting;
         b.device.queue = null;
+        b.device.max_image_dim = 4096;
         b.device.pipelines = &b.pipelines;
         b.pipelines.filter_pipeline = @ptrFromInt(8);
         b.device.memory.memoryTypeCount = 1;
@@ -1643,6 +1645,8 @@ const Refit = struct {
         for (b.target.blocks.items) |*block| block.parts.deinit(std.heap.c_allocator);
         b.target.blocks.deinit(std.heap.c_allocator);
         b.c.layers.deinit(b.c.gpa);
+        for (b.c.sheets.items) |sheet| b.c.gpa.destroy(sheet);
+        b.c.sheets.deinit(b.c.gpa);
         b.close();
     }
 
@@ -1668,9 +1672,7 @@ const Refit = struct {
                 .footprint = @as(u64, size[0]) * size[1] * 4,
                 .layout = targets.read_layout,
             };
-            const box = [4]i32{
-                @intFromFloat(r.x), @intFromFloat(r.y), @intFromFloat(r.w), @intFromFloat(r.h),
-            };
+            const box = [4]f32{ r.x, r.y, r.w, r.h };
             try c.layers.append(c.gpa, .{
                 .image = held,
                 .soft = if (blur > 0) held else .{},
@@ -1747,7 +1749,8 @@ test "new layer images share one block and a free part is used before a new bloc
     const t = &b.target;
     const small: targets.Shape = .{ .width = 40, .height = 20 };
     var first: [4]Image = undefined;
-    try t.stock(&.{ small, small, small, small }, 0, &first);
+    const limit = targets.part_limit;
+    try t.stock(&.{ small, small, small, small }, 0, limit, &first);
     try std.testing.expectEqual(1, Refit.grants);
     for (first, [_]u64{ 0, 3200, 6400, 9600 }) |image, at| {
         try std.testing.expectEqual(at, image.part.?);
@@ -1755,18 +1758,18 @@ test "new layer images share one block and a free part is used before a new bloc
     t.destroy(.{ .image = first[1] });
     try std.testing.expectEqual(3200, t.blocks.items[0].spare());
     var next: [1]Image = undefined;
-    try t.stock(&.{small}, 0, &next);
+    try t.stock(&.{small}, 0, limit, &next);
     try std.testing.expectEqual(1, Refit.grants);
     try std.testing.expectEqual(3200, next[0].part.?);
     for ([_]Image{ first[0], next[0], first[2], first[3] }) |image| t.destroy(.{ .image = image });
     try std.testing.expectEqual(0, t.blocks.items.len);
-    try t.stock(&.{.{ .width = 512, .height = 256 }}, 0, &next);
+    try t.stock(&.{.{ .width = 512, .height = 256 }}, 0, limit, &next);
     try std.testing.expectEqual(2, Refit.grants);
     try std.testing.expect(next[0].part == null and t.blocks.items.len == 0);
     t.destroy(.{ .image = next[0] });
 }
 
-const Loads = struct {
+pub const Loads = struct {
     var staging: []u8 = &.{};
     var copies: u32 = 0;
     var taken: [1]exporting.Buffer = .{.{ .held = true }};
@@ -1799,7 +1802,7 @@ const Loads = struct {
         _: [*c]const vk.VkBufferCopy,
     ) callconv(.c) void {}
 
-    fn open(b: *Bed) !void {
+    pub fn open(b: *Bed) !void {
         try Refit.open(b, 400, 100);
         errdefer Refit.close(b);
         staging = try std.testing.allocator.alloc(u8, 4 << 20);
@@ -1817,7 +1820,7 @@ const Loads = struct {
         b.atlas.textures.limits = .{ 3 << 23, 1 << 24 };
     }
 
-    fn close(b: *Bed) void {
+    pub fn close(b: *Bed) void {
         for (&b.c.transforms, &b.c.motions) |*transforms, *motions| {
             transforms.deinit(b.c.gpa);
             motions.deinit(b.c.gpa);
@@ -1997,7 +2000,7 @@ test "an empty blur group makes no layer, and all filled groups get theirs in on
     const s = b.c.scene(0);
     const fill: zui.Fill = .{ .color = @splat(1) };
     var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
-    for ([_]usize{ 0, 3, 3 }, [_]u32{ 0, 6, 6 }, [_]usize{ 0, 1, 1 }) |filled, made, grants| {
+    for ([_]usize{ 0, 3, 3 }, [_]u32{ 0, 2, 2 }, [_]usize{ 0, 1, 1 }) |filled, made, grants| {
         s.begin();
         for ([_]f32{ 0, 100, 200 }, 0..) |x, at| {
             const rect: zui.Rect = .{ .x = x, .w = 80, .h = 40 };
@@ -2025,7 +2028,7 @@ test "an empty blur group makes no layer, and all filled groups get theirs in on
     try std.testing.expect(!Loads.frame(&b, false, 1).more);
 }
 
-test "a fresh show with no change copies the canvas, tells full damage and paints nothing" {
+test "a fresh show with no change paints nothing and shows an image filled ahead with no copy" {
     const Output = struct {
         var presents: u32 = 0;
         var partial: bool = false;
@@ -2035,11 +2038,23 @@ test "a fresh show with no change copies the canvas, tells full damage and paint
             partial = info.*.pNext != null;
             return vk.VK_SUCCESS;
         }
+        fn acquire(
+            _: vk.VkDevice,
+            _: vk.VkSwapchainKHR,
+            _: u64,
+            _: vk.VkSemaphore,
+            _: vk.VkFence,
+            index: [*c]u32,
+        ) callconv(.c) vk.VkResult {
+            index.* = 0;
+            return vk.VK_SUCCESS;
+        }
     };
     var b: Bed = undefined;
     try Loads.open(&b);
     defer Loads.close(&b);
     b.device.d.vkQueuePresentKHR = &Output.present;
+    b.device.d.vkAcquireNextImageKHR = &Output.acquire;
     b.device.present_regions = true;
     b.device.calibrate = null;
     b.pipelines.warmed = true;
@@ -2049,9 +2064,15 @@ test "a fresh show with no change copies the canvas, tells full damage and paint
     b.target.surface = @ptrFromInt(8);
     b.target.frames = &frames;
     b.target.finished = &finished;
-    for ([_][2]bool{ .{ true, false }, .{ true, true }, .{ false, true } }) |case| {
+    b.target.stale = false;
+    for ([_][3]bool{
+        .{ true, false, false }, .{ true, true, false }, .{ false, true, false },
+        .{ true, false, true },  .{ true, true, true },
+    }) |case| {
+        b.target.current = if (case[2]) null else 0;
+        if (case[2]) try std.testing.expect(try b.target.begin());
+        try b.target.send();
         b.target.fresh = case[0];
-        b.target.current = 0;
         Commands.count = 0;
         Refit.copied = 0;
         Output.presents = 0;
@@ -2059,7 +2080,8 @@ test "a fresh show with no change copies the canvas, tells full damage and paint
         try std.testing.expect(shown.drawn and !shown.more and !b.target.changed());
         const passes = if (case[1]) "be" else "";
         try std.testing.expectEqualStrings(passes, Commands.log[0..Commands.count]);
-        try std.testing.expectEqual([2]u32{ 1, 1 }, [2]u32{ Refit.copied, Output.presents });
+        const copies: u32 = @intFromBool(case[1] or !case[2]);
+        try std.testing.expectEqual([2]u32{ copies, 1 }, [2]u32{ Refit.copied, Output.presents });
         try std.testing.expectEqual(!case[0], Output.partial);
         try std.testing.expectEqual(case[0], shown.rects.len == 0);
     }

@@ -225,6 +225,7 @@ test {
     _ = @import("gpu/pipeline_cache.zig");
     _ = @import("scene.zig");
     _ = @import("canvas.zig");
+    _ = @import("sheets.zig");
     _ = @import("canvas_test.zig");
     _ = @import("fade_test.zig");
     _ = @import("atlas.zig");

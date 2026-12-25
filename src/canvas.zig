@@ -4,6 +4,7 @@ const std = @import("std");
 const zui = @import("root.zig");
 const model = @import("scene.zig");
 const features = @import("features.zig");
+const sheets = @import("sheets.zig");
 const glass = @import("glass.zig");
 const surf = @import("surface.zig");
 const tex = @import("textures.zig");
@@ -19,7 +20,7 @@ const Scene = model.Scene;
 const Atlas = @import("atlas.zig").Atlas;
 
 const epoch_limit_ns = 1000 * std.time.ns_per_s;
-const layer_parts = 4;
+pub const layer_parts = 4;
 pub const glass_parts = layer_parts + 1;
 const quiet_share = 4;
 const busy_share = 8;
@@ -31,8 +32,8 @@ const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 const source_layout = targets.source_layout;
 const copy_usage = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 const store_usage = vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | copy_usage;
-const layer_usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-    vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+pub const layer_usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT |
+    vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 const vertex_stage = vk.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
 const shader_stages = vertex_stage | vk.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 const transfer = vk.VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -69,13 +70,14 @@ const Bound = struct {
 pub const Layer = struct {
     image: Image = .{},
     set: vk.VkDescriptorSet = null,
-    box: [4]i32 = @splat(0),
+    box: [4]f32 = @splat(0),
     soft: Image = .{},
     soft_set: vk.VkDescriptorSet = null,
     key: u64 = 0,
     want: u64 = 0,
     down: u32 = 1,
     taken: bool = false,
+    cell: ?sheets.Cell = null,
     bound: Bound = .{},
     tag: zui.Tag = 0,
 
@@ -83,9 +85,9 @@ pub const Layer = struct {
         return layer.image.footprint + layer.soft.footprint;
     }
 
-    fn smaller(layer: Layer, need: [2]u32) ?targets.Shape {
+    pub fn smaller(layer: Layer, need: [2]u32) ?targets.Shape {
         const texels = @as(u64, layer.image.width) * layer.image.height;
-        if (texels <= 2 * @as(u64, need[0]) * need[1]) return null;
+        if (layer.cell != null or texels <= 2 * @as(u64, need[0]) * need[1]) return null;
         return .{
             .width = @min(layer.image.width, need[0] + need[0] / 8),
             .height = @min(layer.image.height, need[1] + need[1] / 8),
@@ -98,16 +100,14 @@ pub const Layer = struct {
 
     pub fn limit(layer: Layer, texels: Image) [2]f32 {
         const V = @Vector(2, f32);
-        const box: V = @floatFromInt(@as(@Vector(2, i32), layer.box[2..4].*));
+        const box: V = .{ layer.box[2], layer.box[3] };
         const full: V = @floatFromInt(@as(@Vector(2, u32), layer.span()));
         const half: V = @floatFromInt(@Vector(2, u32){ texels.width, texels.height });
         return @max(@as(V, @splat(0)), (box / (full / half) - @as(V, @splat(0.5))) / half);
     }
 };
 
-const Fit = struct { box: [4]i32, need: [2]u32, down: u32 };
-
-const Want = struct { layer: u16, soft: bool, shape: targets.Shape };
+const Fit = struct { box: [4]f32, need: [2]u32, down: u32 };
 
 const unclaimed: u16 = model.none - 1;
 
@@ -135,6 +135,7 @@ pub const Canvas = struct {
     stale: bool = true,
     copying: bool = false,
     layers: std.ArrayList(Layer) = .empty,
+    sheets: std.ArrayList(*sheets.Sheet) = .empty,
     backdrop: Layer = .{},
     used_layers: u16 = 0,
     steps: std.ArrayList(model.Step) = .empty,
@@ -253,6 +254,7 @@ pub const Canvas = struct {
         c.atlas.unseat(c.seat, t);
         for (c.stores) |store| t.destroy(.{ .buffer = store.buffer });
         for (c.layers.items) |layer| c.drop(layer);
+        sheets.clean(c);
         glass.freeStores(c);
         if (c.set != null) t.destroy(.{ .set = c.set });
         for (&c.transforms, &c.motions) |*transforms, *motions| {
@@ -260,10 +262,12 @@ pub const Canvas = struct {
             motions.deinit(c.gpa);
         }
         const panes = &c.glass;
-        inline for (.{ &c.layers, &c.steps, &panes.wants, &panes.frosts }) |l| l.deinit(c.gpa);
+        const lists = .{ &c.layers, &c.sheets, &c.steps, &panes.wants, &panes.frosts };
+        inline for (lists) |list| list.deinit(c.gpa);
     }
 
     pub fn drop(c: *Canvas, layer: Layer) void {
+        if (layer.cell) |cell| return cell.free();
         c.target.retire(.{ .image = layer.image });
         if (layer.set != null) c.target.retire(.{ .set = layer.set });
         if (layer.soft.handle != null) c.target.retire(.{ .image = layer.soft });
@@ -388,6 +392,7 @@ pub const Canvas = struct {
             if (c.target.recording) c.target.hold(layer_parts) catch c.target.settle();
             c.drop(c.layers.pop().?);
         }
+        sheets.clean(c);
         _ = c.target.trim(targets.staging_keep);
     }
 
@@ -419,13 +424,12 @@ pub const Canvas = struct {
     fn refit(c: *Canvas, layer: *Layer, shape: targets.Shape, blurred: bool) !void {
         const t = c.target;
         try t.hold(glass_parts);
-        const usage = layer_usage | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        var image = try Image.create(t.device, shape, gpu.color_format, usage);
+        var image = try Image.create(t.device, shape, gpu.color_format, layer_usage);
         errdefer image.destroy(t.device);
         const set = try c.pipelines.textureSet(image.view);
         errdefer c.pipelines.free(set);
         var soft: Image = .{};
-        if (blurred) soft = try Image.create(t.device, shape, gpu.color_format, usage);
+        if (blurred) soft = try Image.create(t.device, shape, gpu.color_format, layer_usage);
         errdefer soft.destroy(t.device);
         const soft_set = if (blurred) try c.pipelines.textureSet(soft.view) else null;
         errdefer if (blurred) c.pipelines.free(soft_set);
@@ -470,6 +474,7 @@ pub const Canvas = struct {
         const t = c.target;
         if (!t.trim(0)) return;
         for (c.layers.items) |layer| c.drop(layer);
+        sheets.clean(c);
         glass.freeStores(c);
         c.layers.clearAndFree(c.gpa);
         const whole = for (c.scenes) |s| {
@@ -506,6 +511,7 @@ pub const Canvas = struct {
             kind.* += image.footprint;
         }
         for (c.layers.items) |layer| m.layers += layer.held();
+        for (c.sheets.items) |sheet| m.layers += sheet.spare();
         for (t.blocks.items) |block| m.layers += block.spare();
         m.layers += c.backdrop.held() + c.glass.held();
         m.records += c.glass.buffer.footprint;
@@ -554,7 +560,7 @@ pub const Canvas = struct {
         c.glass.planned = false;
         const seconds: f64 = @floatFromInt(now_ns -% c.epoch_ns);
         c.now = @floatCast(seconds / std.time.ns_per_s);
-        const loaded = !std.meta.isError(c.upload());
+        const loaded = c.still() or !std.meta.isError(c.upload());
         c.damageAll();
         c.target.laps.end(.upload);
         var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
@@ -572,6 +578,16 @@ pub const Canvas = struct {
         c.target.laps.end(.after);
         c.target.laps.tell();
         return shown;
+    }
+
+    fn still(c: *const Canvas) bool {
+        const t = c.target;
+        if (t.changed() or t.recording or t.unread > 0 or t.exports.len > 0) return false;
+        for (&c.scenes) |*s| if (s.whole or s.damage.items.len > 0) return false;
+        for (&c.atlas.textures.slots, c.atlas.held) |*slots, class| {
+            if (slots.class != class) return false;
+        }
+        return c.atlas.textures.uploads.items.len == 0;
     }
 
     fn spare(c: *Canvas, share: u32) void {
@@ -989,7 +1005,8 @@ pub const Canvas = struct {
         var logicals: [targets.damage_limit]zui.Rect = undefined;
         for (areas, logicals[0..areas.len]) |area, *rect| {
             const box = targets.boxOf(area);
-            rect.* = c.logical(.{ box.x, box.y, box.w, box.h });
+            const sides = @Vector(4, i32){ box.x, box.y, box.w, box.h };
+            rect.* = c.logical(@floatFromInt(sides));
         }
         const rects = logicals[0..areas.len];
         var used: u16 = 0;
@@ -1020,8 +1037,11 @@ pub const Canvas = struct {
                 if (wants) n.image = c.layerSlot(s, @intCast(at), claim);
             }
         };
-        try c.furnish();
+        t.laps.end(.draw);
+        try sheets.furnish(c);
+        t.laps.end(.made);
         try c.paintLayers(rects, shown);
+        t.laps.end(.layers);
         const clear = cleared(t.blended, background);
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
         for (areas, rects) |area, rect| {
@@ -1048,56 +1068,7 @@ pub const Canvas = struct {
         return k orelse .{ .rect = .{ .w = w / s, .h = h / s } };
     }
 
-    fn furnish(c: *Canvas) !void {
-        const t = c.target;
-        var wants: std.MultiArrayList(Want) = .empty;
-        defer wants.deinit(c.gpa);
-        for (&c.scenes) |*s| for (s.now.nodes.items, 0..) |*n, at| {
-            if (n.image == model.none) continue;
-            const layer = &c.layers.items[n.image];
-            const need = c.layerFit(s, @intCast(at)).need;
-            const img = [2]u32{ layer.image.width, layer.image.height };
-            const soft_img = [2]u32{ layer.soft.width, layer.soft.height };
-            const fits = img[0] >= need[0] and img[1] >= need[1];
-            const keep = fits and (n.blur <= 0 or std.meta.eql(img, soft_img) or
-                layer.smaller(need) == null);
-            const size = if (keep) img else need;
-            const shape: targets.Shape = .{ .width = size[0], .height = size[1] };
-            const keep_image = std.meta.eql(size, img);
-            for ([2]Image{ layer.image, layer.soft }, [2]bool{ false, true }) |held, soft| {
-                if (soft and n.blur <= 0) continue;
-                if (keep_image and std.meta.eql(size, .{ held.width, held.height })) continue;
-                try wants.append(c.gpa, .{ .layer = n.image, .soft = soft, .shape = shape });
-            }
-        };
-        if (wants.len == 0) return;
-        const images = try c.gpa.alloc(Image, wants.len);
-        defer c.gpa.free(images);
-        try t.stock(wants.items(.shape), layer_usage, images);
-        var kept: usize = 0;
-        errdefer for (images[kept..]) |image| t.destroy(.{ .image = image });
-        for (images, wants.items(.layer), wants.items(.soft)) |image, index, soft| {
-            const layer = &c.layers.items[index];
-            try t.hold(layer_parts);
-            const set = try c.pipelines.textureSet(image.view);
-            if (soft) {
-                if (layer.soft.handle != null) t.retire(.{ .image = layer.soft });
-                if (layer.soft_set != null) t.retire(.{ .set = layer.soft_set });
-                layer.soft = image;
-                layer.soft_set = set;
-                layer.key = 0;
-            } else {
-                const want = layer.want;
-                c.drop(layer.*);
-                layer.* = .{ .image = image, .set = set, .want = want, .taken = true };
-            }
-            kept += 1;
-        }
-    }
-
-    fn logical(c: *const Canvas, box: [4]i32) zui.Rect {
-        const device: @Vector(4, i32) = box;
-        const sides: @Vector(4, f32) = @floatFromInt(device);
+    fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
         const at = sides / @as(@Vector(4, f32), @splat(c.size.scale));
         return .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
     }
@@ -1115,12 +1086,14 @@ pub const Canvas = struct {
             layer.key = 0;
             layer.down = room.down;
             layer.tag = n.tag;
-            level = @max(level, n.depth);
             try c.ship(index, &.{c.logical(room.box)}, group);
+            if (layer.cell != null) continue;
+            level = @max(level, n.depth);
             try t.move(&layer.image, color_layout);
             if (n.blur > 0) try t.move(&layer.soft, color_layout);
         };
         try c.ship(null, rects, null);
+        try sheets.paint(c, shown);
         while (level > 0) : (level -= 1) {
             for (std.enums.values(Stage)) |stage| try c.advance(level, stage, shown);
         }
@@ -1131,48 +1104,62 @@ pub const Canvas = struct {
         for (&c.scenes, 0..) |*s, index| for (s.now.nodes.items, 0..) |*n, at| {
             if (n.image == model.none or n.depth != level) continue;
             const layer = &c.layers.items[n.image];
-            if (layer.key != 0) continue;
+            if (layer.key != 0 or layer.cell != null) continue;
             switch (stage) {
-                .paint => try c.paint(s, index, @intCast(at), shown),
+                .paint => try c.paint(s, index, @intCast(at), null, shown),
                 .painted => try t.move(&layer.image, read_layout),
                 .blur => if (n.blur > 0) {
                     const wide: f32 = @floatFromInt(layer.span()[0]);
                     const step = n.blur * c.size.scale / 12 / wide;
                     const most = layer.limit(layer.image);
-                    try c.sweep(layer.set, &layer.soft, .{ step, 0 }, most);
+                    try c.smear(layer.set, &layer.soft, .{ step, 0 }, most);
                 },
                 .ready => {
-                    if (n.blur > 0) try t.move(&layer.soft, read_layout);
+                    if (n.blur > 0) {
+                        const high: f32 = @floatFromInt(layer.span()[1]);
+                        const step = n.blur * c.size.scale / 12 / high;
+                        const most = layer.limit(layer.soft);
+                        try c.smear(layer.soft_set, &layer.image, .{ 0, step }, most);
+                    }
                     layer.key = layer.want;
                 },
             }
         };
     }
 
-    fn paint(c: *Canvas, s: *Scene, index: usize, at: u16, shown: *zui.Frame) !void {
+    pub fn paint(
+        c: *Canvas,
+        s: *Scene,
+        index: usize,
+        at: u16,
+        row: ?u32,
+        shown: *zui.Frame,
+    ) !void {
         const t = c.target;
         const layer = &c.layers.items[s.now.nodes.items[at].image];
         const room = c.layerFit(s, at);
-        const origin = [2]f32{ @floatFromInt(room.box[0]), @floatFromInt(room.box[1]) };
         const area = c.logical(room.box);
         const full = vk.VkRect2D{
             .offset = .{ .x = 0, .y = 0 },
             .extent = .{ .width = layer.image.width, .height = layer.image.height },
         };
-        const buffer = try t.draw(&layer.image, .{ 0, 0, 0, 0 }, full);
+        const alone = row == null;
+        const top = row orelse 0;
+        const clear: [4]f32 = @splat(0);
+        const buffer = try if (alone) t.draw(&layer.image, clear, full) else t.commands();
         const tight = for (s.now.nodes.items[@as(usize, at) + 1 ..]) |child| {
             if (child.parent == model.none or child.parent < at) break true;
             if (child.hasBackdrop()) break false;
         } else true;
         const view_px = if (tight) room.need else [2]u32{ layer.image.width, layer.image.height };
         const cut = vk.VkRect2D{
-            .offset = .{ .x = 0, .y = 0 },
+            .offset = .{ .x = 0, .y = @intCast(top) },
             .extent = .{ .width = room.need[0], .height = room.need[1] },
         };
         if (tight) {
             const vp = vk.VkViewport{
                 .x = 0,
-                .y = 0,
+                .y = @floatFromInt(top),
                 .width = @floatFromInt(room.need[0]),
                 .height = @floatFromInt(room.need[1]),
                 .minDepth = 0,
@@ -1186,27 +1173,35 @@ pub const Canvas = struct {
             .buffer = buffer,
             .scene = index,
             .view = .{ @floatFromInt(span[0]), @floatFromInt(span[1]) },
-            .origin = origin,
+            .origin = .{ room.box[0], room.box[1] },
             .target = &layer.image,
             .area = cut,
             .viewport = view_px,
         };
         try c.run(pass, s, area, at, shown);
-        t.drawn();
+        if (alone) t.drawn();
     }
 
-    fn layerFit(c: *const Canvas, s: *const Scene, at: u16) Fit {
-        const corners = c.deviceBox(c.edge(s.clipped(at)).rect);
+    pub fn layerFit(c: *const Canvas, s: *const Scene, at: u16) Fit {
+        const rect = c.edge(s.clipped(at)).rect;
+        const corners = c.deviceBox(rect);
         const wide: i32 = @intCast(c.target.width);
         const high: i32 = @intCast(c.target.height);
         const left = std.math.clamp(corners[0], 0, wide - 1);
         const top = std.math.clamp(corners[1], 0, high - 1);
         const right = std.math.clamp(corners[2], left + 1, wide);
         const bottom = std.math.clamp(corners[3], top + 1, high);
-        const down = glass.shrink(s.now.nodes.items[at].blur * c.size.scale);
-        const size = [2]u32{ @intCast(right - left), @intCast(bottom - top) };
+        const nodes = s.now.nodes.items;
+        const down = glass.shrink(nodes[at].blur * c.size.scale);
+        var start: f32 = @floatFromInt(top);
+        var size = [2]u32{ @intCast(right - left), @intCast(bottom - top) };
+        if (down > 1 and top == corners[1] and bottom == corners[3] and drifts(nodes, at)) {
+            start = rect.y * c.size.scale;
+            const long = @ceil(rect.h * c.size.scale - 1.0 / 256.0);
+            size[1] = @intFromFloat(@max(1, long));
+        }
         return .{
-            .box = .{ left, top, right - left, bottom - top },
+            .box = .{ @floatFromInt(left), start, @floatFromInt(size[0]), @floatFromInt(size[1]) },
             .need = .{ (size[0] + down - 1) / down, (size[1] + down - 1) / down },
             .down = down,
         };
@@ -1215,6 +1210,7 @@ pub const Canvas = struct {
     fn layerSlot(c: *Canvas, s: *const Scene, at: u16, claim: bool) u16 {
         const room = c.layerFit(s, at);
         const key = s.layerKey(at, room.box);
+        const small = sheets.packs(s.now.nodes.items, at, room.need);
         var chosen: usize = 0;
         var least: u64 = std.math.maxInt(u64);
         const matched = for (c.layers.items, 0..) |item, index| {
@@ -1224,7 +1220,8 @@ pub const Canvas = struct {
                 break true;
             }
             if (claim) continue;
-            const grows = item.image.width < room.need[0] or item.image.height < room.need[1];
+            const grows = (item.cell != null) != small or
+                item.image.width < room.need[0] or item.image.height < room.need[1];
             const area = @as(u64, item.image.width) * item.image.height;
             const cost = (@as(u64, @intFromBool(grows)) << 48) | area;
             if (cost < least) {
@@ -1267,50 +1264,17 @@ pub const Canvas = struct {
         step: [2]f32,
         most: [2]f32,
     ) !void {
-        try c.sweep(from, to, step, most);
-        try c.target.move(to, read_layout);
-    }
-
-    fn sweep(
-        c: *Canvas,
-        from: vk.VkDescriptorSet,
-        to: *Image,
-        step: [2]f32,
-        most: [2]f32,
-    ) !void {
-        const t = c.target;
-        const full = vk.VkRect2D{
+        const zero: [4]f32 = @splat(0);
+        var part = vk.VkRect2D{
             .offset = .{ .x = 0, .y = 0 },
             .extent = .{ .width = to.width, .height = to.height },
         };
-        const buffer = try t.draw(to, .{ 0, 0, 0, 0 }, full);
-        const d = &t.device.d;
-        var ext: [2]u32 = undefined;
-        for (&ext, [2]u32{ to.width, to.height }, most) |*e, lim, m| {
-            const end = std.math.clamp(m, 0, 1) * @as(f32, @floatFromInt(lim)) + 1.5;
-            e.* = @min(lim, @max(1, @as(u32, @intFromFloat(@ceil(end)))));
-        }
-        const cut = vk.VkRect2D{
-            .offset = .{ .x = 0, .y = 0 },
-            .extent = .{ .width = ext[0], .height = ext[1] },
-        };
-        d.vkCmdSetScissor(buffer, 0, 1, &cut);
-        const p = c.pipelines;
-        const values: pipes.Filter = .{
-            .destination = .{ -1, -1, 2, 2 },
-            .edge_width = @splat(0),
-            .edge_box = .{ 0, 0, 1, 1 },
-            .layer_box = .{ 0, 0, 1, 1 },
-            .filter_value = .{ 1, 1, 1, 0 },
-            .blur = .{ step[0], step[1], most[0], most[1] },
-        };
-        const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
-        d.vkCmdBindPipeline(buffer, graphics, try p.filter());
-        const filter = p.filter_layout;
-        d.vkCmdBindDescriptorSets(buffer, graphics, filter, 0, 1, &from, 0, null);
-        d.vkCmdPushConstants(buffer, filter, pipes.stages, 0, @sizeOf(pipes.Filter), &values);
-        d.vkCmdDraw(buffer, 4, 1, 0, 0);
-        t.drawn();
+        try sheets.aim(c, from, to, zero, part);
+        part.extent = sheets.extentOf(.{ to.width, to.height }, most);
+        const size = @Vector(2, f32){ @floatFromInt(to.width), @floatFromInt(to.height) };
+        try sheets.sweep(c, to, .{ .size = size, .cut = part, .step = step, .most = most });
+        c.target.drawn();
+        try c.target.move(to, read_layout);
     }
 
     pub fn run(
@@ -1343,7 +1307,7 @@ pub const Canvas = struct {
                 if (n.image == model.none) continue;
                 const own: ?zui.Clip = if (n.box()) |r| .{ .rect = r } else null;
                 const clip = c.edge(if (n.fade == null) s.clipped(at) else own);
-                try c.composite(pass, c.layers.items[n.image], n.blur, n.fade, .{ 1, 1 }, 1, clip);
+                try c.composite(pass, c.layers.items[n.image], 0, n.fade, .{ 1, 1 }, 1, clip);
                 try c.program(pass);
             },
             .backdrop => |at| {
@@ -1386,7 +1350,8 @@ pub const Canvas = struct {
                     };
                     try c.stock(&c.backdrop, shape);
                 }
-                c.backdrop.box = .{ ox + x0, oy + y0, @intCast(w), @intCast(h) };
+                const spot = @Vector(4, i32){ ox + x0, oy + y0, x1 - x0, y1 - y0 };
+                c.backdrop.box = @as(@Vector(4, f32), @floatFromInt(spot));
                 try t.move(pass.target, source_layout);
                 try t.move(&c.backdrop.image, write_layout);
                 const ls = targets.sublayers(0, 0, 1);
@@ -1408,9 +1373,7 @@ pub const Canvas = struct {
                 if (eff) |e| {
                     if (comptime features.needs_glass_pipeline) {
                         const span = c.backdrop.span();
-                        const at_px = [2]f32{
-                            @floatFromInt(c.backdrop.box[0]), @floatFromInt(c.backdrop.box[1]),
-                        };
+                        const at_px = [2]f32{ c.backdrop.box[0], c.backdrop.box[1] };
                         const size = [2]f32{ @floatFromInt(span[0]), @floatFromInt(span[1]) };
                         try glass.composite(c, pass, &c.backdrop, e, a, clip, .{ at_px, size });
                     }
@@ -1452,17 +1415,11 @@ pub const Canvas = struct {
         k: zui.Clip,
     ) !void {
         const lim = pass.viewport orelse [2]u32{ pass.target.width, pass.target.height };
-        const edges = [4]i32{
-            layer.box[0],
-            layer.box[1],
-            layer.box[0] + layer.box[2],
-            layer.box[1] + layer.box[3],
-        };
         var box: [4]i32 = undefined;
         for (lim, pass.view, pass.origin, 0..) |end, long, start, i| {
             const share = @as(f32, @floatFromInt(end)) / long;
-            const lo = (@as(f32, @floatFromInt(edges[i])) - start) * share;
-            const hi = (@as(f32, @floatFromInt(edges[i + 2])) - start) * share;
+            const lo = (layer.box[i] - start) * share;
+            const hi = (layer.box[i] + layer.box[i + 2] - start) * share;
             box[i] = @max(0, @as(i32, @intFromFloat(@floor(lo))));
             box[i + 2] = @min(@as(i32, @intFromFloat(@ceil(hi))), @as(i32, @intCast(end)));
         }
@@ -1472,11 +1429,16 @@ pub const Canvas = struct {
         const d = &c.target.device.d;
         const p = c.pipelines;
         const scale = c.size.scale;
-        const at = [2]f32{ @floatFromInt(layer.box[0]), @floatFromInt(layer.box[1]) };
-        const size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
+        var at = [2]f32{ layer.box[0], layer.box[1] };
+        var size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
+        const whole = layer.cell != null or at[1] == @floor(at[1]);
+        if (layer.cell) |cell| {
+            at[1] -= @floatFromInt(cell.sheet.top(cell.at) * layer.down);
+            size[1] = @floatFromInt(cell.sheet.tall.height * layer.down);
+        }
         const spread = blur * scale / 12 / size[1];
         const most = if (blur > 0) layer.limit(layer.soft) else [2]f32{ 0, 0 };
-        const values: pipes.Filter = .{
+        var values: pipes.Filter = .{
             .destination = .{
                 2 * (at[0] - pass.origin[0]) / pass.view[0] - 1,
                 2 * (at[1] - pass.origin[1]) / pass.view[1] - 1,
@@ -1494,9 +1456,15 @@ pub const Canvas = struct {
         const filter = p.filter_layout;
         const source = if (blur > 0) &layer.soft_set else &layer.set;
         d.vkCmdBindDescriptorSets(pass.buffer, graphics, filter, 0, 1, source, 0, null);
-        d.vkCmdPushConstants(pass.buffer, filter, pipes.stages, 0, @sizeOf(pipes.Filter), &values);
         d.vkCmdSetScissor(pass.buffer, 0, 1, &cut);
-        d.vkCmdDraw(pass.buffer, 4, 1, 0, 0);
+        const ways: []const f32 = if (whole) &.{1} else &.{ 1, -1 };
+        for (ways) |way| {
+            values.destination[3] *= way;
+            values.layer_box[3] *= way;
+            const bytes = @sizeOf(pipes.Filter);
+            d.vkCmdPushConstants(pass.buffer, filter, pipes.stages, 0, bytes, &values);
+            d.vkCmdDraw(pass.buffer, if (whole) 4 else 6, 1, 0, 0);
+        }
         d.vkCmdSetScissor(pass.buffer, 0, 1, &pass.area);
     }
 
@@ -1533,6 +1501,14 @@ fn bare(nodes: []const model.Node, at: usize) bool {
     return true;
 }
 
+fn drifts(nodes: []const model.Node, at: usize) bool {
+    for (nodes[at..], at..) |*n, index| {
+        if (index > at and (n.parent == model.none or n.parent < at)) break;
+        if (n.hasBackdrop() or (n.layered() and n.blur <= 0)) return false;
+    }
+    return true;
+}
+
 pub fn layered(scenes: []const Scene) usize {
     var count: usize = 0;
     for (scenes) |*s| {
@@ -1552,9 +1528,12 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         var scissors: [8]vk.VkRect2D = undefined;
         var sc_count: usize = 0;
         var push_view: [2]f32 = .{ 0, 0 };
+        var draws: usize = 0;
         fn begin(_: vk.VkCommandBuffer, _: [*c]const vk.VkRenderingInfo) callconv(.c) void {}
         fn finish(_: vk.VkCommandBuffer) callconv(.c) void {}
-        fn draw(_: vk.VkCommandBuffer, _: u32, _: u32, _: u32, _: u32) callconv(.c) void {}
+        fn draw(_: vk.VkCommandBuffer, _: u32, _: u32, _: u32, _: u32) callconv(.c) void {
+            draws += 1;
+        }
         fn view(
             _: vk.VkCommandBuffer,
             _: u32,
@@ -1725,6 +1704,8 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         try std.testing.expectEqual(@as(u32, 76), Mock.scissors[1].extent.height);
         try std.testing.expectEqual(@as(u32, @min(sz[0], 153)), Mock.scissors[3].extent.width);
         try std.testing.expectEqual(@as(u32, @min(sz[1], 77)), Mock.scissors[3].extent.height);
+        try std.testing.expectEqual(6, Mock.sc_count);
+        try std.testing.expectEqual(Mock.scissors[3].extent, Mock.scissors[5].extent);
         Mock.sc_count = 0;
         try c.composite(pass, c.layers.items[0], 24, null, .{ 1, 1 }, 1, clip);
         try std.testing.expectEqual(@as(usize, 2), Mock.sc_count);
@@ -1733,7 +1714,27 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         try std.testing.expectEqual(@as(u32, 606), Mock.scissors[0].extent.width);
         try std.testing.expectEqual(@as(u32, 303), Mock.scissors[0].extent.height);
         try std.testing.expectEqual(@as(u32, 3840), Mock.scissors[1].extent.width);
+        for ([_]f32{ 0, 0.5 }, [_]usize{ 1, 2 }, [_]u32{ 303, 304 }) |slip, draws, high| {
+            c.layers.items[0].box[1] = 1250 + slip;
+            Mock.sc_count = 0;
+            Mock.draws = 0;
+            try c.composite(pass, c.layers.items[0], 24, null, .{ 1, 1 }, 1, clip);
+            try std.testing.expectEqual(draws, Mock.draws);
+            try std.testing.expectEqual(@as(i32, 1250), Mock.scissors[0].offset.y);
+            try std.testing.expectEqual(high, Mock.scissors[0].extent.height);
+        }
     }
+    target.recording, target.whole, s.whole = .{ false, false, false };
+    s.damage.clearRetainingCapacity();
+    shown = c.frame(2 * epoch_limit_ns, @splat(0));
+    try std.testing.expect(!shown.drawn and !shown.more and s.fresh and s.moved);
+    try std.testing.expectEqual(2 * epoch_limit_ns, c.epoch_ns);
+    try std.testing.expect(c.still());
+    target.unread = 1;
+    try std.testing.expect(!c.still());
+    target.unread = 0;
+    c.damage(card);
+    try std.testing.expect(!c.still());
 }
 
 test "an empty fade group does not hide the item after it" {
@@ -1793,7 +1794,7 @@ test "a blurred group draws through its own layer" {
     try std.testing.expectEqual(0, out.items[0].layer);
     try std.testing.expectEqual(1, s.now.nodes.items[0].depth);
     try std.testing.expect(!s.keeps);
-    const box = [4]i32{ 0, 0, 100, 100 };
+    const box = [4]f32{ 0, 0, 100, 100 };
     const first = s.layerKey(0, box);
     try std.testing.expect(first != 0);
     s.begin();
@@ -1809,7 +1810,7 @@ test "a layer key holds while the group is still and changes with its content" {
     try b.open();
     defer b.close();
     const s = &b.scene;
-    const box = [4]i32{ 0, 0, 100, 100 };
+    const box = [4]f32{ 0, 0, 100, 100 };
     var keys: [4]u64 = undefined;
     for (&keys, [_]f32{ 0, 0, 4, 4 }, [_]f32{ 8, 8, 8, 4 }) |*key, x, blur| {
         s.begin();
@@ -1899,8 +1900,16 @@ test "a card that only moves keeps its layer key and a change of its pixels make
     const still = (Card{}).key(&c);
     try std.testing.expect(still != 0);
     const far: zui.Rect = .{ .x = -100, .y = -140, .w = 400, .h = 540 };
-    const moved = [_]Card{ .{ .at = .{ 33, 47.5 } }, .{ .rows = 3 }, .{ .view = far } };
+    const moved = [_]Card{
+        .{ .at = .{ 33, 47.5 } }, .{ .at = .{ 20, 40.25 } }, .{ .at = .{ 33, 47.3 } },
+        .{ .rows = 3 },           .{ .view = far },
+    };
     for (moved) |card| try std.testing.expectEqual(still, card.key(&c));
+    const boxes = [_][4]f32{ .{ 40, 80, 200, 120 }, .{ 40, 80.5, 200, 120 }, .{ 40, 0, 200, 100 } };
+    for (boxes, [_]f32{ 40, 40.25, -10.25 }) |box, top| {
+        _ = (Card{ .at = .{ 20, top } }).key(&c);
+        try std.testing.expectEqual(box, c.layerFit(s, 3).box);
+    }
     const low: zui.Rect = .{ .x = -100, .y = 70, .w = 400, .h = 330 };
     const changed = [_]Card{
         .{ .at = .{ 20.25, 40 } }, .{ .shift = 0.25 }, .{ .red = 0.5 }, .{ .view = low },
