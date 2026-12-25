@@ -17,8 +17,9 @@ const allocator = std.heap.c_allocator;
 pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
-const part_limit = 256 << 10;
+pub const part_limit = 256 << 10;
 const late_us = 1000;
+const laid_us = 100;
 pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
@@ -137,14 +138,27 @@ pub const Image = struct {
         const d = &device.d;
         const at = image.part orelse 0;
         try check(d.vkBindImageMemory(device.handle, image.handle, image.memory, at));
-        const view_info = vk.VkImageViewCreateInfo{
+        const range = subrange(0, image.levels, 0, image.layers);
+        image.view = try image.look(device, views[@intFromBool(array)], format, range);
+    }
+
+    pub fn look(
+        image: *const Image,
+        device: *Device,
+        kind: vk.VkImageViewType,
+        format: vk.VkFormat,
+        range: vk.VkImageSubresourceRange,
+    ) !vk.VkImageView {
+        const info = vk.VkImageViewCreateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = image.handle,
-            .viewType = views[@intFromBool(array)],
+            .viewType = kind,
             .format = format,
-            .subresourceRange = subrange(0, image.levels, 0, image.layers),
+            .subresourceRange = range,
         };
-        try check(d.vkCreateImageView(device.handle, &view_info, null, &image.view));
+        var view: vk.VkImageView = null;
+        try check(device.d.vkCreateImageView(device.handle, &info, null, &view));
+        return view;
     }
 
     pub fn destroy(self: *Image, device: *Device) void {
@@ -268,7 +282,7 @@ pub const Shot = struct {
 };
 
 const Laps = struct {
-    const Phase = enum { upload, commands, acquire, draw, submit, present, after };
+    const Phase = enum { upload, commands, acquire, draw, made, layers, submit, present, after };
     const phases = std.enums.values(Phase).len;
 
     from: [4]u64 = @splat(0),
@@ -304,9 +318,11 @@ const Laps = struct {
             all += one.*;
             one.* /= std.time.ns_per_us;
         }
-        if (all <= 2 * std.time.ns_per_ms) return;
-        const line = "slow send at {d} ns: upload, commands, acquire, draw, submit, " ++
-            "present, after it {any} us, pages in {any}, {d} sleeps, {d} times put off the CPU";
+        const laid = us[@backingInt(Phase.made)] + us[@backingInt(Phase.layers)];
+        if (all <= 2 * std.time.ns_per_ms and laid <= laid_us) return;
+        const line = "slow send at {d} ns: upload, commands, acquire, draw, made, layers, " ++
+            "submit, present, after it {any} us, pages in {any}, {d} sleeps, " ++
+            "{d} times put off the CPU";
         const slept, const off = .{ laps.from[2] -| laps.began[2], laps.from[3] -| laps.began[3] };
         log.info(line, .{ laps.from[0] -| all, us, laps.pages, slept, off });
     }
@@ -614,6 +630,7 @@ pub const Target = struct {
         self: *Target,
         shapes: []const Shape,
         usage: vk.VkImageUsageFlags,
+        limit: u64,
         out: []Image,
     ) !void {
         const device = self.device;
@@ -628,7 +645,7 @@ pub const Target = struct {
         var needs: vk.VkMemoryRequirements = undefined;
         for (shapes, out) |shape, *image| {
             needs = try image.form(device, shape, format, usage, .{});
-            if (needs.size > part_limit) {
+            if (needs.size > limit) {
                 image.memory = try device.allocate(needs, memory_kinds[1], null);
             } else if (!try self.place(image, needs)) {
                 total = std.mem.alignForward(u64, total, needs.alignment) + needs.size;
@@ -640,12 +657,12 @@ pub const Target = struct {
             const memory = try device.allocate(needs, memory_kinds[1], null);
             self.blocks.appendAssumeCapacity(.{ .memory = memory, .size = total });
         }
-        for (out) |*image| {
+        for (shapes, out) |shape, *image| {
             if (image.memory == null) {
                 d.vkGetImageMemoryRequirements(device.handle, image.handle, &needs);
                 if (!try self.place(image, needs)) return error.VulkanFailed;
             }
-            try image.bind(device, format, false);
+            try image.bind(device, format, shape.array);
         }
     }
 

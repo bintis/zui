@@ -410,6 +410,7 @@ test "memory adds the bytes of each kind of allocation" {
     c.atlas.held = @splat(empty);
     c.stores = @splat(.{});
     c.layers = .empty;
+    c.sheets = .empty;
     c.backdrop = .{};
     c.glass = .{};
     c.backdrop.image.footprint = 10;
@@ -1155,9 +1156,9 @@ test "a changed route row at scale 2 damages its own device pixels only" {
     try expectHeld(&target, &.{.{ 24, 656, 416, 68 }});
 }
 
-const Commands = struct {
-    var log: [64]u8 = undefined;
-    var count: usize = 0;
+pub const Commands = struct {
+    pub var log: [64]u8 = undefined;
+    pub var count: usize = 0;
     var blit: vk.VkImageBlit = undefined;
     var scissor: vk.VkRect2D = undefined;
     var firsts: [32]u32 = undefined;
@@ -1251,7 +1252,7 @@ const Commands = struct {
 
 const Pane = struct { rect: zui.Rect, value: zui.Glass };
 
-const Bed = struct {
+pub const Bed = struct {
     device: gpu.Device,
     target: targets.Target,
     pipelines: pipes.Pipelines,
@@ -1489,12 +1490,12 @@ test "a rest frees the stores that no node uses and without glass the buffer too
     try std.testing.expect(c.glass.buffer.handle == null);
 }
 
-const Refit = struct {
-    var made: u32 = 0;
+pub const Refit = struct {
+    pub var made: u32 = 0;
     var copied: u32 = 0;
-    var freed: u32 = 0;
+    pub var freed: u32 = 0;
     var bytes: u64 = 0;
-    var grants: usize = 0;
+    pub var grants: usize = 0;
 
     fn image(
         _: vk.VkDevice,
@@ -1643,6 +1644,8 @@ const Refit = struct {
         for (b.target.blocks.items) |*block| block.parts.deinit(std.heap.c_allocator);
         b.target.blocks.deinit(std.heap.c_allocator);
         b.c.layers.deinit(b.c.gpa);
+        for (b.c.sheets.items) |sheet| b.c.gpa.destroy(sheet);
+        b.c.sheets.deinit(b.c.gpa);
         b.close();
     }
 
@@ -1745,7 +1748,8 @@ test "new layer images share one block and a free part is used before a new bloc
     const t = &b.target;
     const small: targets.Shape = .{ .width = 40, .height = 20 };
     var first: [4]Image = undefined;
-    try t.stock(&.{ small, small, small, small }, 0, &first);
+    const limit = targets.part_limit;
+    try t.stock(&.{ small, small, small, small }, 0, limit, &first);
     try std.testing.expectEqual(1, Refit.grants);
     for (first, [_]u64{ 0, 3200, 6400, 9600 }) |image, at| {
         try std.testing.expectEqual(at, image.part.?);
@@ -1753,18 +1757,18 @@ test "new layer images share one block and a free part is used before a new bloc
     t.destroy(.{ .image = first[1] });
     try std.testing.expectEqual(3200, t.blocks.items[0].spare());
     var next: [1]Image = undefined;
-    try t.stock(&.{small}, 0, &next);
+    try t.stock(&.{small}, 0, limit, &next);
     try std.testing.expectEqual(1, Refit.grants);
     try std.testing.expectEqual(3200, next[0].part.?);
     for ([_]Image{ first[0], next[0], first[2], first[3] }) |image| t.destroy(.{ .image = image });
     try std.testing.expectEqual(0, t.blocks.items.len);
-    try t.stock(&.{.{ .width = 512, .height = 256 }}, 0, &next);
+    try t.stock(&.{.{ .width = 512, .height = 256 }}, 0, limit, &next);
     try std.testing.expectEqual(2, Refit.grants);
     try std.testing.expect(next[0].part == null and t.blocks.items.len == 0);
     t.destroy(.{ .image = next[0] });
 }
 
-const Loads = struct {
+pub const Loads = struct {
     var staging: []u8 = &.{};
     var copies: u32 = 0;
     var taken: [1]exporting.Buffer = .{.{ .held = true }};
@@ -1797,7 +1801,7 @@ const Loads = struct {
         _: [*c]const vk.VkBufferCopy,
     ) callconv(.c) void {}
 
-    fn open(b: *Bed) !void {
+    pub fn open(b: *Bed) !void {
         try Refit.open(b, 400, 100);
         errdefer Refit.close(b);
         staging = try std.testing.allocator.alloc(u8, 4 << 20);
@@ -1815,7 +1819,7 @@ const Loads = struct {
         b.atlas.textures.limits = .{ 3 << 23, 1 << 24 };
     }
 
-    fn close(b: *Bed) void {
+    pub fn close(b: *Bed) void {
         for (&b.c.transforms, &b.c.motions) |*transforms, *motions| {
             transforms.deinit(b.c.gpa);
             motions.deinit(b.c.gpa);
@@ -1995,7 +1999,7 @@ test "an empty blur group makes no layer, and all filled groups get theirs in on
     const s = b.c.scene(0);
     const fill: zui.Fill = .{ .color = @splat(1) };
     var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
-    for ([_]usize{ 0, 3, 3 }, [_]u32{ 0, 6, 6 }, [_]usize{ 0, 1, 1 }) |filled, made, grants| {
+    for ([_]usize{ 0, 3, 3 }, [_]u32{ 0, 2, 2 }, [_]usize{ 0, 1, 1 }) |filled, made, grants| {
         s.begin();
         for ([_]f32{ 0, 100, 200 }, 0..) |x, at| {
             const rect: zui.Rect = .{ .x = x, .w = 80, .h = 40 };
