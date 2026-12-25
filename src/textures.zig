@@ -236,6 +236,7 @@ pub const Textures = struct {
         var entries = t.pictures.iterator();
         while (entries.next()) |e| {
             const p = e.value_ptr;
+            if (p.used >= least) continue;
             const held = t.slots[p.texture].class;
             if (!isBucketPicture(held) or large(held) != large(class)) continue;
             if (limit == pinned_rank and held != class) continue;
