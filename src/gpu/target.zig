@@ -89,7 +89,7 @@ pub const Image = struct {
         const needs = try image.form(device, shape, format, usage, extra);
         errdefer d.vkDestroyImage(device.handle, image.handle, null);
         image.memory = try device.allocate(needs, memory_kinds[1], extra.memory);
-        errdefer d.vkFreeMemory(device.handle, image.memory, null);
+        errdefer device.freeMemory(image.memory);
         try image.bind(device, format, shape.array);
         const took_us = (clock() - from_ns) / std.time.ns_per_us;
         const values = .{ shape.width, shape.height, shape.layers, format, took_us };
@@ -165,7 +165,7 @@ pub const Image = struct {
         if (self.view != null) device.d.vkDestroyImageView(device.handle, self.view, null);
         if (self.memory != null) {
             device.d.vkDestroyImage(device.handle, self.handle, null);
-            if (self.part == null) device.d.vkFreeMemory(device.handle, self.memory, null);
+            if (self.part == null) device.freeMemory(self.memory);
         }
         self.* = .{};
     }
@@ -219,7 +219,7 @@ pub const Buffer = struct {
         d.vkGetBufferMemoryRequirements(device.handle, buffer.handle, &needs);
         buffer.footprint = needs.size;
         buffer.memory = try device.allocate(needs, memory_kinds[@intFromBool(local)], null);
-        errdefer d.vkFreeMemory(device.handle, buffer.memory, null);
+        errdefer device.freeMemory(buffer.memory);
         try check(d.vkBindBufferMemory(device.handle, buffer.handle, buffer.memory, 0));
         if (local) return buffer;
         var mapped: ?*anyopaque = null;
@@ -231,7 +231,7 @@ pub const Buffer = struct {
     pub fn destroy(self: *Buffer, device: *Device) void {
         if (self.handle == null) return;
         device.d.vkDestroyBuffer(device.handle, self.handle, null);
-        device.d.vkFreeMemory(device.handle, self.memory, null);
+        device.freeMemory(self.memory);
         self.* = .{};
     }
 };
@@ -568,7 +568,7 @@ pub const Target = struct {
         d.vkDestroyQueryPool(device.handle, self.timer, null);
         if (self.exports.len == 0) self.canvas.destroy(device);
         for (self.blocks.items) |*block| {
-            d.vkFreeMemory(device.handle, block.memory, null);
+            device.freeMemory(block.memory);
             block.parts.deinit(allocator);
         }
         self.blocks.deinit(allocator);
@@ -686,7 +686,7 @@ pub const Target = struct {
         if (parts.items.len > 0) return;
         parts.deinit(allocator);
         _ = self.blocks.swapRemove(index);
-        self.device.d.vkFreeMemory(self.device.handle, image.memory, null);
+        self.device.freeMemory(image.memory);
     }
 
     pub fn hold(self: *Target, count: usize) !void {
