@@ -51,6 +51,7 @@ pub const ExportCalls = struct {
     vkGetImageSubresourceLayout: Pfn("GetImageSubresourceLayout"),
 };
 const maintenance1 = "VK_KHR_swapchain_maintenance1";
+const global_priority = "VK_KHR_global_priority";
 const exports = [_][:0]const u8{
     "VK_EXT_image_drm_format_modifier",
     "VK_EXT_external_memory_dma_buf",
@@ -364,6 +365,7 @@ pub const Device = struct {
             "VK_KHR_portability_subset",
             "VK_EXT_calibrated_timestamps",
             maintenance1,
+            global_priority,
         };
         for (optional) |name| {
             if (!has(known, name)) continue;
@@ -415,6 +417,7 @@ pub const Device = struct {
             family,
             &offered,
             swapchain_maintained,
+            has(known, global_priority),
             rendering,
             extensions[0..extension_count],
             host,
@@ -624,6 +627,7 @@ fn createDevice(
     family: u32,
     offered: *const vk.VkPhysicalDeviceFeatures,
     swapchain_maintained: bool,
+    urgent: bool,
     rendering: Rendering,
     extensions: []const [*c]const u8,
     host: ?*const vk.VkAllocationCallbacks,
@@ -632,8 +636,13 @@ fn createDevice(
         .textureCompressionBC = offered.textureCompressionBC,
     };
     const priority: f32 = 1;
-    const queue_info = vk.VkDeviceQueueCreateInfo{
+    const high = vk.VkDeviceQueueGlobalPriorityCreateInfoKHR{
+        .sType = vk.VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR,
+        .globalPriority = vk.VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR,
+    };
+    var queue_info = vk.VkDeviceQueueCreateInfo{
         .sType = vk.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .pNext = if (urgent) &high else null,
         .queueFamilyIndex = family,
         .queueCount = 1,
         .pQueuePriorities = &priority,
@@ -662,6 +671,14 @@ fn createDevice(
         .pEnabledFeatures = &features,
     };
     var handle: vk.VkDevice = null;
+    if (urgent) {
+        const from_ns = clock();
+        const answer = i.vkCreateDevice(physical, &device_info, host, &handle);
+        const took_us = (clock() - from_ns) / std.time.ns_per_us;
+        log.info("high GPU priority: VkResult {d} in {d} us", .{ answer, took_us });
+        if (answer == vk.VK_SUCCESS) return handle;
+        queue_info.pNext = null;
+    }
     try check(i.vkCreateDevice(physical, &device_info, host, &handle));
     return handle;
 }
