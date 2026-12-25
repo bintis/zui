@@ -55,6 +55,7 @@ const Chunk = struct { bounds: Rect, group: u16 };
 
 const Going = struct {
     slot: u32, order: u32, from: Instance, to: Instance, track: motion.Track, area: Rect,
+    runs: bool,
 };
 
 fn earlier(_: void, a: Eased, b: Eased) bool {
@@ -248,11 +249,12 @@ pub const Scene = struct {
             e.to = s.now.instances.items[e.slot];
             const found = lower(Eased, old, e.tag) + (at - lower(Eased, list, e.tag));
             if (found >= old.len or old[found].tag != e.tag) continue;
-            var from = old[found].to;
+            var from = old[found].to; var runs = false;
             const going = s.going.items;
             while (cursor < going.len and going[cursor].order < found) cursor += 1;
             if (cursor < going.len and going[cursor].order == found) {
                 from = blend(going[cursor], s.now_ns);
+                runs = going[cursor].track.start_ns < s.now_ns;
             }
             const to = e.to;
             const plain = (from.flags | to.flags) & flag_gradient == 0;
@@ -265,7 +267,7 @@ pub const Scene = struct {
             const world = s.now.node(entry.group).world;
             const before = s.reach(from.kind, asRect(from.rect), from.soft, world);
             const going_now: Going = .{
-                .slot = e.slot, .order = @intCast(at), .from = from, .to = to,
+                .slot = e.slot, .order = @intCast(at), .from = from, .to = to, .runs = runs,
                 .area = join(before, entry.bounds),
                 .track = .{
                     .curve = e.ease.curve, .start_ns = s.now_ns,

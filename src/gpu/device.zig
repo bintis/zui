@@ -6,6 +6,7 @@ const vk = @import("vulkan");
 const system = @import("window_system.zig");
 const Pipelines = @import("pipelines.zig").Pipelines;
 const pipeline_cache = @import("pipeline_cache.zig");
+const clock = @import("target.zig").clock;
 
 pub const color_format: vk.VkFormat =
     if (system.android) vk.VK_FORMAT_R8G8B8A8_UNORM else vk.VK_FORMAT_B8G8R8A8_UNORM;
@@ -514,8 +515,19 @@ pub const Device = struct {
             .memoryTypeIndex = index,
         };
         var memory: vk.VkDeviceMemory = null;
+        const from_ns = clock();
         try check(self.d.vkAllocateMemory(self.handle, &info, null, &memory));
+        const took_us = (clock() - from_ns) / std.time.ns_per_us;
+        const line = "gpu memory of {d} KiB taken at {d} ns in {d} us";
+        log.info(line, .{ needs.size >> 10, from_ns, took_us });
         return memory;
+    }
+
+    pub fn freeMemory(self: *const Device, memory: vk.VkDeviceMemory) void {
+        const from_ns = clock();
+        self.d.vkFreeMemory(self.handle, memory, null);
+        const took_us = (clock() - from_ns) / std.time.ns_per_us;
+        log.info("gpu memory given back at {d} ns in {d} us", .{ from_ns, took_us });
     }
 };
 
