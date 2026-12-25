@@ -42,6 +42,7 @@ pub const Filter = extern struct {
     layer_box: [4]f32,
     filter_value: [4]f32,
     blur: [4]f32 = @splat(0),
+    grain: f32 = 0,
 };
 
 pub const Pipelines = struct {

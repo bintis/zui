@@ -10,10 +10,15 @@ layout(push_constant) uniform Filter {
     vec4 layer_box;
     vec4 filter_value;
     vec4 blur;
+    float grain;
 };
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 result;
+vec3 spread() {
+    vec3 at = dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)) + vec3(0.0, 0.4, 0.8);
+    return fract(52.9829189 * fract(at)) - 0.5;
+}
 vec4 soft() {
     vec4 sum = vec4(0.0);
     float total = 0.0;
@@ -27,6 +32,7 @@ vec4 soft() {
 
 void main() {
     vec4 c = blur.x + blur.y > 0.0 ? soft() : texture(tex, uv);
+    c.rgb += spread() * grain;
     float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
     c.rgb = clamp(mix(vec3(l), c.rgb, filter_value.x) * filter_value.y, vec3(0.0), vec3(c.a));
     vec2 p = layer_box.xy + uv * layer_box.zw;

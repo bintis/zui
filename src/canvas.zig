@@ -26,6 +26,7 @@ const quiet_share = 4;
 const busy_share = 8;
 const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
 const store_step = 256 / 32;
+const grain = 0.99 / 255.0;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
 const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1272,7 +1273,13 @@ pub const Canvas = struct {
         try sheets.aim(c, from, to, zero, part);
         part.extent = sheets.extentOf(.{ to.width, to.height }, most);
         const size = @Vector(2, f32){ @floatFromInt(to.width), @floatFromInt(to.height) };
-        try sheets.sweep(c, to, .{ .size = size, .cut = part, .step = step, .most = most });
+        try sheets.sweep(c, to, .{
+            .size = size,
+            .cut = part,
+            .step = step,
+            .most = most,
+            .grain = grain,
+        });
         c.target.drawn();
         try c.target.move(to, read_layout);
     }
@@ -1529,6 +1536,7 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         var sc_count: usize = 0;
         var push_view: [2]f32 = .{ 0, 0 };
         var draws: usize = 0;
+        var grains: usize = 0;
         fn begin(_: vk.VkCommandBuffer, _: [*c]const vk.VkRenderingInfo) callconv(.c) void {}
         fn finish(_: vk.VkCommandBuffer) callconv(.c) void {}
         fn draw(_: vk.VkCommandBuffer, _: u32, _: u32, _: u32, _: u32) callconv(.c) void {
@@ -1580,6 +1588,9 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
                 const p: *const pipes.Push = @ptrCast(@alignCast(data.?));
                 push_view = p.view;
                 paint_vp = vp;
+            } else if (size == @sizeOf(pipes.Filter)) {
+                const f: *const pipes.Filter = @ptrCast(@alignCast(data.?));
+                grains += @intFromBool(f.grain == grain);
             }
         }
         fn barrier(
@@ -1694,6 +1705,7 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         };
         c.layers.items[0] = .{ .image = img, .soft = img, .want = 1 };
         Mock.sc_count = 0;
+        Mock.grains = 0;
         Mock.push_view = .{ 0, 0 };
         Mock.paint_vp = .{ .x = 0, .y = 0, .width = 0, .height = 0, .minDepth = 0, .maxDepth = 1 };
         try c.paintLayers(&.{}, &shown);
@@ -1705,6 +1717,7 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         try std.testing.expectEqual(@as(u32, @min(sz[0], 153)), Mock.scissors[3].extent.width);
         try std.testing.expectEqual(@as(u32, @min(sz[1], 77)), Mock.scissors[3].extent.height);
         try std.testing.expectEqual(6, Mock.sc_count);
+        try std.testing.expectEqual(2, Mock.grains);
         try std.testing.expectEqual(Mock.scissors[3].extent, Mock.scissors[5].extent);
         Mock.sc_count = 0;
         try c.composite(pass, c.layers.items[0], 24, null, .{ 1, 1 }, 1, clip);
