@@ -1625,6 +1625,7 @@ pub const Refit = struct {
         d.vkQueueSubmit = &submitted;
         d.vkWaitForFences = &waiting;
         b.device.queue = null;
+        b.device.max_image_dim = 4096;
         b.device.pipelines = &b.pipelines;
         b.pipelines.filter_pipeline = @ptrFromInt(8);
         b.device.memory.memoryTypeCount = 1;

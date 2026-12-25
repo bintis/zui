@@ -142,7 +142,7 @@ pub const Image = struct {
         image.view = try image.look(device, views[@intFromBool(array)], format, range);
     }
 
-    pub fn look(
+    fn look(
         image: *const Image,
         device: *Device,
         kind: vk.VkImageViewType,

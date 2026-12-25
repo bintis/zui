@@ -28,7 +28,7 @@ const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
 const store_step = 256 / 32;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
-pub const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 const source_layout = targets.source_layout;
 const copy_usage = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 const store_usage = vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | copy_usage;
@@ -1264,52 +1264,17 @@ pub const Canvas = struct {
         step: [2]f32,
         most: [2]f32,
     ) !void {
-        try c.sweep(from, to, step, most, .{ 0, 1 }, .{ 0, 1 });
+        const zero: [4]f32 = @splat(0);
+        var part = vk.VkRect2D{
+            .offset = .{ .x = 0, .y = 0 },
+            .extent = .{ .width = to.width, .height = to.height },
+        };
+        try sheets.aim(c, from, to, zero, part);
+        part.extent = sheets.extentOf(.{ to.width, to.height }, most);
+        const size = @Vector(2, f32){ @floatFromInt(to.width), @floatFromInt(to.height) };
+        try sheets.sweep(c, to, .{ .size = size, .cut = part, .step = step, .most = most });
+        c.target.drawn();
         try c.target.move(to, read_layout);
-    }
-
-    pub fn sweep(
-        c: *Canvas,
-        from: vk.VkDescriptorSet,
-        to: *Image,
-        step: [2]f32,
-        most: [2]f32,
-        row: [2]f32,
-        seat: [2]u32,
-    ) !void {
-        const t = c.target;
-        const size = [2]u32{ to.width, to.height / seat[1] };
-        var cut = vk.VkRect2D{
-            .offset = .{ .x = 0, .y = @intCast(seat[0] * size[1]) },
-            .extent = .{ .width = size[0], .height = size[1] },
-        };
-        const buffer = try t.draw(to, .{ 0, 0, 0, 0 }, cut);
-        const d = &t.device.d;
-        var ext: [2]u32 = undefined;
-        for (&ext, size, most) |*e, lim, m| {
-            const end = std.math.clamp(m, 0, 1) * @as(f32, @floatFromInt(lim)) + 1.5;
-            e.* = @min(lim, @max(1, @as(u32, @intFromFloat(@ceil(end)))));
-        }
-        cut.extent = .{ .width = ext[0], .height = ext[1] };
-        d.vkCmdSetScissor(buffer, 0, 1, &cut);
-        const p = c.pipelines;
-        const at: f32 = @floatFromInt(seat[0]);
-        const rows: f32 = @floatFromInt(seat[1]);
-        const values: pipes.Filter = .{
-            .destination = .{ -1, 2 * (at - row[0]) / rows - 1, 2, 2 * row[1] / rows },
-            .edge_width = @splat(0),
-            .edge_box = .{ 0, 0, 1, 1 },
-            .layer_box = .{ 0, 0, 1, 1 },
-            .filter_value = .{ 1, 1, 1, 0 },
-            .blur = .{ step[0], step[1], most[0], (row[0] + most[1]) / row[1] },
-        };
-        const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
-        d.vkCmdBindPipeline(buffer, graphics, try p.filter());
-        const filter = p.filter_layout;
-        d.vkCmdBindDescriptorSets(buffer, graphics, filter, 0, 1, &from, 0, null);
-        d.vkCmdPushConstants(buffer, filter, pipes.stages, 0, @sizeOf(pipes.Filter), &values);
-        d.vkCmdDraw(buffer, 4, 1, 0, 0);
-        t.drawn();
     }
 
     pub fn run(
@@ -1464,8 +1429,13 @@ pub const Canvas = struct {
         const d = &c.target.device.d;
         const p = c.pipelines;
         const scale = c.size.scale;
-        const at = [2]f32{ layer.box[0], layer.box[1] };
-        const size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
+        var at = [2]f32{ layer.box[0], layer.box[1] };
+        var size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
+        const whole = layer.cell != null or at[1] == @floor(at[1]);
+        if (layer.cell) |cell| {
+            at[1] -= @floatFromInt(cell.sheet.top(cell.at) * layer.down);
+            size[1] = @floatFromInt(cell.sheet.tall.height * layer.down);
+        }
         const spread = blur * scale / 12 / size[1];
         const most = if (blur > 0) layer.limit(layer.soft) else [2]f32{ 0, 0 };
         var values: pipes.Filter = .{
@@ -1484,11 +1454,9 @@ pub const Canvas = struct {
         const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
         d.vkCmdBindPipeline(pass.buffer, graphics, try p.filter());
         const filter = p.filter_layout;
-        const soft = blur > 0 or layer.cell != null;
-        const source = if (soft) &layer.soft_set else &layer.set;
+        const source = if (blur > 0) &layer.soft_set else &layer.set;
         d.vkCmdBindDescriptorSets(pass.buffer, graphics, filter, 0, 1, source, 0, null);
         d.vkCmdSetScissor(pass.buffer, 0, 1, &cut);
-        const whole = at[1] == @floor(at[1]);
         const ways: []const f32 = if (whole) &.{1} else &.{ 1, -1 };
         for (ways) |way| {
             values.destination[3] *= way;
