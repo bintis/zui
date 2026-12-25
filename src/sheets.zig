@@ -346,7 +346,7 @@ test "blurred groups share two images and one paint pass, and later content make
     const s = c.scene(0);
     var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
     const composed = "bddddde";
-    const painted = composed ++ ("bde" ** 10) ++ composed;
+    const painted = composed ++ "bdebdebdebdebdebdebdebdebdebde" ++ composed;
     for ([_]f32{ 1, 1, 0.5 }, [_][]const u8{ painted, composed, painted }) |red, passes| {
         const fill: zui.Fill = .{ .color = .{ red, 0, 0, 1 } };
         s.begin();
