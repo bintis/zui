@@ -208,7 +208,6 @@ pub const Device = struct {
     handle: vk.VkDevice,
     queue: vk.VkQueue,
     family: u32,
-    rank: []const u8,
     memory: vk.VkPhysicalDeviceMemoryProperties,
     present_regions: bool,
     compressed: bool,
@@ -364,14 +363,10 @@ pub const Device = struct {
             "VK_KHR_incremental_present",
             "VK_KHR_portability_subset",
             "VK_EXT_calibrated_timestamps",
-            "VK_KHR_global_priority",
-            "VK_EXT_global_priority",
             maintenance1,
         };
-        const urgent = mayRank();
         for (optional) |name| {
             if (!has(known, name)) continue;
-            if (!urgent and std.mem.endsWith(u8, name, "_global_priority")) continue;
             if (!swapchain_maintained and std.mem.eql(u8, name, maintenance1)) continue;
             extensions[extension_count] = name;
             extension_count += 1;
@@ -414,7 +409,7 @@ pub const Device = struct {
         var offered: vk.VkPhysicalDeviceFeatures = undefined;
         i.vkGetPhysicalDeviceFeatures(physical, &offered);
         const capabilities_call = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
-        const handle, const rank = try createDevice(
+        const handle = try createDevice(
             &i,
             physical,
             family,
@@ -448,7 +443,6 @@ pub const Device = struct {
             .handle = handle,
             .queue = null,
             .family = family,
-            .rank = rank,
             .memory = undefined,
             .present_regions = regions,
             .compressed = offered.textureCompressionBC != 0,
@@ -624,15 +618,6 @@ fn deviceCall(lookup: DeviceLookup, name: [:0]const u8) vk.PFN_vkVoidFunction {
     return lookup.get(lookup.handle, name.ptr);
 }
 
-fn mayRank() bool {
-    if (builtin.os.tag != .linux or system.android) return true;
-    const linux = std.os.linux;
-    var header: linux.cap_user_header_t = .{ .version = 0x20080522, .pid = 0 };
-    var sets: [2]linux.cap_user_data_t = undefined;
-    if (linux.errno(linux.capget(&header, &sets[0])) != .SUCCESS) return false;
-    return sets[0].effective & (1 << linux.CAP.SYS_NICE) != 0;
-}
-
 fn createDevice(
     i: *const InstanceCalls,
     physical: vk.VkPhysicalDevice,
@@ -642,21 +627,13 @@ fn createDevice(
     rendering: Rendering,
     extensions: []const [*c]const u8,
     host: ?*const vk.VkAllocationCallbacks,
-) !struct { vk.VkDevice, []const u8 } {
+) !vk.VkDevice {
     const features = vk.VkPhysicalDeviceFeatures{
         .textureCompressionBC = offered.textureCompressionBC,
     };
     const priority: f32 = 1;
-    const urgent = vk.VkDeviceQueueGlobalPriorityCreateInfoKHR{
-        .sType = vk.VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR,
-        .globalPriority = vk.VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR,
-    };
-    const ranked = for (extensions) |name| {
-        if (std.mem.endsWith(u8, std.mem.span(name), "_global_priority")) break true;
-    } else false;
-    var queue_info = vk.VkDeviceQueueCreateInfo{
+    const queue_info = vk.VkDeviceQueueCreateInfo{
         .sType = vk.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .pNext = if (ranked) &urgent else null,
         .queueFamilyIndex = family,
         .queueCount = 1,
         .pQueuePriorities = &priority,
@@ -685,16 +662,8 @@ fn createDevice(
         .pEnabledFeatures = &features,
     };
     var handle: vk.VkDevice = null;
-    var answer = i.vkCreateDevice(physical, &device_info, host, &handle);
-    log.info("gpu queue: high priority asked {}, answer {d}", .{ ranked, answer });
-    const lowered = ranked and (answer == vk.VK_ERROR_NOT_PERMITTED_KHR or
-        answer == vk.VK_ERROR_INITIALIZATION_FAILED);
-    if (lowered) {
-        queue_info.pNext = null;
-        answer = i.vkCreateDevice(physical, &device_info, host, &handle);
-    }
-    try check(answer);
-    return .{ handle, if (ranked and !lowered) "high" else "medium" };
+    try check(i.vkCreateDevice(physical, &device_info, host, &handle));
+    return handle;
 }
 
 fn drawFamily(
@@ -744,40 +713,6 @@ test "an Android device presents with no present regions and other platforms kee
     try std.testing.expect(!presentRegions(&known, true));
     try std.testing.expect(presentRegions(&known, false));
     try std.testing.expect(!presentRegions(&extensionList(&.{"VK_KHR_swapchain"}), false));
-}
-
-test "a device asks for a high queue priority and opens without it when that is denied" {
-    const Fake = struct {
-        var answer: vk.VkResult = vk.VK_SUCCESS;
-        var calls: usize = 0;
-        fn create(
-            _: vk.VkPhysicalDevice,
-            info: [*c]const vk.VkDeviceCreateInfo,
-            _: [*c]const vk.VkAllocationCallbacks,
-            _: [*c]vk.VkDevice,
-        ) callconv(.c) vk.VkResult {
-            calls += 1;
-            const asks = info.*.pQueueCreateInfos.*.pNext != null;
-            return if (asks) answer else vk.VK_SUCCESS;
-        }
-    };
-    var i: InstanceCalls = undefined;
-    i.vkCreateDevice = &Fake.create;
-    const offered = std.mem.zeroes(vk.VkPhysicalDeviceFeatures);
-    const names = [_][*c]const u8{ "VK_KHR_swapchain", "VK_KHR_global_priority" };
-    const answers = [_]vk.VkResult{
-        vk.VK_SUCCESS,
-        vk.VK_ERROR_NOT_PERMITTED_KHR,
-        vk.VK_ERROR_INITIALIZATION_FAILED,
-    };
-    const ranks = [_][]const u8{ "high", "medium", "medium" };
-    for (answers, ranks, [_]usize{ 1, 2, 2 }) |answer, rank, calls| {
-        Fake.answer = answer;
-        Fake.calls = 0;
-        const opened = try createDevice(&i, null, 0, &offered, false, .{}, &names, null);
-        try std.testing.expectEqualStrings(rank, opened[1]);
-        try std.testing.expectEqual(calls, Fake.calls);
-    }
 }
 
 test "a Vulkan 1.3 device uses core dynamic rendering and enables no extension for it" {
