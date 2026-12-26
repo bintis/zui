@@ -27,6 +27,8 @@ const Sweep = struct {
     cut: vk.VkRect2D,
     step: [2]f32,
     most: [2]f32,
+    spot: [4]f32,
+    source: [4]f32 = .{ 0, 0, 1, 1 },
     ways: []const f32 = &.{1},
     grain: f32 = 0,
 };
@@ -320,8 +322,9 @@ pub fn sweep(c: *Canvas, to: *const Image, s: Sweep) !void {
         const values: pipes.Filter = .{
             .destination = .{ low[0], low[1], size[0], size[1] * way },
             .edge_width = @splat(0),
-            .edge_box = .{ -1, -1, 4, 4 },
-            .layer_box = .{ 0, 0, 1, 1 },
+            .edge_box = .{ -1e6, -1e6, 2e6, 2e6 },
+            .spot = s.spot,
+            .source = s.source,
             .filter_value = .{ 1, 1, 1, 0 },
             .blur = .{ s.step[0], s.step[1], s.most[0], s.most[1] },
             .grain = s.grain,
@@ -378,7 +381,11 @@ fn blur(c: *Canvas, sheet: *Sheet, jobs: []const ?Job, first: u32, down: bool) !
             .size = whole,
             .cut = part,
             .step = if (down) .{ 0, step / span[1] } else .{ step / span[0], 0 },
-            .most = (source + @as(V, most) * size) / whole,
+            .most = most,
+            .spot = .{ seat[0], seat[1], 1 / size[0], 1 / size[1] },
+            .source = .{
+                source[0] / whole[0], source[1] / whole[1], size[0] / whole[0], size[1] / whole[1],
+            },
             .ways = if (down) &.{ 1, -1 } else &.{1},
         });
     }
@@ -387,7 +394,7 @@ fn blur(c: *Canvas, sheet: *Sheet, jobs: []const ?Job, first: u32, down: bool) !
 }
 
 const Seen = struct {
-    var sweeps: [2][2 * most_cells][5]f32 = undefined;
+    var sweeps: [2][2 * most_cells][7]f32 = undefined;
     var counts: [2]usize = @splat(0);
     var low: f32 = 0;
 
@@ -404,13 +411,14 @@ const Seen = struct {
         if (f.blur[0] + f.blur[1] == 0) return;
         const way = @intFromBool(f.blur[0] == 0);
         const d = &f.destination;
-        sweeps[way][counts[way]] = .{ d[0], d[1], d[3], f.blur[2], f.blur[3] };
+        const places = .{ f.spot[way], f.source[1 - way] };
+        sweeps[way][counts[way]] = .{ d[0], d[1], d[3], f.blur[2], f.blur[3] } ++ places;
         counts[way] += 1;
     }
     fn view(_: vk.VkCommandBuffer, _: u32, _: u32, all: [*c]const vk.VkViewport) callconv(.c) void {
         low = @max(low, all[0].y);
     }
-    fn expect(want: [5]f32, got: [5]f32) !void {
+    fn expect(want: [7]f32, got: [7]f32) !void {
         for (want, got) |a, b| try std.testing.expectApproxEqAbs(a, b, 1e-4);
     }
 };
@@ -459,13 +467,16 @@ test "blurred groups share two images and three passes, and later content makes 
         for (Seen.sweeps[0][0..count], 5 - count..) |row, at| {
             const x: f32 = @floatFromInt(at);
             const y = x * 22 + 1;
-            try Seen.expect(.{ x / 3 - 1, -y / 10 - 1, 13.2, 5.5 / 6.0, (y + 19.5) / 132 }, row);
+            const seat = [2]f32{ x * 6, y / 132 };
+            const span = [5]f32{ x / 3 - 1, -y / 10 - 1, 13.2, 5.5 / 6.0, 0.975 };
+            try Seen.expect(span ++ seat, row);
         }
         for (Seen.sweeps[1][0 .. 2 * count], 0..) |row, index| {
             const x: f32 = @floatFromInt(5 - count + index / 2);
             const long: f32 = if (index % 2 == 0) 20.0 / 66.0 else -20.0 / 66.0;
-            const y = (x * 22 + 1) / 66 - 1;
-            try Seen.expect(.{ -1 - 2 * x, y, long, (x * 6 + 5.5) / 36, 0.975 }, row);
+            const y = x * 22 + 1;
+            const span = [5]f32{ -1 - 2 * x, y / 66 - 1, long, 5.5 / 6.0, 0.975 };
+            try Seen.expect(span ++ [2]f32{ y, x / 6 }, row);
         }
         try std.testing.expectEqual(@as(f32, if (count == 0) 0 else 89), Seen.low);
     }

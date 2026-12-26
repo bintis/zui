@@ -1278,6 +1278,7 @@ pub const Canvas = struct {
             .cut = part,
             .step = step,
             .most = most,
+            .spot = .{ 0, 0, 1 / size[0], 1 / size[1] },
             .grain = grain,
         });
         c.target.drawn();
@@ -1423,10 +1424,13 @@ pub const Canvas = struct {
     ) !void {
         const lim = pass.viewport orelse [2]u32{ pass.target.width, pass.target.height };
         var box: [4]i32 = undefined;
-        for (lim, pass.view, pass.origin, 0..) |end, long, start, i| {
-            const share = @as(f32, @floatFromInt(end)) / long;
+        var spot: [4]f32 = undefined;
+        const share = @as(f32, @floatFromInt(lim[0])) / pass.view[0];
+        for (lim, layer.span(), pass.origin, 0..) |end, long, start, i| {
             const lo = (layer.box[i] - start) * share;
             const hi = (layer.box[i] + layer.box[i + 2] - start) * share;
+            spot[i] = lo;
+            spot[i + 2] = 1 / (@as(f32, @floatFromInt(long)) * share);
             box[i] = @max(0, @as(i32, @intFromFloat(@floor(lo))));
             box[i + 2] = @min(@as(i32, @intFromFloat(@ceil(hi))), @as(i32, @intCast(end)));
         }
@@ -1439,10 +1443,17 @@ pub const Canvas = struct {
         var at = [2]f32{ layer.box[0], layer.box[1] };
         var size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
         const whole = layer.cell != null or at[1] == @floor(at[1]);
+        var part: [4]f32 = .{ 0, 0, 1, 1 };
         if (layer.cell) |cell| {
-            at[1] -= @floatFromInt(cell.sheet.top(cell.at) * layer.down);
-            size[1] = @floatFromInt(cell.sheet.tall.height * layer.down);
+            const row: f32 = @floatFromInt(cell.sheet.top(cell.at) * layer.down);
+            const high: f32 = @floatFromInt(cell.sheet.tall.height * layer.down);
+            part = .{ 0, row / high, 1, size[1] / high };
+            at[1] -= row;
+            size[1] = high;
         }
+        const unit = scale * share;
+        const left, const top = .{ layer.box[0] * share, layer.box[1] * share };
+        const widths: @Vector(4, f32) = fade orelse [4]f32{ 0, 0, 0, 0 };
         const spread = blur * scale / 12 / size[1];
         const most = if (blur > 0) layer.limit(layer.soft) else [2]f32{ 0, 0 };
         var values: pipes.Filter = .{
@@ -1452,10 +1463,11 @@ pub const Canvas = struct {
                 2 * size[0] / pass.view[0],
                 2 * size[1] / pass.view[1],
             },
-            .edge_width = fade orelse @splat(0),
-            .edge_box = .{ r.x, r.y, r.w, r.h },
-            .layer_box = .{ at[0] / scale, at[1] / scale, size[0] / scale, size[1] / scale },
-            .filter_value = .{ tone[0], tone[1], alpha, k.radius },
+            .edge_width = widths * @as(@Vector(4, f32), @splat(unit)),
+            .edge_box = .{ r.x * unit - left, r.y * unit - top, r.w * unit, r.h * unit },
+            .spot = spot,
+            .source = part,
+            .filter_value = .{ tone[0], tone[1], alpha, k.radius * unit },
             .blur = if (blur > 0) .{ 0, spread, most[0], most[1] } else @splat(0),
         };
         const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -1467,7 +1479,6 @@ pub const Canvas = struct {
         const ways: []const f32 = if (whole) &.{1} else &.{ 1, -1 };
         for (ways) |way| {
             values.destination[3] *= way;
-            values.layer_box[3] *= way;
             const bytes = @sizeOf(pipes.Filter);
             d.vkCmdPushConstants(pass.buffer, filter, pipes.stages, 0, bytes, &values);
             d.vkCmdDraw(pass.buffer, if (whole) 4 else 6, 1, 0, 0);
