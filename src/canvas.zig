@@ -966,6 +966,7 @@ pub const Canvas = struct {
             c.pipelines.warmed = failure != error.Busy;
             if (failure != error.Busy) _ = gpu.failedOnce("Canvas.warm", failure);
         };
+        if (!all) t.takeNext();
         return true;
     }
 

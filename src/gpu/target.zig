@@ -291,18 +291,21 @@ const Laps = struct {
     const Phase = enum { upload, commands, acquire, draw, made, layers, submit, present, after };
     const phases = std.enums.values(Phase).len;
 
-    from: [4]u64 = @splat(0),
-    began: [4]u64 = @splat(0),
+    from: [5]u64 = @splat(0),
+    began: [5]u64 = @splat(0),
     ns: [phases]u64 = @splat(0),
     pages: [phases]u64 = @splat(0),
 
-    fn now() [4]u64 {
-        if (builtin.os.tag != .linux) return .{ clock(), 0, 0, 0 };
+    fn now() [5]u64 {
+        if (builtin.os.tag != .linux) return .{ clock(), 0, 0, 0, 0 };
         var usage: linux.rusage = undefined;
         const done = linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) == .SUCCESS;
-        if (!done) return .{ clock(), 0, 0, 0 };
+        if (!done) return .{ clock(), 0, 0, 0, 0 };
         const pages: u64 = @intCast(usage.minflt + usage.majflt);
-        return .{ clock(), pages, @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
+        const seconds: i64 = usage.utime.sec + usage.stime.sec;
+        const micros = seconds * std.time.us_per_s + usage.utime.usec + usage.stime.usec;
+        const turns = [2]u64{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
+        return .{ clock(), pages, turns[0], turns[1], @intCast(micros) };
     }
 
     pub fn start(laps: *Laps) void {
@@ -327,9 +330,9 @@ const Laps = struct {
         if (all <= 2 * std.time.ns_per_ms) return;
         const line = "slow send at {d} ns: upload, commands, acquire, draw, made, layers, " ++
             "submit, present, after it {any} us, pages in {any}, {d} sleeps, " ++
-            "{d} times put off the CPU";
-        const slept, const off = .{ laps.from[2] -| laps.began[2], laps.from[3] -| laps.began[3] };
-        log.info(line, .{ laps.from[0] -| all, us, laps.pages, slept, off });
+            "{d} times put off the CPU, {d} us of CPU";
+        const spent = @as(@Vector(5, u64), laps.from) -| @as(@Vector(5, u64), laps.began);
+        log.info(line, .{ laps.from[0] -| all, us, laps.pages, spent[2], spent[3], spent[4] });
     }
 };
 
@@ -594,6 +597,7 @@ pub const Target = struct {
     }
 
     pub fn settle(self: *Target) void {
+        if (self.await_image != null) _ = self.commands() catch null;
         if (self.recording) self.send() catch |err| log.warn("settle: send: {t}", .{err});
         for (&self.slots) |*slot| _ = self.idle(slot, forever) catch false;
     }
@@ -737,8 +741,7 @@ pub const Target = struct {
         const staging = &slot.staging;
         if (lent == 0 and self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = lent;
-        slot.image_ns = 0;
-        slot.vacancy[0] = true;
+        if (self.await_image == null) slot.image_ns, slot.vacancy[0] = .{ 0, true };
         slot.passes = 0;
         slot.texels = 0;
         slot.rects = 0;
@@ -925,40 +928,59 @@ pub const Target = struct {
             self.canvas = made;
             self.whole = true;
         }
-        if (self.current != null) return true;
+        if (self.stale) self.current = null;
+        if (self.current != null and self.filled) return true;
         _ = try self.commands();
-        const device = self.device;
-        const slot = &self.slots[self.slot];
-        const reset = try self.signaled(&slot.vacant, &slot.asked, 0);
-        const vacant = if (reset) slot.vacant else null;
+        if (self.current == null and self.await_image != null) {
+            try self.send();
+            _ = try self.commands();
+        }
         self.laps.end(.commands);
         for (0..2) |_| {
-            if (self.stale and !try self.rebuild()) return false;
-            var index: u32 = 0;
-            const acquire = device.d.vkAcquireNextImageKHR;
-            const ready = slot.acquired;
-            const result = acquire(device.handle, self.swapchain, 0, ready, vacant, &index);
-            if (result == vk.VK_ERROR_OUT_OF_DATE_KHR) {
-                self.stale = true;
-                continue;
+            if (self.current == null) {
+                if (self.stale and !try self.rebuild()) return false;
+                const taken = try self.take(&self.slots[self.slot]);
+                if (self.stale) continue;
+                if (!taken) return false;
             }
-            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT) return false;
-            const fine = result == vk.VK_SUCCESS or result == vk.VK_SUBOPTIMAL_KHR;
-            if (!fine) {
-                _ = gpu.failedOnce("vkAcquireNextImageKHR", result);
-                return error.VulkanFailed;
-            }
-            self.current, self.filled = .{ index, false };
-            self.await_image = slot.acquired;
-            slot.image_ns = self.frames[index].presented_ns;
-            slot.asked = true;
-            slot.vacancy[0] = self.signaled(&slot.vacant, &slot.asked, 0) catch false;
-            self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
-            if (!self.changed()) try self.fill(index);
+            if (!self.changed()) try self.fill(self.current.?);
             return true;
         }
         _ = gpu.failedOnce("vkAcquireNextImageKHR", vk.VK_ERROR_OUT_OF_DATE_KHR);
         return error.VulkanFailed;
+    }
+
+    fn take(self: *Target, slot: *Slot) !bool {
+        const device = self.device;
+        const reset = try self.signaled(&slot.vacant, &slot.asked, 0);
+        const vacant = if (reset) slot.vacant else null;
+        var index: u32 = 0;
+        const acquire = device.d.vkAcquireNextImageKHR;
+        const ready = slot.acquired;
+        const result = acquire(device.handle, self.swapchain, 0, ready, vacant, &index);
+        self.stale = result == vk.VK_ERROR_OUT_OF_DATE_KHR;
+        const none = result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT;
+        if (self.stale or none) return false;
+        const fine = result == vk.VK_SUCCESS or result == vk.VK_SUBOPTIMAL_KHR;
+        if (!fine) {
+            _ = gpu.failedOnce("vkAcquireNextImageKHR", result);
+            return error.VulkanFailed;
+        }
+        self.current, self.filled = .{ index, false };
+        self.await_image = slot.acquired;
+        slot.image_ns = self.frames[index].presented_ns;
+        slot.asked = true;
+        slot.vacancy[0] = self.signaled(&slot.vacant, &slot.asked, 0) catch false;
+        self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
+        return true;
+    }
+
+    pub fn takeNext(self: *Target) void {
+        if (comptime builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
+        const held = self.current != null or self.await_image != null or self.exports.len > 0;
+        if (held or self.stale or self.recording) return;
+        const next = &self.slots[(self.slot + 1) % self.slots.len];
+        if (self.idle(next, 0) catch false) _ = self.take(next) catch false;
     }
 
     fn claim(self: *Target) !bool {
@@ -1551,6 +1573,54 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
     Fake.limits.currentExtent = .{ .width = 0, .height = 0 };
     try std.testing.expectEqual(false, try target.rebuild());
     try std.testing.expectEqual(6, Fake.created);
+}
+
+test "the image of the next frame is taken one time after a present and its wait goes to its slot" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const Fake = struct {
+        var taken: u32 = 0;
+
+        fn acquire(
+            _: vk.VkDevice,
+            _: vk.VkSwapchainKHR,
+            _: u64,
+            _: vk.VkSemaphore,
+            _: vk.VkFence,
+            index: [*c]u32,
+        ) callconv(.c) vk.VkResult {
+            taken += 1;
+            index.* = 0;
+            return if (taken == 1) vk.VK_NOT_READY else vk.VK_SUCCESS;
+        }
+        fn wait(
+            _: vk.VkDevice,
+            _: u32,
+            _: [*c]const vk.VkFence,
+            _: vk.VkBool32,
+            _: u64,
+        ) callconv(.c) vk.VkResult {
+            return vk.VK_TIMEOUT;
+        }
+    };
+    var device: gpu.Device = undefined;
+    device.d.vkAcquireNextImageKHR = &Fake.acquire;
+    device.d.vkWaitForFences = &Fake.wait;
+    var frames = [_]Image{.{ .layout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR }};
+    var target: Target = .{ .device = &device, .width = 8, .height = 8, .stale = false };
+    target.frames = &frames;
+    target.slots[1].acquired = @ptrFromInt(8);
+    target.takeNext();
+    try std.testing.expect(target.current == null and target.await_image == null);
+    for (0..2) |_| target.takeNext();
+    try std.testing.expectEqual(2, Fake.taken);
+    try std.testing.expectEqual(0, target.current.?);
+    try std.testing.expectEqual(target.slots[1].acquired, target.await_image);
+    try std.testing.expect(!target.recording and !target.filled);
+    try std.testing.expect(frames[0].layout == vk.VK_IMAGE_LAYOUT_UNDEFINED);
+    target.current, target.await_image = .{ null, null };
+    target.slots[1].pending = true;
+    target.takeNext();
+    try std.testing.expectEqual(2, Fake.taken);
 }
 
 test "a staging buffer goes 2 s after its last use, a large one 2 s after its last large use" {
