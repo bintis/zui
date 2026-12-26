@@ -8,6 +8,7 @@ const tex = @import("textures.zig");
 const glass_mod = @import("glass.zig");
 const diff = @import("scene_diff.zig");
 const sheets = @import("sheets.zig");
+const ring = @import("ring.zig");
 const Allocator = std.mem.Allocator;
 const Rect = zui.Rect;
 const Tag = zui.Tag;
@@ -18,7 +19,7 @@ const identity = [6]f32{ 1, 0, 0, 1, 0, 0 };
 const marks = 8;
 
 pub const Kind = enum(u8) { box, shadow, mask, picture };
-const flag_gradient: u8 = 1;
+pub const flag_gradient: u8 = 1;
 const flag_colored: u8 = 2;
 const flag_faded: u8 = 4;
 
@@ -276,7 +277,7 @@ pub const Scene = struct {
                 },
             };
             s.passing.appendAssumeCapacity(going_now);
-            s.now.instances.items[e.slot] = blend(going_now, s.now_ns);
+            ring.place(s, e.slot, blend(going_now, s.now_ns));
         }
         std.mem.swap(std.ArrayList(Going), &s.going, &s.passing);
     }
@@ -490,13 +491,9 @@ pub const Scene = struct {
         for (s.going.items) |held| {
             var one = held;
             const o = blend(one, now_ns);
-            s.now.instances.items[one.slot] = o;
+            ring.place(s, one.slot, o);
             const world = s.now.node(o.transform).world;
             one.area = join(one.area, s.reach(o.kind, asRect(o.rect), o.soft, world));
-            const page = one.slot >> 8;
-            if ((page >> 6) < s.sent.items.len) {
-                s.sent.items[page >> 6] &= ~(@as(u64, 1) << @intCast(page & 63));
-            }
             if (s.diff) s.mark(one.area);
             if (one.track.at(now_ns).done) continue;
             s.going.items[moving] = one;
@@ -944,8 +941,8 @@ pub const Scene = struct {
                     .item = @intCast(s.now.items.items.len), .ease = e,
                 });
                 try s.now.items.append(s.gpa, .{
-                    .bounds = s.reach(.box, b.rect, 0, owner.world),
-                    .hash = hash, .first = @intCast(first), .count = 1, .group = group,
+                    .bounds = s.reach(.box, b.rect, 0, owner.world), .hash = hash, .group = group,
+                    .first = @intCast(first), .count = try ring.split(s, first, owner.depth),
                 });
                 return;
             },

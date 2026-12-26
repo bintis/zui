@@ -1025,7 +1025,7 @@ pub const Probe = struct {
         };
     }
 
-    fn distance(p: Probe, at: [2]f32) f32 {
+    pub fn distance(p: Probe, at: [2]f32) f32 {
         const half = [2]f32{ p.o.rect[2] / 2, p.o.rect[3] / 2 };
         const low = at[1] <= half[1];
         const corner: usize = if (at[0] > half[0]) (if (low) 1 else 2) else (if (low) 0 else 3);
