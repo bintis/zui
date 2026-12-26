@@ -201,7 +201,7 @@ pub const HostHeap = struct {
 
 `Canvas`：
 
-- `open` 打开设备和 swap chain。每个进程一个设备。`Unavailable`：没有 Vulkan 或 surface 不能用。
+- `open` 打开设备和 swap chain。每个进程一个设备。设备有 `VK_KHR_global_priority` 或 `VK_EXT_global_priority` 时，图形队列请求 `HIGH` 优先级；驱动不允许时，用默认优先级再打开一次。`Unavailable`：没有 Vulkan 或 surface 不能用。
 - `detach` 删除 swap chain 和 surface，保留设备、图片和场景。窗口消失时调用（Android 进入后台）。之后 `frame` 不画，`drawn = false`。
 - `attach` 在新窗口上做新 surface。下一帧重建 swap chain 并整面重画。`Unavailable`：surface 不能用。
 - surface 支持 identity 变换时，swap chain 用 identity；不支持时用 surface 的当前变换。Android 上 `VK_SUBOPTIMAL_KHR` 不重建 swap chain。

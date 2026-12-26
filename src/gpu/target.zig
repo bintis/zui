@@ -1200,9 +1200,11 @@ pub const Target = struct {
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
         if (ended_us <= behind_us and ended_us - began_us <= late_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
-            "{d} px, {d} KiB in, its image presented before at {d} ns, shown as {d} rects";
+            "{d} px, {d} KiB in, its image presented before at {d} ns, shown as {d} rects, " ++
+            "{s} priority";
         const kib = slot.fed >> 10;
-        const work = .{ slot.passes, slot.texels, kib, slot.image_ns, slot.rects };
+        const rank = self.device.rank;
+        const work = .{ slot.passes, slot.texels, kib, slot.image_ns, slot.rects, rank };
         log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work);
     }
 
