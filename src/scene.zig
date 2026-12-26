@@ -7,6 +7,7 @@ const canvas = @import("canvas.zig");
 const tex = @import("textures.zig");
 const glass_mod = @import("glass.zig");
 const diff = @import("scene_diff.zig");
+const sheets = @import("sheets.zig");
 const Allocator = std.mem.Allocator;
 const Rect = zui.Rect;
 const Tag = zui.Tag;
@@ -100,7 +101,7 @@ pub const Node = struct {
     depth: u8, first: u32, end: u32 = 0, item_first: u32 = 0, item_end: u32 = 0,
     own: ?Rect = null, bounds: ?Rect = null, mask: ?Rect = null, live: ?Rect = null,
     image: u16 = none, effect: u16 = none, exit: ?zui.Motion = null, leaving: bool = false,
-    shifted: bool = false, content: u64 = 0,
+    shifted: bool = false, content: u64 = 0, inner: u16 = none,
 
     pub fn box(n: Node) ?Rect {
         return boundsOf(mul(n.delta, n.world), n.area orelse return null);
@@ -339,7 +340,7 @@ pub const Scene = struct {
                 copy.live = null;
                 copy.delta = identity;
                 copy.leaving = index == at;
-                copy.clip = none;
+                copy.clip, copy.inner = .{ none, none };
                 if (part.effect != none) {
                     copy.effect = @intCast(now.effects.items.len);
                     try now.effects.append(s.gpa, old.effects.items[part.effect]);
@@ -700,9 +701,11 @@ pub const Scene = struct {
         return all[low..high];
     }
 
-    pub fn clipped(s: *const Scene, at: u16) ?zui.Clip {
+    pub fn clipped(s: *const Scene, at: u16) ?zui.Clip { return s.within(at, s.now.node(at).clip); }
+
+    pub fn within(s: *const Scene, at: u16, chain: u16) ?zui.Clip {
         const n = s.now.nodes.items[at];
-        var r = n.box(); var least = std.math.inf(f32); var radius: f32 = 0; var clip = n.clip;
+        var r = n.box(); var least = std.math.inf(f32); var radius: f32 = 0; var clip = chain;
         while (clip != none) {
             const c = s.now.clips.items[clip];
             const frame = s.now.node(c.transform);
@@ -733,7 +736,7 @@ pub const Scene = struct {
         const from = [2]f32{ box[0], box[1] };
         var hash = std.hash.Wyhash.init(n.content);
         feed(&hash, .{ box[2], box[3], n.blur });
-        var clip = n.clip;
+        var clip = n.inner;
         while (clip != none) : (clip = s.now.clips.items[clip].parent) {
             const c = s.now.clips.items[clip];
             feed(&hash, .{ s.sidesOf(c, box), c.radius });
@@ -770,7 +773,7 @@ pub const Scene = struct {
             if (slot.clip != 0) {
                 held = one.clip;
                 var clip = one.clip;
-                while (clip != none and (n.clip == none or clip > n.clip)) {
+                while (clip != none and (n.inner == none or clip > n.inner)) {
                     const c = s.now.clips.items[clip];
                     const owner = if (c.transform == none) 0 else c.transform -| at;
                     const m = s.now.node(c.transform).world;
@@ -811,6 +814,7 @@ pub const Scene = struct {
 
     fn locate(s: *Scene, n: *Node) void {
         const up = s.now.node(n.parent);
+        const around = if (up.inner == up.clip) up.mask else up.box();
         if (n.tag == 0 or s.tracks(n.tag).len == 0) {
             n.delta = up.delta; n.shade = up.shade; n.hue = up.hue;
         } else {
@@ -829,7 +833,7 @@ pub const Scene = struct {
             n.delta = mul(moved, invert(n.world));
             n.shade = shade * up.shade;
         }
-        n.mask = if (n.box()) |b| (if (up.mask) |m| m.overlap(b) else b) else up.mask;
+        n.mask = if (n.box()) |b| (if (around) |m| m.overlap(b) else b) else around;
     }
 
     fn mark(s: *Scene, rect: Rect) void {
@@ -850,7 +854,7 @@ pub const Scene = struct {
         var made: Node = .{
             .tag = tag, .parent = parent, .frame = if (moved) @intCast(index) else up.frame,
             .local = g.transform, .world = if (moved) mul(up.world, g.transform) else up.world,
-            .hash = hash, .clip = up.clip,
+            .hash = hash, .clip = up.inner,
             .area = if (g.clip) |c| c.rect else null, .alpha = up.alpha * g.alpha,
             .tone = .{ up.tone[0] * g.tone[0], up.tone[1] * g.tone[1] },
             .fade = g.fade, .exit = g.exit, .blur = @max(0, g.blur),
@@ -870,6 +874,7 @@ pub const Scene = struct {
             try s.now.effects.append(s.gpa, .{ .theme_wave = tw.* });
         }
         if (g.clip) |c| made.clip = try s.cut(made, c);
+        made.inner = try sheets.inside(s, &made);
         try s.now.nodes.append(s.gpa, made);
         try s.stack.append(s.gpa, @intCast(index));
     }
@@ -978,7 +983,7 @@ pub const Scene = struct {
                 var base: Instance = .{
                     .rect = undefined, .fill = pack(g.color), .layer = place.layer, .kind = .mask,
                     .flags = if (colored) flag_colored else 0, .transform = owner.frame,
-                    .clip = owner.clip, .opacity = @floatCast(std.math.clamp(owner.alpha, 0, 1)),
+                    .clip = owner.inner, .opacity = @floatCast(std.math.clamp(owner.alpha, 0, 1)),
                     .tone = .{ byte(owner.tone[0]), byte(owner.tone[1]) }, .texture = place.texture,
                 };
                 try s.now.items.ensureUnusedCapacity(s.gpa, (g.quads.len + 65534) / 65535);
@@ -1109,7 +1114,7 @@ pub const Scene = struct {
         const slot = try s.now.instances.addOne(s.gpa);
         slot.* = .{
             .rect = .{ rect.x, rect.y, rect.w, rect.h }, .kind = kind,
-            .transform = owner.frame, .clip = owner.clip,
+            .transform = owner.frame, .clip = owner.inner,
             .opacity = @floatCast(std.math.clamp(alpha * owner.alpha, 0, 1)),
             .tone = .{ byte(owner.tone[0]), byte(owner.tone[1]) },
         };

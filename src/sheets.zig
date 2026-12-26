@@ -16,6 +16,7 @@ const side_limit = 4096;
 const pool_limit = 8 << 20;
 const sheet_parts = 4;
 const gap = 2;
+const whole_side = 1024;
 
 const Want = struct { layer: u16, soft: bool, shape: targets.Shape };
 const Small = struct { layer: u16, need: [2]u32 };
@@ -90,6 +91,36 @@ pub fn packs(nodes: []const model.Node, at: usize, need: [2]u32) bool {
         if (n.layered() or n.hasBackdrop()) return false;
     }
     return true;
+}
+
+pub fn inside(s: *model.Scene, n: *const model.Node) std.mem.Allocator.Error!u16 {
+    const nodes = s.now.nodes.items;
+    if (n.blur <= 0 or n.frame == nodes.len) return n.clip;
+    const box = n.box() orelse return n.clip;
+    if (@max(box.w, box.h) * s.scale > whole_side) return n.clip;
+    const clips = s.now.clips.items;
+    var clip = n.clip;
+    while (clip != model.none and clips[clip].transform == n.frame) clip = clips[clip].parent;
+    if (clip == model.none) return n.clip;
+    while (clip != model.none) : (clip = clips[clip].parent) {
+        if (clips[clip].radius > 0) return n.clip;
+    }
+    var up = n.parent;
+    while (up != model.none) : (up = nodes[up].parent) {
+        if (nodes[up].exit != null) return n.clip;
+    }
+    return copied(s, n.clip, n.frame);
+}
+
+fn copied(s: *model.Scene, at: u16, frame: u16) std.mem.Allocator.Error!u16 {
+    const clips = &s.now.clips;
+    if (at == model.none or clips.items[at].transform != frame) return model.none;
+    const parent = try copied(s, clips.items[at].parent, frame);
+    try clips.ensureUnusedCapacity(s.gpa, 1);
+    const own = clips.addOneAssumeCapacity();
+    own.* = clips.items[at];
+    own.parent = parent;
+    return @intCast(clips.items.len - 1);
 }
 
 fn place(c: *Canvas, small: Small) !bool {
@@ -497,6 +528,50 @@ test "blurred groups share two images and three passes, and later content makes 
     clean(c);
     try std.testing.expectEqual(2, Refit.freed);
     try std.testing.expectEqual(0, c.memory().layers);
+}
+
+test "a small blurred card keeps its whole layer and its key when a plain view cuts it" {
+    const bench = @import("canvas_test.zig");
+    var t = try @import("textures.zig").Textures.init(std.testing.allocator);
+    defer t.deinit();
+    var target: targets.Target = undefined;
+    var c: Canvas = undefined;
+    bench.stage(&c, &target, &t, 2);
+    defer for (&c.scenes) |*s| s.deinit();
+    target.width = 800;
+    target.height = 800;
+    const s = c.scene(0);
+    s.scale = 2;
+    var keys: [5]u64 = undefined;
+    const tops = [_]f32{ 40, 320.5, 380, -20, -20 };
+    const seen = [_]f32{ 60, 39.5, 0, 40, 40 };
+    const rounds = [_]f32{ 0, 0, 0, 0, 30 };
+    for (&keys, tops, seen, rounds) |*key, top, high, round| {
+        const view: zui.Rect = .{ .w = 400, .h = 360 };
+        const rect: zui.Rect = .{ .x = 20, .y = top, .w = 100, .h = 60 };
+        const low: zui.Rect = .{ .x = 20, .y = top + 30, .w = 100, .h = 30 };
+        const fill: zui.Fill = .{ .color = @splat(1) };
+        s.begin();
+        s.push(0, .{ .clip = .{ .rect = view, .radius = round } });
+        s.push(9, .{});
+        s.push(0, .{ .clip = .{ .rect = rect, .radius = 12 } });
+        s.push(0, .{ .clip = .{ .rect = rect }, .blur = 24 });
+        s.item(0, .{ .box = .{ .rect = rect, .fill = fill } });
+        s.push(0, .{ .clip = .{ .rect = low, .radius = 4 } });
+        s.item(0, .{ .box = .{ .rect = low, .fill = fill } });
+        s.end();
+        const nodes = s.now.nodes.items;
+        const whole = round == 0;
+        const room = c.layerFit(s, 3);
+        const box: [4]f32 = if (whole) .{ 40, 2 * top, 200, 120 } else .{ 40, 0, 200, 80 };
+        try std.testing.expectEqual(box, room.box);
+        try std.testing.expectEqual(high, s.clipped(3).?.rect.h);
+        try std.testing.expectEqual(whole, nodes[3].inner != nodes[3].clip);
+        if (whole) try std.testing.expectEqual(low, nodes[4].mask.?);
+        key.* = s.layerKey(3, room.box);
+    }
+    for (keys[0..4]) |key| try std.testing.expectEqual(keys[0], key);
+    try std.testing.expect(keys[0] != 0 and keys[4] != keys[0]);
 }
 
 test "only a small blurred group with no layer or backdrop inside it goes into a sheet" {

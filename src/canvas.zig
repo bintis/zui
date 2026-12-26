@@ -26,6 +26,7 @@ const quiet_share = 4;
 const busy_share = 8;
 const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
 const store_step = 256 / 32;
+const pixel_limit = 1 << 20;
 const grain = 0.99 / 255.0;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
@@ -1184,15 +1185,17 @@ pub const Canvas = struct {
     }
 
     pub fn layerFit(c: *const Canvas, s: *const Scene, at: u16) Fit {
-        const rect = c.edge(s.clipped(at)).rect;
+        const nodes = s.now.nodes.items;
+        const rect = c.edge(s.within(at, nodes[at].inner)).rect;
         const corners = c.deviceBox(rect);
-        const wide: i32 = @intCast(c.target.width);
-        const high: i32 = @intCast(c.target.height);
-        const left = std.math.clamp(corners[0], 0, wide - 1);
-        const top = std.math.clamp(corners[1], 0, high - 1);
+        const free = nodes[at].inner != nodes[at].clip;
+        const low: i32 = if (free) -pixel_limit else 0;
+        const wide: i32 = if (free) pixel_limit else @intCast(c.target.width);
+        const high: i32 = if (free) pixel_limit else @intCast(c.target.height);
+        const left = std.math.clamp(corners[0], low, wide - 1);
+        const top = std.math.clamp(corners[1], low, high - 1);
         const right = std.math.clamp(corners[2], left + 1, wide);
         const bottom = std.math.clamp(corners[3], top + 1, high);
-        const nodes = s.now.nodes.items;
         const down = glass.shrink(nodes[at].blur * c.size.scale);
         var start: f32 = @floatFromInt(top);
         var size = [2]u32{ @intCast(right - left), @intCast(bottom - top) };
@@ -1426,13 +1429,16 @@ pub const Canvas = struct {
         var box: [4]i32 = undefined;
         var spot: [4]f32 = undefined;
         const share = @as(f32, @floatFromInt(lim[0])) / pass.view[0];
+        const sight = model.widen(k.rect, blur + 1 / c.size.scale).ends();
         for (lim, layer.span(), pass.origin, 0..) |end, long, start, i| {
             const lo = (layer.box[i] - start) * share;
             const hi = (layer.box[i] + layer.box[i + 2] - start) * share;
             spot[i] = lo;
             spot[i + 2] = 1 / (@as(f32, @floatFromInt(long)) * share);
-            box[i] = @max(0, @as(i32, @intFromFloat(@floor(lo))));
-            box[i + 2] = @min(@as(i32, @intFromFloat(@ceil(hi))), @as(i32, @intCast(end)));
+            const near = @max(lo, (sight[i] * c.size.scale - start) * share);
+            const last = @min(hi, (sight[i + 2] * c.size.scale - start) * share);
+            box[i] = @max(0, @as(i32, @intFromFloat(@floor(near))));
+            box[i + 2] = @min(@as(i32, @intFromFloat(@ceil(last))), @as(i32, @intCast(end)));
         }
         const cut = targets.regionOf(zui.Region.edges(box).overlap(targets.boxOf(pass.area)));
         if (cut.extent.width == 0 or cut.extent.height == 0) return;
@@ -1536,7 +1542,7 @@ pub fn layered(scenes: []const Scene) usize {
 }
 
 fn pixel(value: f32) i32 {
-    return @intFromFloat(std.math.clamp(value, -1 << 20, 1 << 20));
+    return @intFromFloat(std.math.clamp(value, -pixel_limit, pixel_limit));
 }
 
 test "pooled layer size leaves limit texel, paint pass, and composite scissor invariant" {
