@@ -259,6 +259,10 @@ const Slot = struct {
     pending: bool = false,
     timed: bool = false,
     acquired: vk.VkSemaphore = null,
+    vacant: vk.VkFence = null,
+    asked: bool = false,
+    vacancy: [2]bool = .{ true, true },
+    behind: bool = false,
     staging: Buffer = .{},
     lent: usize = 0,
     retired: std.ArrayList(Retired) = .empty,
@@ -537,6 +541,7 @@ pub const Target = struct {
                 .sType = vk.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
             };
             try check(d.vkCreateFence(device.handle, &fence_info, null, &slot.fence));
+            try check(d.vkCreateFence(device.handle, &fence_info, null, &slot.vacant));
             try check(d.vkCreateSemaphore(device.handle, &semaphore_info, null, &slot.acquired));
         }
         const query_info = vk.VkQueryPoolCreateInfo{
@@ -564,6 +569,7 @@ pub const Target = struct {
             slot.staging.destroy(device);
             d.vkDestroySemaphore(device.handle, slot.acquired, null);
             d.vkDestroyFence(device.handle, slot.fence, null);
+            d.vkDestroyFence(device.handle, slot.vacant, null);
             d.vkDestroyCommandPool(device.handle, slot.pool, null);
         }
         for (&self.shots) |*shot| shot.buffer.destroy(device);
@@ -732,6 +738,7 @@ pub const Target = struct {
         if (lent == 0 and self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = lent;
         slot.image_ns = 0;
+        slot.vacancy[0] = true;
         slot.passes = 0;
         slot.texels = 0;
         slot.rects = 0;
@@ -758,13 +765,17 @@ pub const Target = struct {
     }
 
     fn idle(self: *Target, slot: *Slot, timeout: u64) !bool {
-        if (!slot.pending) return true;
+        return self.signaled(&slot.fence, &slot.pending, timeout);
+    }
+
+    fn signaled(self: *Target, fence: *const vk.VkFence, pending: *bool, timeout: u64) !bool {
+        if (!pending.*) return true;
         const d = &self.device.d;
-        const result = d.vkWaitForFences(self.device.handle, 1, &slot.fence, 1, timeout);
+        const result = d.vkWaitForFences(self.device.handle, 1, fence, 1, timeout);
         if (result == vk.VK_TIMEOUT) return false;
         try checked("vkWaitForFences", result);
-        try checked("vkResetFences", d.vkResetFences(self.device.handle, 1, &slot.fence));
-        slot.pending = false;
+        try checked("vkResetFences", d.vkResetFences(self.device.handle, 1, fence));
+        pending.* = false;
         return true;
     }
 
@@ -918,12 +929,15 @@ pub const Target = struct {
         _ = try self.commands();
         const device = self.device;
         const slot = &self.slots[self.slot];
+        const reset = try self.signaled(&slot.vacant, &slot.asked, 0);
+        const vacant = if (reset) slot.vacant else null;
         self.laps.end(.commands);
         for (0..2) |_| {
             if (self.stale and !try self.rebuild()) return false;
             var index: u32 = 0;
             const acquire = device.d.vkAcquireNextImageKHR;
-            const result = acquire(device.handle, self.swapchain, 0, slot.acquired, null, &index);
+            const ready = slot.acquired;
+            const result = acquire(device.handle, self.swapchain, 0, ready, vacant, &index);
             if (result == vk.VK_ERROR_OUT_OF_DATE_KHR) {
                 self.stale = true;
                 continue;
@@ -937,6 +951,8 @@ pub const Target = struct {
             self.current, self.filled = .{ index, false };
             self.await_image = slot.acquired;
             slot.image_ns = self.frames[index].presented_ns;
+            slot.asked = true;
+            slot.vacancy[0] = self.signaled(&slot.vacant, &slot.asked, 0) catch false;
             self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
             if (!self.changed()) try self.fill(index);
             return true;
@@ -1173,6 +1189,9 @@ pub const Target = struct {
             .pSignalSemaphores = signal,
         };
         slot.fed = slot.staging.used;
+        slot.vacancy[1] = self.signaled(&slot.vacant, &slot.asked, 0) catch false;
+        const other = &self.slots[(self.slot + 1) % self.slots.len];
+        slot.behind = !(self.idle(other, 0) catch false);
         self.laps.end(.draw);
         slot.sent_ns = clock();
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
@@ -1201,11 +1220,13 @@ pub const Target = struct {
         if (ended_us <= behind_us and ended_us - began_us <= late_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
             "{d} px, {d} KiB in, its image presented before at {d} ns, shown as {d} rects, " ++
-            "{s} priority";
+            "{s} priority, its image free at the acquire {} and at the send {}, " ++
+            "sent behind an own job {}";
         const kib = slot.fed >> 10;
         const rank = self.device.rank;
         const work = .{ slot.passes, slot.texels, kib, slot.image_ns, slot.rects, rank };
-        log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work);
+        const held = .{ slot.vacancy[0], slot.vacancy[1], slot.behind };
+        log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work ++ held);
     }
 
     pub fn elapsed(self: *Target) u64 {
