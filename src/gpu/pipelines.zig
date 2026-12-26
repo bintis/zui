@@ -39,9 +39,11 @@ pub const Filter = extern struct {
     destination: [4]f32,
     edge_width: [4]f32,
     edge_box: [4]f32,
-    layer_box: [4]f32,
+    spot: [4]f32,
+    source: [4]f32 = .{ 0, 0, 1, 1 },
     filter_value: [4]f32,
     blur: [4]f32 = @splat(0),
+    grain: f32 = 0,
 };
 
 pub const Pipelines = struct {

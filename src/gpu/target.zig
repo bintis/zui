@@ -260,6 +260,7 @@ const Slot = struct {
     timed: bool = false,
     acquired: vk.VkSemaphore = null,
     staging: Buffer = .{},
+    lent: usize = 0,
     retired: std.ArrayList(Retired) = .empty,
     round: u32 = 0,
     touched: u64 = 0,
@@ -269,6 +270,7 @@ const Slot = struct {
     passes: u32 = 0,
     texels: u64 = 0,
     fed: usize = 0,
+    rects: usize = 0,
 };
 
 pub const Shot = struct {
@@ -599,7 +601,8 @@ pub const Target = struct {
                 continue;
             }
             self.release(slot);
-            if (self.spent(slot, keep, forever)) slot.staging.destroy(self.device);
+            const free = slot.lent == 0 and self.spent(slot, keep, forever);
+            if (free) slot.staging.destroy(self.device);
         }
         return whole;
     }
@@ -718,16 +721,20 @@ pub const Target = struct {
         const next = (self.slot + 1) % self.slots.len;
         const slot = &self.slots[next];
         if (!try self.idle(slot, 0)) return error.Busy;
+        const shared = slot.lent > 0 and !try self.idle(&self.slots[self.slot], 0);
+        const lent = if (shared) slot.lent else 0;
+        slot.lent = 0;
         slot.round +%= 1;
         self.slot = next;
         self.release(slot);
         self.collect(self.slot);
         const staging = &slot.staging;
-        if (self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
-        staging.used = 0;
+        if (lent == 0 and self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
+        staging.used = lent;
         slot.image_ns = 0;
         slot.passes = 0;
         slot.texels = 0;
+        slot.rects = 0;
         try checked("vkResetCommandPool", d.vkResetCommandPool(self.device.handle, slot.pool, 0));
         const info = vk.VkCommandBufferBeginInfo{
             .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -836,6 +843,7 @@ pub const Target = struct {
         const buffer = &self.slots[self.slot].staging;
         var offset = std.mem.alignForwardAnyAlign(usize, buffer.used, step);
         if (offset + bytes > buffer.size) {
+            if (try self.borrow(bytes, step)) |span| return span;
             const usage = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
             const keep: usize = if (self.lean) staging_keep else steady_keep;
             const size = @max(buffer.size * 2, bytes, keep);
@@ -849,6 +857,15 @@ pub const Target = struct {
         const slot = &self.slots[self.slot];
         slot.touched = self.now_ns;
         if (buffer.used > staging_keep) slot.crowded = self.now_ns;
+        return .{ .buffer = buffer.handle, .offset = offset, .bytes = buffer.bytes + offset };
+    }
+
+    fn borrow(self: *Target, bytes: usize, step: usize) !?Span {
+        const other = &self.slots[(self.slot + 1) % self.slots.len];
+        const buffer = &other.staging;
+        const offset = std.mem.alignForwardAnyAlign(usize, other.lent, step);
+        if (offset + bytes > buffer.size or !try self.idle(other, 0)) return null;
+        other.lent = offset + bytes;
         return .{ .buffer = buffer.handle, .offset = offset, .bytes = buffer.bytes + offset };
     }
 
@@ -1181,11 +1198,11 @@ pub const Target = struct {
         if (self.device.zero[1] == 0) return;
         const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
-        if (ended_us <= behind_us) return;
+        if (ended_us <= behind_us and ended_us - began_us <= late_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
-            "{d} px, {d} KiB in, its image presented before at {d} ns";
+            "{d} px, {d} KiB in, its image presented before at {d} ns, shown as {d} rects";
         const kib = slot.fed >> 10;
-        const work = .{ slot.passes, slot.texels, kib, slot.image_ns };
+        const work = .{ slot.passes, slot.texels, kib, slot.image_ns, slot.rects };
         log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work);
     }
 
@@ -1203,6 +1220,7 @@ pub const Target = struct {
         try self.move(&self.canvas, general);
         self.last_whole = count == 0;
         self.last_count = count;
+        self.slots[self.slot].rects = @max(count, 1);
         @memcpy(self.last[0..count], self.damage[0..count]);
         self.whole = false;
         self.damaged = 0;
@@ -1267,6 +1285,7 @@ pub const Target = struct {
         self.damaged = 0;
         if (!ahead) try self.fill(index);
         const shot = if (self.tapping) try self.snap(try self.commands(), count) else null;
+        self.slots[self.slot].rects = @max(count, 1);
         if (!ahead) try self.send();
         self.current = null;
         const region = vk.VkPresentRegionKHR{
@@ -1525,6 +1544,22 @@ test "a staging buffer goes 2 s after its last use, a large one 2 s after its la
     try std.testing.expect(target.spent(&slot, 0, 11 * second));
     slot.crowded = 10 * second;
     try std.testing.expect(!target.spent(&slot, 0, 11 * second));
+}
+
+test "a full staging buffer takes the room of the other slot while that slot is idle" {
+    var device: gpu.Device = undefined;
+    var target: Target = .{ .device = &device, .width = 8, .height = 8, .recording = true };
+    var rooms: [2][64]u8 = undefined;
+    for (&target.slots, &rooms) |*slot, *room| {
+        slot.staging = .{ .size = room.len, .bytes = room };
+    }
+    const first = try target.reserve(56, 16);
+    const second = try target.reserve(40, 16);
+    const third = try target.reserve(16, 16);
+    try std.testing.expectEqual(@as([*]u8, &rooms[0]), first.bytes);
+    try std.testing.expectEqual(@as([*]u8, &rooms[1]), second.bytes);
+    try std.testing.expectEqual(48, third.offset);
+    try std.testing.expectEqual(64, target.slots[1].lent);
 }
 
 test "a target of an owned canvas keeps its staging up to 4 MiB and the rest while used" {

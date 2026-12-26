@@ -15,6 +15,8 @@ const vec2 corners[6] = vec2[](
     vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0)
 );
 
+const vec2 ring[4] = vec2[](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
+
 float bezier(vec4 c, float x) {
     float lower = 0.0;
     float upper = 1.0;
@@ -120,20 +122,43 @@ mat3 world(uint transform, out float shade, out vec2 hue) {
     return m;
 }
 
+vec2 hole(Instance o, mat2 m) {
+    mat2 grain = inverse(m * scale);
+    float line = o.edge_width + 0.5 * (length(grain[0]) + length(grain[1]));
+    vec2 half_size = o.rect.zw * 0.5;
+    vec2 wide = max(o.radii.xy, o.radii.zw);
+    float r = min(max(wide.x, wide.y), min(half_size.x, half_size.y));
+    return min(vec2(max(line, mix(line, r, 0.2928932))), half_size);
+}
+
 void main() {
     index = instance_base + uint(gl_InstanceIndex);
     Instance o = instance(index);
     float shade;
     vec2 hue;
     mat3 m = world(o.transform, shade, hue);
+    alpha = o.opacity * shade;
+    bool box = o.kind == kind_box;
+    bool clear = (o.flags & flag_gradient) == 0u && (o.fill >> 24) == 0u;
+    bool lined = box && o.edge_width > 0.0 && (o.edge_color >> 24) != 0u;
+    bool blank = clear ? !lined && o.kind <= kind_mask : box && o.layer > 1u;
+    if (blank || alpha == 0.0) {
+        gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+        return;
+    }
     swing = vec4(hue, length(m[0].xy), length(m[1].xy));
     float reach = scale * min(swing.z, swing.w);
     float pad = 1.0 / max(reach, 0.0001) + (o.kind == kind_shadow ? o.soft * 1.5 : 0.0);
-    vec2 at = o.rect.xy - pad + corners[gl_VertexIndex] * (o.rect.zw + 2.0 * pad);
+    vec2 corner = corners[gl_VertexIndex];
+    vec2 inset = vec2(-pad);
+    if (box && clear && o.layer > 0u) {
+        if (corner.y > 0.0) inset = hole(o, mat2(m));
+        corner = ring[(o.layer - 1u + uint(corner.x)) & 3u];
+    }
+    vec2 at = o.rect.xy + inset + corner * (o.rect.zw - 2.0 * inset);
     local = at - o.rect.xy;
     vec3 point = m * vec3(at, 1.0);
     gl_Position = vec4((point.xy * scale - origin) / view * 2.0 - 1.0, 0.0, 1.0);
-    alpha = o.opacity * shade;
     uint clip = o.clip;
     for (int k = 0; k < 4; k++) {
         clip_point[k] = vec2(0.0);

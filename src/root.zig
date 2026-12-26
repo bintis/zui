@@ -224,6 +224,7 @@ test {
     _ = @import("gpu/device.zig");
     _ = @import("gpu/pipeline_cache.zig");
     _ = @import("scene.zig");
+    _ = @import("ring.zig");
     _ = @import("canvas.zig");
     _ = @import("sheets.zig");
     _ = @import("canvas_test.zig");
