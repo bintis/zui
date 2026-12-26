@@ -368,8 +368,10 @@ pub const Device = struct {
             "VK_EXT_global_priority",
             maintenance1,
         };
+        const urgent = mayRank();
         for (optional) |name| {
             if (!has(known, name)) continue;
+            if (!urgent and std.mem.endsWith(u8, name, "_global_priority")) continue;
             if (!swapchain_maintained and std.mem.eql(u8, name, maintenance1)) continue;
             extensions[extension_count] = name;
             extension_count += 1;
@@ -620,6 +622,15 @@ fn deviceCall(lookup: DeviceLookup, name: [:0]const u8) vk.PFN_vkVoidFunction {
         return lookup.get(lookup.handle, call.ptr);
     }
     return lookup.get(lookup.handle, name.ptr);
+}
+
+fn mayRank() bool {
+    if (builtin.os.tag != .linux or system.android) return true;
+    const linux = std.os.linux;
+    var header: linux.cap_user_header_t = .{ .version = 0x20080522, .pid = 0 };
+    var sets: [2]linux.cap_user_data_t = undefined;
+    if (linux.errno(linux.capget(&header, &sets[0])) != .SUCCESS) return false;
+    return sets[0].effective & (1 << linux.CAP.SYS_NICE) != 0;
 }
 
 fn createDevice(
