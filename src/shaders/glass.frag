@@ -287,10 +287,12 @@ vec4 glassPane(GlassParams g, vec2 p) {
     c += (vec4(1.0) - c) * white;
     hides += (1.0 - hides) * white;
     float share = mask * g.optics_c.w;
-    if (!reads || (g.meta.x & flag_keep_alpha) == 0u) return c * share;
+    if (!reads) return c * share;
+    c = dithered(c * share, gl_FragCoord.xy);
+    if ((g.meta.x & flag_keep_alpha) == 0u) return c;
     hides *= share;
     if (veil != 0u) return vec4(0.0, 0.0, 0.0, hides.y);
-    return vec4(c.rgb * share, (hides.x - hides.y) / max(1.0 - hides.y, 0.0001));
+    return vec4(c.rgb, (hides.x - hides.y) / max(1.0 - hides.y, 0.0001));
 }
 
 void main() {
@@ -320,7 +322,7 @@ void main() {
         vec4 blur_c = texture(blur_tex, buv);
         vec4 mixed = mix(sharp_c, blur_c, frac);
         mixed.rgb = mix(mixed.rgb, g.tint.rgb * mixed.a, g.tint.a * frac);
-        result = mixed * (mask * alpha);
+        result = dithered(mixed * (mask * alpha), gl_FragCoord.xy);
         return;
     }
 
@@ -335,5 +337,5 @@ void main() {
     vec4 old_c = texture(sharp_tex, min(uv, g.tex_limit.xy));
     vec4 new_c = texture(blur_tex, min(uv, g.tex_limit.zw));
     vec4 blended = mix(new_c, old_c, w);
-    result = blended * (mask * alpha);
+    result = dithered(blended * (mask * alpha), gl_FragCoord.xy);
 }

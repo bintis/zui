@@ -31,7 +31,6 @@ const Sweep = struct {
     spot: [4]f32,
     source: [4]f32 = .{ 0, 0, 1, 1 },
     ways: []const f32 = &.{1},
-    grain: f32 = 0,
 };
 
 pub const Cell = struct {
@@ -358,7 +357,7 @@ pub fn sweep(c: *Canvas, to: *const Image, s: Sweep) !void {
             .source = s.source,
             .filter_value = .{ 1, 1, 1, 0 },
             .blur = .{ s.step[0], s.step[1], s.most[0], s.most[1] },
-            .grain = s.grain,
+            .grain = canvas.grain,
         };
         const bytes = @sizeOf(pipes.Filter);
         const layout = c.pipelines.filter_layout;

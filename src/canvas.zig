@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const Image = targets.Image;
 const Scene = model.Scene;
 const Atlas = @import("atlas.zig").Atlas;
+const log = std.log.scoped(.zui);
 
 const epoch_limit_ns = 1000 * std.time.ns_per_s;
 pub const layer_parts = 4;
@@ -27,7 +28,7 @@ const busy_share = 8;
 const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
 const store_step = 256 / 32;
 const pixel_limit = 1 << 20;
-const grain = 0.99 / 255.0;
+pub const grain = 1.0;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
 const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1089,6 +1090,11 @@ pub const Canvas = struct {
             layer.key = 0;
             layer.down = room.down;
             layer.tag = n.tag;
+            if (n.blur > 0 and layer.want != 0) {
+                const line = "blur layer {d}: down {d}, {d:.0}x{d:.0} px, tone {d:.2} {d:.2}";
+                const box = room.box;
+                log.info(line, .{ n.tag, room.down, box[2], box[3], n.tone[0], n.tone[1] });
+            }
             try c.ship(index, &.{c.logical(room.box)}, group);
             if (layer.cell != null) continue;
             level = @max(level, n.depth);
@@ -1283,7 +1289,6 @@ pub const Canvas = struct {
             .step = step,
             .most = most,
             .spot = .{ 0, 0, 1 / size[0], 1 / size[1] },
-            .grain = grain,
         });
         c.target.drawn();
         try c.target.move(to, read_layout);
