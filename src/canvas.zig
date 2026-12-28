@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const Image = targets.Image;
 const Scene = model.Scene;
 const Atlas = @import("atlas.zig").Atlas;
+const worlds = @import("world.zig");
 const log = std.log.scoped(.zui);
 
 const epoch_limit_ns = 1000 * std.time.ns_per_s;
@@ -150,6 +151,8 @@ pub const Canvas = struct {
     owns: bool = false,
     exported: [2]zui.Buffer = undefined,
     glass: glass.Stores = .{},
+    world: ?zui.World = null,
+    pub const vulkan = worlds.vulkan;
 
     pub fn open(gpa: Allocator, surface: zui.Surface, size: zui.Size) zui.Error!*Canvas {
         const atlas = try Atlas.openOwned(gpa, surface.display);
@@ -563,6 +566,7 @@ pub const Canvas = struct {
         c.glass.planned = false;
         const seconds: f64 = @floatFromInt(now_ns -% c.epoch_ns);
         c.now = @floatCast(seconds / std.time.ns_per_s);
+        if (c.world != null) c.target.whole = true;
         const loaded = c.still() or !std.meta.isError(c.upload());
         c.damageAll();
         c.target.laps.end(.upload);
@@ -1046,7 +1050,8 @@ pub const Canvas = struct {
         t.laps.end(.made);
         try c.paintLayers(rects, shown);
         t.laps.end(.layers);
-        const clear = cleared(t.blended, background);
+        if (c.world) |world| try worlds.under(c, world);
+        const clear: ?[4]f32 = if (c.world == null) cleared(t.blended, background) else null;
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
         for (areas, rects) |area, rect| {
             const buffer = try t.draw(&t.canvas, clear, area);

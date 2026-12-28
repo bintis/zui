@@ -192,6 +192,26 @@ pub const Memory = struct {
     taps: u64 = 0,
 };
 pub const Tap = struct { ns: u64, rects: []const Box, pixels: []const u8 };
+pub const Vulkan = struct {
+    get: ?*const anyopaque,
+    instance: ?*anyopaque,
+    physical: ?*anyopaque,
+    device: ?*anyopaque,
+    queue: ?*anyopaque,
+    family: u32,
+    format: u32,
+};
+pub const Stage = struct {
+    commands: ?*anyopaque,
+    view: ?*anyopaque,
+    width: u32,
+    height: u32,
+    slot: u8,
+};
+pub const World = struct {
+    context: *anyopaque,
+    draw: *const fn (context: *anyopaque, stage: Stage) void,
+};
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
 
 pub const features = @import("features.zig");
@@ -226,6 +246,7 @@ test {
     _ = @import("scene.zig");
     _ = @import("ring.zig");
     _ = @import("canvas.zig");
+    _ = @import("world.zig");
     _ = @import("sheets.zig");
     _ = @import("canvas_test.zig");
     _ = @import("fade_test.zig");

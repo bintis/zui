@@ -22,6 +22,7 @@
 | `src/surface.zig` | 全分辨率（`>1024px`）纹理槽选项、双缓冲即时流式表面与跨平台外部纹理描述符（`SurfaceOptions`、`ExternalFormat`、`ExternalHandle`、`ExternalTexture`） |
 | `src/canvas.zig`、`src/canvas_test.zig` | `Canvas`：上传命令、离屏层、效果合成、帧流程与单元测试 |
 | `src/sheets.zig` | 组的图层图像：小的模糊组共用的图层页（`Sheet`）和其他组自己的图像 |
+| `src/world.zig` | `Canvas.vulkan` 和 `world` 入口的调用（第 4 节） |
 | `src/textures.zig` | `Textures`：纹理块、图片、路径和字形页的位置，图片上限，上传队列 |
 | `src/scene.zig` | `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试 |
 | `src/motion.zig` | 曲线公式（cubic、spring、decay） |
@@ -139,6 +140,26 @@ pub const Frame = struct {
     step_ns: u64 = std.math.maxInt(u64),
 };
 pub const Tap = struct { ns: u64, rects: []const Box, pixels: []const u8 };
+pub const Vulkan = struct {
+    get: ?*const anyopaque, // vkGetInstanceProcAddr
+    instance: ?*anyopaque, // VkInstance
+    physical: ?*anyopaque, // VkPhysicalDevice
+    device: ?*anyopaque, // VkDevice
+    queue: ?*anyopaque, // VkQueue
+    family: u32,
+    format: u32, // 画面图像的 VkFormat
+};
+pub const Stage = struct {
+    commands: ?*anyopaque, // VkCommandBuffer
+    view: ?*anyopaque, // 画面图像的 VkImageView
+    width: u32,
+    height: u32,
+    slot: u8,
+};
+pub const World = struct {
+    context: *anyopaque,
+    draw: *const fn (context: *anyopaque, stage: Stage) void,
+};
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
 
 pub const Scene = struct {
@@ -177,6 +198,8 @@ pub const Canvas = struct {
     pub fn warmGlass(c: *Canvas, see_through: bool) Error!void
     pub fn gpuTime(c: *Canvas) u64
     pub fn tapped(c: *Canvas) Error!?Tap
+    world: ?World = null,
+    pub fn vulkan(c: *const Canvas) Vulkan
 };
 
 pub const HostHeap = struct {
@@ -259,6 +282,9 @@ pub const HostHeap = struct {
 - `Property.tone`：动效改变组的 `tone`。静止值是 `{ 1, 1 }`。
 - 内存：CPU 上每个实例只保留包围盒、tag、组编号，以及差异比较用的哈希。
 
+- `world`：调用方在界面下面画自己的内容（例如 3D 世界）的入口。默认是 null，zui 的行为不变。不为 null 时，每一帧都是整个画面重画：zui 不用 `background` 清除画面，在画 4 个场景之前调用一次 `draw`。调用时，命令缓冲区正在记录，没有打开的渲染；画面图像的布局是 `VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL`。`draw` 用自己的 `vkCmdBeginRendering` 把 `view` 作为颜色附件，写满 `width` × `height` 的每个像素，然后结束渲染，并让画面图像保持这个布局。深度图像和管线属于调用方。`slot` 是这一帧的槽（0 或 1）：zui 只在 GPU 用完一个槽以后再次使用它，所以调用方可以为每个槽保留一份每帧数据，并在 `draw` 中改写这个槽的数据。surface 没有准备好或这一帧被丢弃时，zui 不调用 `draw`。场景中的背景效果（`backdrop_blur`、`glass`）读到的是调用方画的内容。调用方在 `close` 之前把 `world` 设回 null，并销毁自己的 GPU 对象。
+- `vulkan`：返回 zui 的 Vulkan 对象，供 `world` 的调用方创建自己的图像、缓冲区和管线。调用方用 `get`（`vkGetInstanceProcAddr`）取得函数指针。对象属于 zui，调用方不销毁它们。实例的版本是 Vulkan 1.3，设备启用了 dynamic rendering。调用方只在主线程、并且只在 `draw` 之内或两次 `frame` 之间使用 `queue` 和设备。
+
 ## 5. GPU 数据
 
 按设计第 4 节，有以下不同：
@@ -286,3 +312,4 @@ pub const HostHeap = struct {
 10. 图片上限：当前重建的图片先上传；保留的图片等待没有 damage 的帧，其他图片删除；`exit` 期间图片层不给其他图片；没有上限时队列行为不变。
 11. 图片渐隐：没有离屏层；CPU 上的着色器副本与离屏层的结果相差不超过 1/255；damage 只有图片自己的矩形；图片与相邻项目在同一条绘制命令中。
 12. `HostHeap`：Vulkan 回调保持请求的对齐，重新分配保留内容，释放后计数回到原值。
+13. `world`：`draw` 收到画面图像的大小和这一帧的槽，画面图像不离开颜色附件布局。
