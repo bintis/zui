@@ -379,6 +379,7 @@ pub const Target = struct {
     whole: bool = true,
     fresh: bool = false,
     shots: [3]Shot = @splat(.{}),
+    overrun: Shot = .{},
     shot: usize = 0,
     unread: usize = 0,
     tapping: bool = false,
@@ -519,6 +520,7 @@ pub const Target = struct {
             d.vkDestroyCommandPool(device.handle, slot.pool, null);
         }
         for (&self.shots) |*shot| shot.buffer.destroy(device);
+        self.overrun.buffer.destroy(device);
         d.vkDestroyQueryPool(device.handle, self.timer, null);
         if (self.exports.len == 0) self.canvas.destroy(device);
         for (self.blocks.items) |*block| {
@@ -556,6 +558,7 @@ pub const Target = struct {
             const free = slot.lent == 0 and self.spent(slot, keep, forever);
             if (free) slot.staging.destroy(self.device);
         }
+        if (whole and !self.recording) self.overrun.buffer.destroy(self.device);
         return whole;
     }
 
@@ -748,6 +751,9 @@ pub const Target = struct {
 
     fn snap(self: *Target, buffer: vk.VkCommandBuffer, count: usize) !*Shot {
         const shot = &self.shots[self.shot];
+        if (shot.bytes > 0 and !self.passed(.{ .slot = shot.slot, .round = shot.round })) {
+            return error.Busy;
+        }
         const size: vk.VkExtent2D = .{ .width = self.canvas.width, .height = self.canvas.height };
         const whole = [1]vk.VkRect2D{.{ .offset = .{ .x = 0, .y = 0 }, .extent = size }};
         const lost = count == 0 or self.unread == self.shots.len;
@@ -1132,6 +1138,14 @@ pub const Target = struct {
         d.vkCmdWriteTimestamp(slot.commands, bottom, self.timer, @intCast(self.slot * 2 + 1));
         slot.timed = true;
         self.recording = false;
+        errdefer {
+            device.invalidate();
+            slot.timed = false;
+            self.await_image = null;
+            self.current = null;
+            self.whole = true;
+            self.stale = true;
+        }
         try checked("vkEndCommandBuffer", d.vkEndCommandBuffer(slot.commands));
         const stage: vk.VkPipelineStageFlags = vk.VK_PIPELINE_STAGE_TRANSFER_BIT;
         const present_layout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
@@ -1191,26 +1205,34 @@ pub const Target = struct {
         return sum;
     }
 
-    fn hand(self: *Target, index: u32, count: usize) !void {
+    fn hand(self: *Target, index: u32, count: usize) !?*Shot {
         try self.move(&self.canvas, source_layout);
         const buffer = try self.commands();
         const shot = if (self.tapping) try self.snap(buffer, count) else null;
         try self.move(&self.canvas, general);
-        self.last_whole = count == 0;
-        self.last_count = count;
         self.slots[self.slot].rects = @max(count, 1);
-        @memcpy(self.last[0..count], self.damage[0..count]);
-        self.whole = false;
-        self.damaged = 0;
         try self.send();
         exporting.shut(self.fence);
-        self.fence = exporting.fence(self.device, self.signal);
+        self.fence = -1;
+        self.fence = exporting.fence(self.device, self.signal) catch |failure| {
+            self.session.detached = true;
+            return failure;
+        };
+        self.last_whole = count == 0;
+        self.last_count = count;
+        @memcpy(self.last[0..count], self.damage[0..count]);
         self.exports[index].image = self.canvas;
         self.exports[index].held = true;
         self.canvas = .{};
         self.current = null;
         self.previous = index;
         self.shown = @intCast(index);
+        return shot;
+    }
+
+    fn accepted(self: *Target, shot: ?*Shot) void {
+        self.whole = false;
+        self.damaged = 0;
         if (shot) |taken| {
             taken.ns = clock();
             self.shot = (self.shot + 1) % self.shots.len;
@@ -1255,14 +1277,19 @@ pub const Target = struct {
         self.drawn();
         var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
         const count = if (self.whole or self.fresh) 0 else self.damaged;
+        const overrun = self.tapping and self.unread == self.shots.len;
+        if (overrun) std.mem.swap(Shot, &self.shots[self.shot], &self.overrun);
+        errdefer {
+            if (overrun) std.mem.swap(Shot, &self.shots[self.shot], &self.overrun);
+            self.whole = true;
+            self.session.metrics.fallback = .failed;
+        }
         self.fresh = false;
         for (self.damage[0..count], rects[0..count]) |box, *shown| {
             shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
         }
-        if (self.exports.len > 0) return self.hand(index, count);
+        if (self.exports.len > 0) return self.accepted(try self.hand(index, count));
         const ahead = self.filled and !self.tapping and !self.changed();
-        self.whole = false;
-        self.damaged = 0;
         if (!ahead) try self.fill(index);
         const shot = if (self.tapping) try self.snap(try self.commands(), count) else null;
         self.slots[self.slot].rects = @max(count, 1);
@@ -1290,17 +1317,13 @@ pub const Target = struct {
         const boxes: []const zui.Box = @ptrCast(self.damage[0..hint]);
         self.session.metrics.present_pixels = common.pixels(boxes, self.width, self.height);
         const result = device.d.vkQueuePresentKHR(device.queue, &info);
-        if (shot) |taken| {
-            taken.ns = clock();
-            self.shot = (self.shot + 1) % self.shots.len;
-            self.unread = @min(self.unread + 1, self.shots.len);
+        if (result != vk.VK_SUCCESS and result != vk.VK_SUBOPTIMAL_KHR) {
+            self.stale = true;
+            self.session.detached = result == vk.VK_ERROR_SURFACE_LOST_KHR;
+            try checked("vkQueuePresentKHR", result);
         }
-        const outdated = result == vk.VK_ERROR_OUT_OF_DATE_KHR;
-        if (outdated or result == vk.VK_SUBOPTIMAL_KHR) {
-            if (outdated) _ = gpu.failedOnce("vkQueuePresentKHR", result);
-            self.stale = self.stale or outdated or system.rebuild_suboptimal;
-        } else try checked("vkQueuePresentKHR", result);
-        try self.send();
+        if (result == vk.VK_SUBOPTIMAL_KHR and system.rebuild_suboptimal) self.stale = true;
+        self.accepted(shot);
         self.frames[index].presented_ns = clock();
         device.measure(self.frames[index].presented_ns);
     }

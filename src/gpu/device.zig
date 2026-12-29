@@ -240,7 +240,11 @@ pub const Device = struct {
     fn track(result: vk.VkResult) void {
         if (result != vk.VK_ERROR_DEVICE_LOST) return;
         const device = shared orelse return;
-        if (device.lost()) return;
+        device.invalidate();
+    }
+
+    pub fn invalidate(device: *Device) void {
+        if (device != shared or device.lost()) return;
         generation_id +%= 1;
         device.generation = generation_id;
         failed = device;

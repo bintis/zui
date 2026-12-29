@@ -1879,3 +1879,63 @@ test "a paused canvas queues work and makes no GPU calls until visible" {
     try std.testing.expect(!c.frame(500, @splat(0)).more);
     try std.testing.expectEqual(0, c.status().submitted);
 }
+
+test "a rejected image retains damage and every unread tap until a successful retry" {
+    const Swap = struct {
+        var result: vk.VkResult = vk.VK_SUCCESS;
+        fn present(_: vk.VkQueue, _: [*c]const vk.VkPresentInfoKHR) callconv(.c) vk.VkResult {
+            return result;
+        }
+
+        fn read(
+            _: vk.VkCommandBuffer,
+            _: vk.VkImage,
+            _: vk.VkImageLayout,
+            _: vk.VkBuffer,
+            _: u32,
+            _: [*c]const vk.VkBufferImageCopy,
+        ) callconv(.c) void {}
+    };
+    var b: Bed = undefined;
+    try Loads.open(&b);
+    defer Loads.close(&b);
+    b.device.d.vkQueuePresentKHR = &Swap.present;
+    b.device.d.vkCmdCopyImageToBuffer = &Swap.read;
+    b.device.present_regions = true;
+    b.device.calibrate = null;
+    b.pipelines.warmed = true;
+    var frames = [_]Image{.{ .handle = @ptrFromInt(8), .width = 400, .height = 100 }};
+    var finished = [_]vk.VkSemaphore{@ptrFromInt(8)};
+    const t = &b.target;
+    t.exports = &.{};
+    t.surface = @ptrFromInt(8);
+    t.frames = &frames;
+    t.finished = &finished;
+    t.tapping = true;
+    t.unread = 3;
+    t.overrun.buffer.size = 400 * 100 * 4;
+    for (&t.shots, 0..) |*shot, i| {
+        shot.buffer.size = 400 * 100 * 4;
+        shot.ns = i + 1;
+    }
+    t.current = 0;
+    t.stale = false;
+    Swap.result = vk.VK_ERROR_OUT_OF_DATE_KHR;
+    const lost = Loads.frame(&b, true, 1);
+    try std.testing.expect(!lost.drawn and lost.more);
+    try std.testing.expectEqual(3, t.unread);
+    try std.testing.expectEqual(0, t.shot);
+    try std.testing.expectEqual(1, t.shots[0].ns);
+    try std.testing.expect(t.stale and t.whole and t.current == null);
+    try std.testing.expectEqual(0, t.session.submitted);
+    t.current = 0;
+    t.stale = false;
+    Swap.result = vk.VK_SUBOPTIMAL_KHR;
+    const retry = Loads.frame(&b, false, 2);
+    try std.testing.expect(retry.drawn and retry.rects.len == 0);
+    try std.testing.expectEqual(3, t.unread);
+    try std.testing.expectEqual(1, t.shot);
+    try std.testing.expectEqual(2, t.shots[1].ns);
+    try std.testing.expectEqual(400 * 100 * 4, t.shots[0].bytes);
+    try std.testing.expectEqual(1, t.session.submitted);
+}

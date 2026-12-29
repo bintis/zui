@@ -517,6 +517,7 @@ pub const Canvas = struct {
         for (c.stores) |store| m.records += store.buffer.footprint;
         for (t.slots) |slot| m.staging += slot.staging.footprint;
         for (t.shots) |shot| m.taps += shot.buffer.footprint;
+        m.taps += t.overrun.buffer.footprint;
         return m;
     }
 
