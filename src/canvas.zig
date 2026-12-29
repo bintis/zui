@@ -296,7 +296,9 @@ pub const Canvas = struct {
     }
 
     pub fn resize(c: *Canvas, size: zui.Size) void {
-        if (c.target.session.paused(c.size)) c.target.whole = true;
+        const presented = c.target.session.submitted > 0;
+        const scale_changed = presented and c.size.scale != size.scale;
+        if (c.target.session.paused(c.size) or scale_changed) c.target.whole = true;
         c.size = size;
         c.target.resize(size.width, size.height);
         for (&c.scenes) |*s| s.scale = size.scale;

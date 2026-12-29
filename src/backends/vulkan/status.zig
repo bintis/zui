@@ -50,7 +50,7 @@ pub fn capabilities(c: *const Canvas) zui.Capabilities {
         .pipeline_cache = desktop,
         .export_dma_buf = desktop and d.exporting != null,
         .max_image_dimension = d.max_image_dim,
-        .partial_copy = false,
+        .partial_copy = @import("../../gpu/target.zig").preserve and t.exports.len == 0,
         .dirty_present = d.present_regions,
     };
 }
@@ -68,9 +68,6 @@ pub fn record(c: *Canvas, shown: zui.Frame) void {
     m.uploaded_bytes = @intCast(c.atlas.textures.uploaded);
     if (!shown.drawn) return;
     m.redrawn_pixels = common.pixels(shown.rects, t.width, t.height);
-    m.changed_pixels = m.redrawn_pixels;
-    const slot = &t.slots[t.slot];
-    m.staged_bytes = slot.fed;
-    m.raster_pixels = slot.texels;
+    if (t.exports.len > 0) m.changed_pixels = m.redrawn_pixels;
     t.session.accepted();
 }

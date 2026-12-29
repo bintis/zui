@@ -143,9 +143,7 @@ pub fn needsDisplay(c: anytype) bool {
 
 pub fn pixels(rects: []const zui.Box, w: u32, h: u32) u64 {
     if (rects.len == 0) return @as(u64, w) * h;
-    var sum: u64 = 0;
-    for (rects) |r| sum += @as(u64, r.w) * r.h;
-    return sum;
+    return @import("presentation.zig").area(rects);
 }
 
 pub fn gather(c: anytype) void {
