@@ -21,12 +21,15 @@ const gui_libs = [_][]const u8{
     "xkbcommon",
 };
 
-fn pkgQuery(b: *Build, flag: []const u8, pkgs: []const []const u8) []const u8 {
+fn pkgQuery(b: *Build, flag: []const u8, pkgs: []const []const u8) ![]const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     argv.append(b.allocator, "pkg-config") catch @panic("oom");
     argv.append(b.allocator, flag) catch @panic("oom");
     for (pkgs) |p| argv.append(b.allocator, p) catch @panic("oom");
-    return b.run(argv.items);
+    return switch (b.runFallible(argv.items, .{ .stderr_behavior = .ignore })) {
+        .success => |flags| flags,
+        else => error.PkgConfigFailed,
+    };
 }
 
 fn addPkgConfig(
@@ -34,21 +37,21 @@ fn addPkgConfig(
     c_step: ?*Build.Step.TranslateC,
     mod: ?*Build.Module,
     pkgs: []const []const u8,
-) void {
-    var it_i = std.mem.tokenizeAny(u8, pkgQuery(b, "--cflags-only-I", pkgs), " \t\r\n");
+) !void {
+    var it_i = std.mem.tokenizeAny(u8, try pkgQuery(b, "--cflags-only-I", pkgs), " \t\r\n");
     while (it_i.next()) |flag| if (std.mem.startsWith(u8, flag, "-I")) {
         const dir: Build.LazyPath = .{ .cwd_relative = flag[2..] };
         if (c_step) |cs| cs.addIncludePath(dir);
         if (mod) |m| m.addIncludePath(dir);
     };
     if (mod) |m| {
-        var it_l = std.mem.tokenizeAny(u8, pkgQuery(b, "--libs-only-L", pkgs), " \t\r\n");
+        var it_l = std.mem.tokenizeAny(u8, try pkgQuery(b, "--libs-only-L", pkgs), " \t\r\n");
         while (it_l.next()) |flag| if (std.mem.startsWith(u8, flag, "-L")) {
             const dir: Build.LazyPath = .{ .cwd_relative = flag[2..] };
             m.addLibraryPath(dir);
             m.addRPath(dir);
         };
-        var it_n = std.mem.tokenizeAny(u8, pkgQuery(b, "--libs-only-l", pkgs), " \t\r\n");
+        var it_n = std.mem.tokenizeAny(u8, try pkgQuery(b, "--libs-only-l", pkgs), " \t\r\n");
         while (it_n.next()) |flag| if (std.mem.startsWith(u8, flag, "-l")) {
             m.linkSystemLibrary(flag[2..], .{ .preferred_link_mode = .dynamic });
         };
@@ -108,14 +111,35 @@ pub fn build(b: *Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const zui_mod = buildZuiModule(b, target, optimize);
-    addPkgConfig(b, null, zui_mod, &.{"freetype2"});
+    const spec_mod = b.createModule(.{
+        .root_source_file = b.path("src/spec.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui_mod }},
+    });
+    const tests = b.addTest(.{ .root_module = spec_mod });
+    b.step("test", "Run spec unit tests").dependOn(&b.addRunArtifact(tests).step);
+
+    addWayland(b, zui_mod, target, optimize) catch {
+        const message = "The Wayland benchmark needs pkg-config and the libraries in README.md";
+        b.getInstallStep().dependOn(&b.addFail(message).step);
+    };
+}
+
+fn addWayland(
+    b: *Build,
+    zui_mod: *Build.Module,
+    target: Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) !void {
+    try addPkgConfig(b, null, zui_mod, &.{"freetype2"});
     const tc = b.addTranslateC(.{
         .root_source_file = b.path("src/c.h"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
-    addPkgConfig(b, tc, null, &gui_libs);
+    try addPkgConfig(b, tc, null, &gui_libs);
 
     var sources: [protocols.len]Build.LazyPath = undefined;
     for (protocols, 0..) |p, i| {
@@ -135,7 +159,7 @@ pub fn build(b: *Build) void {
             .{ .name = "c", .module = tc.createModule() },
         },
     });
-    addPkgConfig(b, null, app_mod, &gui_libs);
+    try addPkgConfig(b, null, app_mod, &gui_libs);
     for (sources) |s| app_mod.addCSourceFile(.{ .file = s, .flags = &.{"-std=c11"} });
     if (b.graph.environ_map.get("ZUI_VULKAN_LOADER_LIB")) |vl| {
         if (vl.len > 0) app_mod.addRPath(.{ .cwd_relative = vl });
@@ -146,13 +170,4 @@ pub fn build(b: *Build) void {
 
     const exe = b.addExecutable(.{ .name = "zui-bench", .root_module = app_mod });
     b.installArtifact(exe);
-
-    const spec_mod = b.createModule(.{
-        .root_source_file = b.path("src/spec.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zui", .module = zui_mod }},
-    });
-    const tests = b.addTest(.{ .root_module = spec_mod });
-    b.step("test", "Run spec unit tests").dependOn(&b.addRunArtifact(tests).step);
 }
