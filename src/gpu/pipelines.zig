@@ -39,25 +39,8 @@ const Returned = struct {
     }
 };
 
-pub const Push = extern struct {
-    view: [2]f32,
-    origin: [2]f32,
-    scale: f32,
-    now: f32,
-    bases: [4]u32,
-    instance_base: u32 = 0,
-};
-
-pub const Filter = extern struct {
-    destination: [4]f32,
-    edge_width: [4]f32,
-    edge_box: [4]f32,
-    spot: [4]f32,
-    source: [4]f32 = .{ 0, 0, 1, 1 },
-    filter_value: [4]f32,
-    blur: [4]f32 = @splat(0),
-    grain: f32 = 0,
-};
+pub const Push = @import("../backends/commands.zig").Push;
+pub const Filter = @import("../backends/commands.zig").Filter;
 
 pub const Pipelines = struct {
     device: *Device,

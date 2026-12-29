@@ -238,6 +238,9 @@ test {
     _ = backend;
     _ = @import("replay.zig");
     _ = @import("damage.zig");
+    _ = @import("backends/commands.zig");
+    _ = @import("backends/readback.zig");
+    _ = @import("backends/d3d11/abi.zig");
     _ = @import("motion.zig");
     _ = @import("path.zig");
     _ = @import("glass.zig");

@@ -1,0 +1,209 @@
+// Copyright (c) 2026 Bintis@Xiryn
+// SPDX-License-Identifier: MIT
+const std = @import("std");
+const zui = @import("../../root.zig");
+const api = @import("abi.zig");
+const Ref = api.Ref;
+const call = api.method;
+const check = api.check;
+const drop = api.drop;
+const Device = @import("device.zig");
+const areas = @import("../../damage.zig");
+const history = @import("../../presentation.zig");
+const Library = @import("../../windows_library.zig").Library;
+
+const Composition = struct {
+    library: ?Library = null,
+    device: Ref = null,
+    target: Ref = null,
+    visual: Ref = null,
+
+    fn close(self: *Composition) void {
+        if (self.target != null) {
+            const Set = fn (Ref, Ref) callconv(.winapi) i32;
+            _ = call(self.target, 3, Set)(self.target, null);
+            _ = call(self.device, 3, fn (Ref) callconv(.winapi) i32)(self.device);
+        }
+        drop(self.visual);
+        drop(self.target);
+        drop(self.device);
+        if (self.library) |*lib| lib.close();
+        self.* = .{};
+    }
+
+    fn mount(self: *Composition, d: *Device, window: Ref, chain: Ref) api.Error!void {
+        self.library = Library.open("dcomp.dll") catch return error.Unavailable;
+        errdefer self.close();
+        const Create = *const fn (Ref, *const api.Guid, *Ref) callconv(.winapi) i32;
+        const make = self.library.?.lookup(Create, "DCompositionCreateDevice") orelse
+            return error.Unavailable;
+        try check(make(d.dxgi, &api.Guid.composition, &self.device));
+        const Connect = fn (Ref, Ref, i32, *Ref) callconv(.winapi) i32;
+        try check(call(self.device, 6, Connect)(self.device, window, 1, &self.target));
+        const Layer = fn (Ref, *Ref) callconv(.winapi) i32;
+        try check(call(self.device, 7, Layer)(self.device, &self.visual));
+        const Set = fn (Ref, Ref) callconv(.winapi) i32;
+        try check(call(self.visual, 15, Set)(self.visual, chain));
+        try check(call(self.target, 3, Set)(self.target, self.visual));
+        try check(call(self.device, 3, fn (Ref) callconv(.winapi) i32)(self.device));
+    }
+};
+
+fn direct(window: Ref) bool {
+    var user = Library.open("user32.dll") catch return false;
+    defer user.close();
+    const Style = *const fn (Ref, i32) callconv(.winapi) i32;
+    const get = user.lookup(Style, "GetWindowLongW") orelse return false;
+    return get(window, -20) & 0x00200000 != 0;
+}
+
+pub const Chain = struct {
+    handle: Ref = null,
+    identity: Ref = null,
+    buffer: Ref = null,
+    width: u32 = 0,
+    height: u32 = 0,
+    images: u32 = 0,
+    history: history.History = .{},
+    composition: Composition = .{},
+    previous: ?usize = null,
+    rotating: bool = true,
+    occluded: bool = false,
+
+    pub fn close(self: *Chain, d: *Device) void {
+        if (self.handle == null) return;
+        self.composition.close();
+        drop(self.buffer);
+        drop(self.identity);
+        drop(self.handle);
+        d.reset();
+        self.* = .{};
+    }
+
+    pub fn transparent(self: *const Chain) bool {
+        return self.composition.visual != null;
+    }
+
+    fn compose(self: *Chain, d: *Device, window: Ref, config: api.Swap) api.Error!Ref {
+        var desc = config;
+        desc.alpha = 1;
+        const Make = fn (Ref, Ref, *const api.Swap, Ref, *Ref) callconv(.winapi) i32;
+        var chain: Ref = null;
+        try check(call(d.factory, 24, Make)(d.factory, d.gpu, &desc, null, &chain));
+        errdefer drop(chain);
+        try self.composition.mount(d, window, chain);
+        return chain;
+    }
+
+    fn create(self: *Chain, d: *Device, window: Ref, config: api.Swap) api.Error!Ref {
+        if (direct(window)) {
+            if (self.compose(d, window, config)) |chain| return chain else |err| {
+                if (err != error.Unavailable) return err;
+            }
+        }
+        const Make = fn (Ref, Ref, Ref, *const api.Swap, Ref, Ref, *Ref) callconv(.winapi) i32;
+        var chain: Ref = null;
+        const make = call(d.factory, 15, Make);
+        try check(make(d.factory, d.gpu, window, &config, null, null, &chain));
+        return chain;
+    }
+
+    pub fn fit(
+        self: *Chain,
+        d: *Device,
+        window: Ref,
+        width: u32,
+        height: u32,
+        images: u32,
+    ) api.Error!void {
+        if (window == null) return error.SurfaceLost;
+        if (width == 0 or height == 0) return error.Busy;
+        if (@max(width, height) > d.max_image_dim) return error.Unavailable;
+        const n = if (images == 0) 3 else std.math.clamp(images, 2, history.max_images);
+        if (self.handle == null) {
+            const config = api.Swap{ .width = width, .height = height, .count = n };
+            self.handle = try self.create(d, window, config);
+            self.identity = api.query(self.handle, &api.Guid.chain3);
+        } else if (width != self.width or height != self.height or n != self.images) {
+            drop(self.buffer);
+            self.buffer = null;
+            d.reset();
+            const Resize = fn (Ref, u32, u32, u32, u32, u32) callconv(.winapi) i32;
+            try check(call(self.handle, 13, Resize)(self.handle, n, width, height, api.bgra, 0));
+        }
+        if (self.buffer == null) {
+            const Get = fn (Ref, u32, *const api.Guid, *Ref) callconv(.winapi) i32;
+            try check(call(self.handle, 9, Get)(self.handle, 0, &api.Guid.texture, &self.buffer));
+        }
+        self.width = width;
+        self.height = height;
+        self.images = n;
+        self.history.reset(n, width, height);
+        self.previous = null;
+        self.rotating = true;
+        self.occluded = false;
+    }
+
+    pub fn probe(self: *Chain) api.Error!void {
+        if (!self.occluded) return;
+        const Test = fn (Ref, u32, u32) callconv(.winapi) i32;
+        const hr = call(self.handle, 8, Test)(self.handle, 0, 1);
+        if (hr == api.occluded) return error.Busy;
+        try check(hr);
+        self.occluded = false;
+    }
+
+    fn index(self: *Chain) usize {
+        const at = self.identity orelse return history.max_images;
+        const get = call(at, 36, fn (Ref) callconv(.winapi) u32);
+        const current = get(at);
+        if (current >= self.images or current == self.previous) self.rotating = false;
+        return if (self.rotating) current else history.max_images;
+    }
+
+    pub fn send(
+        self: *Chain,
+        d: *Device,
+        src: Ref,
+        rects: []const zui.Box,
+        mode: zui.Present,
+        session: anytype,
+        timer: *@import("queries.zig").Timer,
+    ) api.Error!void {
+        const index0 = self.index();
+        const log = &self.history;
+        log.record(rects.len == 0, rects);
+        errdefer log.finish(index0, false);
+        const patch = log.plan(index0, session.options.partial_copy);
+        const stats = &session.metrics;
+        stats.fallback = patch.reason;
+        stats.changed_pixels = history.area(log.pending.boxes());
+        stats.copied_pixels = history.area(patch.boxes());
+        var hints: [areas.limit]api.Rect = undefined;
+        var params = api.Present{};
+        if (patch.whole) {
+            d.copyAll(self.buffer, src);
+        } else {
+            for (patch.boxes(), 0..) |r, i| {
+                const x: u32 = @intCast(r.x);
+                const y: u32 = @intCast(r.y);
+                d.copy(self.buffer, x, y, src, .of(x, y, r.w, r.h));
+                hints[i] = .of(areas.boxOf(r));
+            }
+            params.count = @intCast(patch.damaged);
+            params.rects = &hints;
+        }
+        timer.end(d);
+        const Show = fn (Ref, u32, u32, *const api.Present) callconv(.winapi) i32;
+        const interval: u32 = @intFromBool(mode == .fifo);
+        const hr = call(self.handle, 22, Show)(self.handle, interval, 8, &params);
+        if (hr == api.occluded) {
+            self.occluded = true;
+            return error.Busy;
+        }
+        try check(hr);
+        log.finish(index0, true);
+        self.previous = index0;
+        stats.present_pixels = stats.copied_pixels;
+    }
+};

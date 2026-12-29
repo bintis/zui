@@ -27,7 +27,8 @@ pub const layer_parts = 4;
 pub const glass_parts = layer_parts + 1;
 const quiet_share = 4;
 const busy_share = 8;
-const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
+const commands = @import("backends/commands.zig");
+const strides = commands.strides;
 const store_step = 256 / 32;
 const coverage_mod = @import("damage.zig");
 const pixel_limit = coverage_mod.pixel_limit;
@@ -47,7 +48,7 @@ const transfer_access = vk.VK_ACCESS_TRANSFER_READ_BIT | vk.VK_ACCESS_TRANSFER_W
 const shader_read = vk.VK_ACCESS_SHADER_READ_BIT;
 const transfer_write = vk.VK_ACCESS_TRANSFER_WRITE_BIT;
 
-const Record = enum { instances, transforms, clips, gradients, motions };
+const Record = commands.Record;
 const Stage = enum { paint, painted, blur, ready };
 
 pub fn screen(phone: bool) zui.Options {
