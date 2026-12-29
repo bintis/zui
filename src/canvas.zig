@@ -276,7 +276,7 @@ pub const Canvas = struct {
         for (c.layers.items) |layer| c.drop(layer);
         sheets.clean(c);
         glass.freeStores(c);
-        if (c.set != null) t.destroy(.{ .set = c.set });
+        if (c.set != null) t.destroy(.{ .main_set = c.set });
         for (&c.transforms, &c.motions) |*transforms, *motions| {
             transforms.deinit(c.gpa);
             motions.deinit(c.gpa);
@@ -292,7 +292,7 @@ pub const Canvas = struct {
         if (layer.set != null) c.target.retire(.{ .set = layer.set });
         if (layer.soft.handle != null) c.target.retire(.{ .image = layer.soft });
         if (layer.soft_set != null) c.target.retire(.{ .set = layer.soft_set });
-        if (layer.bound.set != null) c.target.retire(.{ .set = layer.bound.set });
+        if (layer.bound.set != null) c.target.retire(.{ .glass_set = layer.bound.set });
     }
 
     pub fn resize(c: *Canvas, size: zui.Size) void {
@@ -428,12 +428,12 @@ pub const Canvas = struct {
         var image = try Image.create(t.device, shape, gpu.color_format, layer_usage);
         errdefer image.destroy(t.device);
         const set = try c.pipelines.textureSet(image.view);
-        errdefer c.pipelines.free(set);
+        errdefer c.pipelines.recycle(.texture, set);
         var soft: Image = .{};
         if (blurred) soft = try Image.create(t.device, shape, gpu.color_format, layer_usage);
         errdefer soft.destroy(t.device);
         const soft_set = if (blurred) try c.pipelines.textureSet(soft.view) else null;
-        errdefer if (blurred) c.pipelines.free(soft_set);
+        errdefer if (blurred) c.pipelines.recycle(.texture, soft_set);
         try c.crop(&layer.image, &image);
         if (blurred) try c.crop(&layer.soft, &soft);
         c.drop(layer.*);
@@ -937,7 +937,7 @@ pub const Canvas = struct {
         }
         try t.hold(1);
         const set = try c.pipelines.mainSet(handles, views);
-        if (c.set != null) t.retire(.{ .set = c.set });
+        if (c.set != null) t.retire(.{ .main_set = c.set });
         c.set = set;
         c.stale = false;
     }

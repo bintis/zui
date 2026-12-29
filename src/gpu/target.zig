@@ -258,6 +258,8 @@ pub const Retired = union(enum) {
     image: Image,
     buffer: Buffer,
     set: vk.VkDescriptorSet,
+    main_set: vk.VkDescriptorSet,
+    glass_set: vk.VkDescriptorSet,
 };
 
 pub const Mark = struct { slot: usize, round: u32 };
@@ -582,7 +584,9 @@ pub const Target = struct {
                 owned.destroy(self.device);
                 if (comptime @TypeOf(object) == Image) self.vacate(object);
             },
-            .set => |set| self.device.pipelines.?.free(set),
+            .set => |set| self.device.pipelines.?.recycle(.texture, set),
+            .main_set => |set| self.device.pipelines.?.recycle(.main, set),
+            .glass_set => |set| self.device.pipelines.?.recycle(.glass, set),
         }
     }
 

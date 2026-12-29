@@ -111,7 +111,7 @@ pub fn composite(
     if (bound.set == null or !same) {
         try t.hold(1);
         const set = try p.glassSet(views[0], views[1], c.glass.buffer.handle);
-        if (bound.set != null) t.retire(.{ .set = bound.set });
+        if (bound.set != null) t.retire(.{ .glass_set = bound.set });
         bound.* = .{ .set = set, .views = views, .buffer = c.glass.buffer.handle };
     }
     const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
