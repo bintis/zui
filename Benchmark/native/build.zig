@@ -46,8 +46,10 @@ pub fn build(b: *Build) void {
     options.addOption(bool, "external", f != .minimal and f != .no_external);
     const alpha = b.option(bool, "transparent", "Prepare a transparent window") orelse false;
     options.addOption(bool, "transparent", alpha);
-    const timing = b.option(bool, "present-time", "Measure Wayland feedback") orelse false;
-    if (timing and os != .linux) @panic("Wayland required");
+    const timing = b.option(bool, "present-time", "Measure Wayland or DXGI") orelse false;
+    if (timing and os != .linux and !(native and os == .windows)) {
+        @panic("Wayland or native D3D11 required");
+    }
     options.addOption(bool, "present_time", timing);
     app.addOptions("options", options);
     if (!native or os == .linux) {

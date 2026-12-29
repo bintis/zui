@@ -32,7 +32,7 @@ const Mapped = extern struct { ptr: [*]const u8, pitch: u32, stride: u32 };
 var pending: Action = .idle;
 var running: ?*Proof = null;
 
-fn method(obj: Ref, comptime slot: usize, comptime Sig: type) *const Sig {
+pub fn method(obj: Ref, comptime slot: usize, comptime Sig: type) *const Sig {
     const table: *const [*]const *const anyopaque = @ptrCast(@alignCast(obj.?));
     return @ptrCast(@alignCast(table.*[slot]));
 }

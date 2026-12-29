@@ -38,7 +38,8 @@ use `ZUI_VULKAN_INCLUDE`. A real macOS window needs the SDK and a GUI session.
 | signals, dxgi, kmt, dmabuf | Backend failures, external inputs and Linux export |
 | keyed | D3D11 mutex contention, handoff, producer reuse and rejected imports |
 | iosurface | CA owner subtree, padded BGRA and RGBA, release, bad imports and reattachment |
-| timeline, residency | Wayland presentation feedback and host allocator diagnostics |
+| timeline | Wayland presentation feedback or D3D11 frame statistics |
+| residency | Linux host allocator diagnostics |
 
 Use `-Dtrace=true` for per-frame work records. The `logic` step builds the CPU replay executable.
 Use `-Dread-window=true` on Vulkan and D3D11 to inspect the output before presentation or to
@@ -53,6 +54,22 @@ submission number, fallback, redraw, changed, copied and present areas, scroll r
 layer counts and surface residency. Join by scene, round and tick within a run. CPU transaction
 duration in the CA present column gives no timing information about GPU completion or display.
 Keep both trace and output inspection disabled for timing runs.
+
+For presentation diagnostics build with `-Dpresent-time=true` and select a moving scene.
+On Windows also use `-Dnative-renderer=true` and keep the window visible.
+
+```sh
+zig-out/bin/zui-probe display.csv timeline 1920 1080 60 10 5 1 scroll 125 60
+```
+
+The Windows header records the scene, QPC frequency and count per round. The `dxgi` rows contain
+round, index, deadline, start, submit end, retries, generation, last present status and ID, frame
+statistics status, observed ID, present refresh, sync refresh, raw QPC, synchronized vblank and
+observation end. Times other than raw QPC use nanoseconds. Index zero records one final observation
+without a submission. Within each round and generation match successful last present IDs to later
+observations by ID. Reject duplicates with conflicting times, missing IDs, disjoint statistics,
+a zero vblank or times outside the start and observation interval. The vblank is a compositor
+timing estimate. Retain the unmatched count and keep these samples separate from latency gates.
 
 The independent contracts check buffer rotation, movement, version changes, swept geometry,
 pixel tolerances and submission deadlines. Keep raw failures and label incomplete observations.

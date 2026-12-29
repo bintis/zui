@@ -249,7 +249,7 @@ const Probe = struct {
         });
     }
 
-    fn pace(io: Io, start: u64, index: u32, hz: u32) !u64 {
+    pub fn pace(io: Io, start: u64, index: u32, hz: u32) !u64 {
         const deadline = start + @as(u64, index) * ns / hz;
         const now = clock(io);
         if (now < deadline) try Io.sleep(io, .fromNanoseconds(deadline - now), .awake);
@@ -440,7 +440,10 @@ fn run(out: Output, cfg: Config) !void {
         },
         .stages => return @import("stages.zig").run(&probe, cfg),
         .timeline => {
-            if (options.present_time) return @import("feedback.zig").run(&probe, cfg);
+            if (options.present_time) {
+                if (dxgi) return @import("dxgi_stats.zig").run(&probe, cfg, clock);
+                return @import("feedback.zig").run(&probe, cfg);
+            }
             return error.DiagnosticsDisabled;
         },
         .migration, .migration_full => {
@@ -540,6 +543,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test {
+    _ = @import("dxgi_stats.zig");
     _ = @import("transfer.zig");
     _ = capture;
     _ = profile;
