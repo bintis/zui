@@ -18,8 +18,8 @@ const View = zui.FrameView;
 
 pub const Pass = struct {
     target: Plane,
-    origin: Point,
-    view: Point,
+    origin: [2]f32,
+    view: [2]f32,
     viewport: ?[2]u32 = null,
     area: zui.Region,
     scale: f32,
@@ -123,7 +123,7 @@ pub const Map = struct {
         const dx: Point = .{ inv[0], inv[1] };
         const dy: Point = .{ inv[2], inv[3] };
         const unit = pair(pass.down / pass.scale);
-        const origin = pass.origin / pair(pass.scale);
+        const origin = @as(Point, pass.origin) / pair(pass.scale);
         const start = Point{ inv[4] - rect[0], inv[5] - rect[1] };
         return .{
             .x = dx * unit,

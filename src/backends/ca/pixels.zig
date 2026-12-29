@@ -118,7 +118,7 @@ pub const Plane = struct {
     }
 
     pub fn over(p: Plane, x: usize, y: usize, src: V, keep_alpha: bool) void {
-        if (src[3] <= 0) return;
+        if (src[3] <= 0 and !keep_alpha) return;
         if (src[3] >= 1 and !keep_alpha) return p.write(x, y, src);
         const dst = p.read(x, y);
         var value = src + dst * all(1 - src[3]);
