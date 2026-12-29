@@ -83,6 +83,71 @@ pub const Step = union(enum) { draw: struct { first: u32, count: u32 }, layer: u
 
 pub const Entry = struct { bounds: Rect, hash: u64, first: u32, count: u16, group: u16 };
 
+const Entries = struct {
+    const ratio = @divExact(@sizeOf(Entry), @sizeOf(Tag));
+
+    items: []Entry = &.{},
+    capacity: usize = 0,
+    tagged: usize = 0,
+
+    fn deinit(self: *Entries, gpa: Allocator) void {
+        gpa.free(self.items.ptr[0..self.capacity]);
+    }
+
+    fn clearRetainingCapacity(self: *Entries) void {
+        self.shrinkRetainingCapacity(0);
+    }
+
+    fn shrinkRetainingCapacity(self: *Entries, count: usize) void {
+        self.items.len = count;
+        self.tagged = @min(self.tagged, count);
+    }
+
+    fn room(self: *const Entries) usize {
+        return self.capacity * ratio / (ratio + 1);
+    }
+
+    fn labels(self: *const Entries) [*]Tag {
+        return @ptrCast(self.items.ptr + self.room());
+    }
+
+    pub fn tags(self: *const Entries) []const Tag {
+        return self.labels()[0..self.tagged];
+    }
+
+    fn grow(self: *Entries, gpa: Allocator, size: usize) !void {
+        const storage = try gpa.realloc(self.items.ptr[0..self.capacity], size);
+        self.items.ptr = storage.ptr;
+        const source = self.labels()[0..self.items.len];
+        self.capacity = size;
+        @memmove(self.labels()[0..source.len], source);
+    }
+
+    fn ensureTotalCapacityPrecise(self: *Entries, gpa: Allocator, n: usize) !void {
+        if (n > self.room()) try self.grow(gpa, n +| ((n - 1) / ratio + 1));
+    }
+
+    fn ensureUnusedCapacity(self: *Entries, gpa: Allocator, n: usize) !void {
+        const needed = self.items.len +| n;
+        if (needed <= self.room()) return;
+        try self.grow(gpa, std.ArrayList(Entry).growCapacity(@max(needed, self.capacity + 1)));
+    }
+
+    fn append(self: *Entries, gpa: Allocator, entry: Entry, tag: Tag) !void {
+        try self.ensureUnusedCapacity(gpa, 1);
+        self.appendAssumeCapacity(entry, tag);
+    }
+
+    fn appendAssumeCapacity(self: *Entries, entry: Entry, tag: Tag) void {
+        const at = self.items.len;
+        std.debug.assert(at < self.room());
+        self.items.len += 1;
+        self.items[at] = entry;
+        self.labels()[at] = tag;
+        if (tag != 0) self.tagged = at + 1;
+    }
+};
+
 const Eased = struct { tag: Tag, slot: u32, item: u32, ease: zui.Ease, to: Instance = undefined };
 
 const Chunk = struct { bounds: Rect, group: u16 };
@@ -104,13 +169,12 @@ fn earlier(_: void, a: Eased, b: Eased) bool {
 const Outside = struct { matrix: [6]f32, anchor: u16 };
 
 pub const Build = struct {
-    items: std.ArrayList(Entry) = .empty,
+    items: Entries = .{},
     nodes: std.ArrayList(Node) = .empty,
     clips: std.ArrayList(ClipRecord) = .empty,
     instances: std.ArrayList(Instance) = .empty,
     gradients: std.ArrayList(GradientRecord) = .empty,
     tags: std.ArrayList(Tag) = .empty,
-    item_tags: std.ArrayList(Tag) = .empty,
     eased: std.ArrayList(Eased) = .empty,
     chunks: std.ArrayList(Chunk) = .empty,
     effects: std.ArrayList(glass_mod.Effect) = .empty,
@@ -248,10 +312,14 @@ pub const Scene = struct {
     }
 
     fn reserve(s: *Scene) void {
-        const lists = .{ "items", "instances", "nodes", "tags", "item_tags", "clips", "chunks" };
+        const lists = .{ "items", "instances", "nodes", "tags", "clips", "chunks" };
         inline for (lists) |name| {
             const dest = &@field(s.now, name);
-            const count = @field(s.before, name).items.len;
+            const from = &@field(s.before, name);
+            var count = from.items.len;
+            if (comptime std.mem.eql(u8, name, "instances")) {
+                count = @min(from.capacity, count + count / 8);
+            }
             if (count > 8) dest.ensureTotalCapacityPrecise(s.gpa, count) catch return;
         }
     }
@@ -268,27 +336,9 @@ pub const Scene = struct {
     }
 
     pub fn item(s: *Scene, tag: Tag, value: zui.Item) void {
-        const first = s.now.items.items.len;
         s.add(tag, value) catch {
             s.failed = true;
-            return;
         };
-        const end_index = s.now.items.items.len;
-        if (tag == 0 or first == end_index) return;
-        const list = &s.now.item_tags;
-        if (first == list.items.len and first + 1 == end_index) {
-            list.append(s.gpa, tag) catch {
-                s.failed = true;
-            };
-        } else {
-            const used = list.items.len;
-            list.resize(s.gpa, end_index) catch {
-                s.failed = true;
-                return;
-            };
-            @memset(list.items[used..first], 0);
-            @memset(list.items[first..], tag);
-        }
     }
 
     pub fn push(s: *Scene, tag: Tag, group: zui.Group) void {
@@ -573,7 +623,7 @@ pub const Scene = struct {
                 entry.first = e.first - n.first + shift;
                 const inner = e.group >= low and e.group < high;
                 entry.group = if (inner) e.group - low + base else base;
-                try now.items.append(s.gpa, entry);
+                try now.items.append(s.gpa, entry, 0);
             }
             try now.tags.append(s.gpa, n.tag);
             if (!n.leaving) try starts.append(s.gpa, .{ .tag = n.tag, .motion = n.exit.? });
@@ -1200,7 +1250,7 @@ pub const Scene = struct {
                     .group = group,
                     .first = @intCast(first),
                     .count = try ring.split(s, first, owner.depth),
-                });
+                }, tag);
                 return;
             },
             .shadow => |d| {
@@ -1231,7 +1281,7 @@ pub const Scene = struct {
                     .first = @intCast(first),
                     .count = 1,
                     .group = group,
-                });
+                }, tag);
                 return;
             },
             .picture => |p| {
@@ -1294,7 +1344,7 @@ pub const Scene = struct {
                         .first = @intCast(first + off),
                         .count = @intCast(count),
                         .group = group,
-                    });
+                    }, tag);
                     off += count;
                 }
                 return;
@@ -1326,7 +1376,7 @@ pub const Scene = struct {
             .first = @intCast(first),
             .count = @intCast(added.len),
             .group = group,
-        });
+        }, tag);
     }
 
     fn reach(s: *const Scene, kind: Kind, r: Rect, soft: f32, m: [6]f32) Rect {
@@ -1721,4 +1771,45 @@ pub const Bench = struct {
 pub fn square(x: f32, red: f32) zui.Item {
     const rect: Rect = .{ .x = x, .w = 10, .h = 10 };
     return .{ .box = .{ .rect = rect, .fill = .{ .color = .{ red, 0, 0, 1 } } } };
+}
+
+test "entry growth keeps every tag including anonymous and trailing items" {
+    var entries = Entries{};
+    const gpa = testing.allocator;
+    defer entries.deinit(gpa);
+    var tags: [1025]Tag = @splat(0);
+    for (&tags, 0..) |*tag, i| {
+        if (i % 3 == 0) tag.* = @intCast(i + 100);
+        try entries.ensureTotalCapacityPrecise(gpa, i + 1);
+        try entries.append(gpa, .{
+            .bounds = .{},
+            .hash = i,
+            .first = @intCast(i),
+            .count = 1,
+            .group = none,
+        }, tag.*);
+    }
+    try testing.expectEqualSlices(Tag, tags[0..1024], entries.tags());
+    for (entries.items, 0..) |e, i| try testing.expectEqual(i, e.hash);
+    entries.shrinkRetainingCapacity(10);
+    try testing.expectEqualSlices(Tag, tags[0..10], entries.tags());
+    entries.clearRetainingCapacity();
+    try testing.expectEqual(0, entries.tags().len);
+    try entries.ensureUnusedCapacity(gpa, 8192);
+    try testing.expect(entries.room() >= 8192);
+}
+
+test "entry allocation failure preserves both columns" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{
+        .fail_index = 1,
+        .resize_fail_index = 0,
+    });
+    const gpa = failing.allocator();
+    var entries = Entries{};
+    defer entries.deinit(gpa);
+    const item = Entry{ .bounds = .{}, .hash = 42, .first = 0, .count = 1, .group = none };
+    try entries.append(gpa, item, 17);
+    try testing.expectError(error.OutOfMemory, entries.ensureUnusedCapacity(gpa, 4096));
+    try testing.expectEqual(item, entries.items[0]);
+    try testing.expectEqualSlices(Tag, &.{17}, entries.tags());
 }

@@ -76,8 +76,7 @@ pub fn Shared(comptime Impl: type) type {
         }
 
         pub fn unseat(a: *Atlas, at: u3) void {
-            const first = @as(usize, at) * tex.canvas_scenes;
-            for (a.textures.builds[first..][0..tex.canvas_scenes]) |*build| build.* += 1;
+            a.textures.unseat(at);
             a.seats &= ~(@as(u8, 1) << at);
         }
 

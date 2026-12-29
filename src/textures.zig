@@ -98,7 +98,7 @@ const Slots = struct {
     live: u16 = 0,
     stale: bool = false,
     used: u64 = 0,
-    seen: [scene_ids]u64 = @splat(0),
+    seen: [scene_ids]u16 = @splat(0),
     free: std.ArrayList(u16) = .empty,
 
     fn take(slots: *Slots) ?u16 {
@@ -238,7 +238,7 @@ pub const Textures = struct {
         const p = t.pictures.getPtr(key) orelse return null;
         p.seen[scene] = stamp(t.builds[scene]);
         p.references |= @as(u32, 1) << scene;
-        t.slots[p.texture].seen[scene] = t.builds[scene];
+        t.slots[p.texture].seen[scene] = p.seen[scene];
         t.slots[p.texture].used = t.frame;
         p.used = t.frame;
         return p.*;
@@ -320,16 +320,32 @@ pub const Textures = struct {
         return null;
     }
 
-    pub fn start(t: *Textures) void {
-        const build = t.builds[t.building];
-        if (build > t.aged[t.building] + span / 2) {
-            t.aged[t.building] = build;
-            var all = t.pictures.valueIterator();
-            while (all.next()) |p| {
-                const at = &p.seen[t.building];
-                if (lately(build, at.*) == null) at.* = 0;
-            }
+    fn age(t: *Textures, scene: usize) void {
+        const build = t.builds[scene];
+        if (build <= t.aged[scene] + span / 2) return;
+        t.aged[scene] = build;
+        var all = t.pictures.valueIterator();
+        while (all.next()) |p| {
+            const at = &p.seen[scene];
+            if (lately(build, at.*) == null) at.* = 0;
         }
+        for (&t.slots) |*slots| {
+            const at = &slots.seen[scene];
+            if (lately(build, at.*) != null) continue;
+            if (at.* != stamp(build - 2)) at.* = 0;
+        }
+    }
+
+    pub fn unseat(t: *Textures, seat: u3) void {
+        const first = @as(usize, seat) * canvas_scenes;
+        for (first..first + canvas_scenes) |scene| {
+            t.builds[scene] += 1;
+            t.age(scene);
+        }
+    }
+
+    pub fn start(t: *Textures) void {
+        t.age(t.building);
         if (t.running) return;
         t.running = true;
         t.uploaded = 0;
@@ -389,16 +405,15 @@ pub const Textures = struct {
         return place;
     }
 
-    fn inUse(t: *const Textures, seen: [scene_ids]u64, slack: u64) bool {
-        for (seen, t.builds) |at, build| if (at != 0 and at + slack >= build) return true;
+    fn inUse(t: *const Textures, seen: [scene_ids]u16, slack: u64) bool {
+        for (seen, t.builds) |at, build| {
+            if (lately(build, at)) |full| if (full + slack >= build) return true;
+        }
         return false;
     }
 
     fn visible(t: *const Textures, p: *const Picture, slack: u64) bool {
-        for (p.seen, t.builds) |at, build| {
-            if (lately(build, at)) |full| if (full + slack >= build) return true;
-        }
-        return false;
+        return t.inUse(p.seen, slack);
     }
 
     pub fn path(
@@ -431,7 +446,7 @@ pub const Textures = struct {
     }
 
     pub fn hold(t: *Textures, texture: u8, scene: u5) void {
-        t.slots[texture].seen[scene] = t.builds[scene];
+        t.slots[texture].seen[scene] = stamp(t.builds[scene]);
     }
 
     pub fn holdPicture(t: *Textures, texture: u8, layer: u16, scene: u5) void {
@@ -765,7 +780,8 @@ pub const Textures = struct {
             entry.seen = old.seen;
             entry.home = old.home;
             for (&t.slots[place.texture].seen, old.seen, t.builds) |*to, past, build| {
-                to.* = @max(to.*, lately(build, past) orelse 0);
+                const held = lately(build, past) orelse continue;
+                if (held > (lately(build, to.*) orelse 0)) to.* = past;
             }
         }
         t.inherit(&entry, was);
@@ -1240,4 +1256,48 @@ test "80 covers of 256 px on screen stay stored, and under picture limits none o
         try std.testing.expectEqual(flats, t.pictures.count());
         try std.testing.expectEqual(0, t.uploads.items.len);
     }
+}
+
+test "texture slot retention follows full build numbers across wrap and rollback" {
+    var t = try Textures.init(std.testing.allocator);
+    defer t.deinit();
+    const scene = 31;
+    t.building = scene;
+    for ([_]u64{ span / 2, span - 1, span, span + 1, 2 * span, 3 * span }) |at| {
+        t.slots[0].seen = @splat(0);
+        t.builds[scene] = at;
+        t.hold(0, scene);
+        for ([_]u64{ at - 1, at, at + 1, at + 2 }) |current| {
+            t.builds[scene] = current;
+            for (0..2) |slack| {
+                try std.testing.expectEqual(at + slack >= current, t.inUse(t.slots[0].seen, slack));
+            }
+        }
+        t.aged[scene] = at + 2 - span / 2 - 1;
+        t.start();
+        t.builds[scene] -= 1;
+        try std.testing.expect(t.inUse(t.slots[0].seen, 1));
+        try std.testing.expect(!t.inUse(t.slots[0].seen, 0));
+        t.builds[scene] = at + span / 2 + 3;
+        t.start();
+        t.builds[scene] = at + span;
+        try std.testing.expect(!t.inUse(t.slots[0].seen, 1));
+    }
+}
+
+test "reuse of a shared seat cannot revive stale slot or picture stamps" {
+    var t = try Textures.init(std.testing.allocator);
+    defer t.deinit();
+    const bytes = [_]u8{ 1, 2, 3, 255 };
+    const image: zui.Pixels = .{ .format = .rgba8, .width = 1, .height = 1, .bytes = &bytes };
+    try t.store("old", image, false);
+    const picture = t.pictures.getPtr("old").?;
+    const slot = &t.slots[picture.texture];
+    const other = picture.texture ^ 1;
+    t.hold(other, 31);
+    try std.testing.expect(t.inUse(slot.seen, 0));
+    for (0..span) |_| t.unseat(0);
+    try std.testing.expect(!t.inUse(slot.seen, 1));
+    try std.testing.expect(!t.visible(picture, 1));
+    try std.testing.expect(t.inUse(t.slots[other].seen, 0));
 }
