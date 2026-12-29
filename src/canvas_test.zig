@@ -412,6 +412,7 @@ test "memory adds the bytes of each kind of allocation" {
     c.layers = .empty;
     c.sheets = .empty;
     c.backdrop = .{};
+    c.panes = .{};
     c.glass = .{};
     c.backdrop.image.footprint = 10;
     c.glass.lens.image.footprint = 20;

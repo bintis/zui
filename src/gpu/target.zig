@@ -1254,8 +1254,8 @@ pub const Target = struct {
         const work = .{ slot.passes, slot.texels, kib, slot.image_ns, slot.rects, slot.behind };
         log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work);
         if (!gpu.Trace.on) return;
-        const more = "its image {?d}: free at the acquire {} and at the send {}, the submit waits " ++
-            "for it {}, {d} KiB of GPU memory taken since the send before";
+        const more = "its image {?d}: free at the acquire {} and at the send {}, the submit " ++
+            "waits for it {}, {d} KiB of GPU memory taken since the send before";
         log.info(more, .{ slot.image, slot.vacancy[0], slot.vacancy[1], slot.waits, slot.taken });
     }
 

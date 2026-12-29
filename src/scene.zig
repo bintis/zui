@@ -505,10 +505,13 @@ pub const Scene = struct {
     }
 
     pub fn steps(s: *const Scene, area: Rect, from: ?u16, out: *std.ArrayList(Step)) !void {
+        return s.walk(area, from, @intCast(s.now.items.items.len), out);
+    }
+
+    pub fn walk(s: *const Scene, area: Rect, from: ?u16, to: u32, out: *std.ArrayList(Step)) !void {
         const nodes = s.now.nodes.items;
         var at: u32 = if (from) |f| nodes[f].item_first else 0;
-        const total: u32 = @intCast(s.now.items.items.len);
-        const stop = if (from) |f| nodes[f].item_end else total;
+        const stop = if (from) |f| nodes[f].item_end else to;
         const depth: u8 = if (from) |f| nodes[f].depth + 1 else 1;
         var node_end: usize = nodes.len;
         if (from) |f| {

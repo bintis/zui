@@ -7,6 +7,7 @@ const features = @import("features.zig");
 const sheets = @import("sheets.zig");
 const glass = @import("glass.zig");
 const surf = @import("surface.zig");
+const backdrops = @import("backdrop.zig");
 const tex = @import("textures.zig");
 const vk = @import("vulkan");
 const system = @import("gpu/window_system.zig");
@@ -84,6 +85,7 @@ pub const Layer = struct {
     cell: ?sheets.Cell = null,
     bound: Bound = .{},
     tag: zui.Tag = 0,
+    source: [4]f32 = .{ 0, 0, 1, 1 },
 
     pub fn held(layer: Layer) u64 {
         return layer.image.footprint + layer.soft.footprint;
@@ -141,6 +143,7 @@ pub const Canvas = struct {
     layers: std.ArrayList(Layer) = .empty,
     sheets: std.ArrayList(*sheets.Sheet) = .empty,
     backdrop: Layer = .{},
+    panes: backdrops.Panes = .{},
     used_layers: u16 = 0,
     steps: std.ArrayList(model.Step) = .empty,
     transforms: [4]std.ArrayList(model.TransformRecord) = @splat(.empty),
@@ -520,7 +523,7 @@ pub const Canvas = struct {
         for (c.layers.items) |layer| m.layers += layer.held();
         for (c.sheets.items) |sheet| m.layers += sheet.spare();
         for (t.blocks.items) |block| m.layers += block.spare();
-        m.layers += c.backdrop.held() + c.glass.held();
+        m.layers += c.backdrop.held() + c.panes.held() + c.glass.held();
         m.records += c.glass.buffer.footprint;
         for (c.stores) |store| m.records += store.buffer.footprint;
         for (t.slots) |slot| m.staging += slot.staging.footprint;
@@ -1052,6 +1055,7 @@ pub const Canvas = struct {
         try c.paintLayers(rects, shown);
         t.laps.end(.layers);
         if (c.world) |world| try worlds.under(c, world);
+        try backdrops.lift(c, shown);
         const clear: ?[4]f32 = if (c.world == null) cleared(t.blended, background) else null;
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
         for (areas, rects) |area, rect| {
@@ -1078,7 +1082,7 @@ pub const Canvas = struct {
         return k orelse .{ .rect = .{ .w = w / s, .h = h / s } };
     }
 
-    fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
+    pub fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
         const at = sides / @as(@Vector(4, f32), @splat(c.size.scale));
         return .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
     }
@@ -1311,18 +1315,22 @@ pub const Canvas = struct {
         const first = c.steps.items.len;
         defer c.steps.shrinkRetainingCapacity(first);
         try s.steps(area, from, &c.steps);
-        if (c.steps.items.len == first) return;
+        try c.play(pass, s, .{ first, c.steps.items.len }, shown);
+    }
+
+    pub fn play(c: *Canvas, pass: Pass, s: *Scene, range: [2]usize, shown: *zui.Frame) !void {
+        if (range[0] == range[1]) return;
         try c.program(pass);
         const d = &c.target.device.d;
         const base = c.stores[@backingInt(Record.instances)].base[pass.scene];
         const layout = c.pipelines.program_layout;
-        for (c.steps.items[first..]) |step| switch (step) {
-            .draw => |range| {
-                const at: u32 = base + range.first;
+        for (range[0]..range[1]) |index| switch (c.steps.items[index]) {
+            .draw => |span| {
+                const at: u32 = base + span.first;
                 const offset = @offsetOf(pipes.Push, "instance_base");
                 d.vkCmdPushConstants(pass.buffer, layout, pipes.stages, offset, @sizeOf(u32), &at);
-                d.vkCmdDraw(pass.buffer, 6, range.count, 0, 0);
-                shown.instances += range.count;
+                d.vkCmdDraw(pass.buffer, 6, span.count, 0, 0);
+                shown.instances += span.count;
                 shown.draws += 1;
             },
             .layer => |at| {
@@ -1334,75 +1342,11 @@ pub const Canvas = struct {
                 try c.program(pass);
             },
             .backdrop => |at| {
-                if (comptime features.needs_glass_pipeline) {
-                    if (try glass.drawPane(c, pass, s, at)) {
-                        try c.program(pass);
-                        continue;
-                    }
-                }
-                const n = s.now.nodes.items[at];
-                const t = c.target;
-                const sc = c.size.scale;
-                const clip = c.edge(s.clipped(at));
-                const b = c.deviceBox(clip.rect);
-                const eff: ?glass.Effect = if (n.effect != model.none)
-                    s.now.effects.items[n.effect]
+                const glazed = if (comptime features.needs_glass_pipeline)
+                    try glass.drawPane(c, pass, s, at)
                 else
-                    null;
-                const blur_r = if (eff) |e| e.blurReach() else n.backdrop_blur;
-                const pad: i32 = if (eff) |e|
-                    e.padPixels(sc)
-                else
-                    @intFromFloat(@ceil(n.backdrop_blur * sc));
-                const ox: i32 = @intFromFloat(pass.origin[0]);
-                const oy: i32 = @intFromFloat(pass.origin[1]);
-                const tw: i32 = @intCast(pass.target.width);
-                const th: i32 = @intCast(pass.target.height);
-                const x0 = std.math.clamp(b[0] - pad - ox, 0, tw);
-                const y0 = std.math.clamp(b[1] - pad - oy, 0, th);
-                const x1 = std.math.clamp(b[2] + pad - ox, x0, tw);
-                const y1 = std.math.clamp(b[3] + pad - oy, y0, th);
-                if (x1 <= x0 or y1 <= y0) continue;
-                const w: u32 = @intCast(x1 - x0);
-                const h: u32 = @intCast(y1 - y0);
-                t.drawn();
-                if (c.backdrop.image.width < w or c.backdrop.image.height < h) {
-                    const shape: targets.Shape = .{
-                        .width = std.mem.alignForward(u32, @max(w, c.backdrop.image.width), 4),
-                        .height = std.mem.alignForward(u32, @max(h, c.backdrop.image.height), 4),
-                    };
-                    try c.stock(&c.backdrop, shape);
-                }
-                const spot = @Vector(4, i32){ ox + x0, oy + y0, x1 - x0, y1 - y0 };
-                c.backdrop.box = @as(@Vector(4, f32), @floatFromInt(spot));
-                try t.move(pass.target, source_layout);
-                try t.move(&c.backdrop.image, write_layout);
-                const ls = targets.sublayers(0, 0, 1);
-                const copy = vk.VkImageCopy{
-                    .srcSubresource = ls,
-                    .srcOffset = .{ .x = x0, .y = y0, .z = 0 },
-                    .dstSubresource = ls,
-                    .dstOffset = .{ .x = 0, .y = 0, .z = 0 },
-                    .extent = .{ .width = w, .height = h, .depth = 1 },
-                };
-                const src = pass.target.handle;
-                const dst = c.backdrop.image.handle;
-                d.vkCmdCopyImage(pass.buffer, src, source_layout, dst, write_layout, 1, &copy);
-                try t.move(&c.backdrop.image, read_layout);
-                if (blur_r > 0) try c.soften(&c.backdrop, blur_r * sc);
-                _ = try t.draw(pass.target, null, pass.area);
-                const tone = [2]f32{ n.tone[0] * n.hue[0], n.tone[1] * n.hue[1] };
-                const a = n.alpha * n.shade;
-                if (eff) |e| {
-                    if (comptime features.needs_glass_pipeline) {
-                        const span = c.backdrop.span();
-                        const at_px = [2]f32{ c.backdrop.box[0], c.backdrop.box[1] };
-                        const size = [2]f32{ @floatFromInt(span[0]), @floatFromInt(span[1]) };
-                        try glass.composite(c, pass, &c.backdrop, e, a, clip, .{ at_px, size });
-                    }
-                } else {
-                    try c.composite(pass, c.backdrop, n.backdrop_blur, null, tone, a, clip);
-                }
+                    false;
+                if (!glazed) try backdrops.draw(c, pass, s, at);
                 try c.program(pass);
             },
         };
@@ -1427,7 +1371,7 @@ pub const Canvas = struct {
         d.vkCmdPushConstants(pass.buffer, p.program_layout, pipes.stages, 0, size, &push);
     }
 
-    fn composite(
+    pub fn composite(
         c: *Canvas,
         pass: Pass,
         layer: Layer,
@@ -1461,7 +1405,7 @@ pub const Canvas = struct {
         var at = [2]f32{ layer.box[0], layer.box[1] };
         var size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
         const whole = layer.cell != null or at[1] == @floor(at[1]);
-        var part: [4]f32 = .{ 0, 0, 1, 1 };
+        var part = layer.source;
         if (layer.cell) |cell| {
             const row: f32 = @floatFromInt(cell.sheet.top(cell.at) * layer.down);
             const high: f32 = @floatFromInt(cell.sheet.tall.height * layer.down);

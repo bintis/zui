@@ -248,6 +248,7 @@ test {
     _ = @import("scene.zig");
     _ = @import("ring.zig");
     _ = @import("canvas.zig");
+    _ = @import("backdrop.zig");
     _ = @import("world.zig");
     _ = @import("sheets.zig");
     _ = @import("canvas_test.zig");

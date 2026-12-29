@@ -470,7 +470,8 @@ fn growRecords(c: *Canvas) !void {
 pub fn freeStores(c: *Canvas) void {
     for (c.glass.frosts.items) |layer| c.drop(layer);
     c.glass.frosts.clearRetainingCapacity();
-    for ([2]*canvas.Layer{ &c.backdrop, &c.glass.lens }) |layer| {
+    const panes = &c.panes;
+    for ([_]*canvas.Layer{ &c.backdrop, &c.glass.lens, &panes.copy, &panes.soft }) |layer| {
         c.drop(layer.*);
         layer.* = .{};
     }
