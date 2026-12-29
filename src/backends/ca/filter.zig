@@ -88,16 +88,33 @@ pub const Layer = struct {
     }
 };
 
+pub fn extend(image: Plane, w: u32, h: u32) void {
+    std.debug.assert(w > 0 and h > 0 and w <= image.width and h <= image.height);
+    std.debug.assert(image.format != .r8);
+    if (image.width != w) {
+        for (0..h) |y| {
+            const last = image.read(w - 1, y);
+            for (w..image.width) |x| image.write(x, y, last);
+        }
+    }
+    if (h == image.height) return;
+    const stride = image.pitch;
+    const span = @as(usize, image.width) * 4;
+    const last = image.data[(h - 1) * stride ..][0..span];
+    for (h..image.height) |y| @memcpy(image.data[y * stride ..][0..span], last);
+}
+
 pub fn resize(src: Plane, box: zui.Region, dest: Plane) void {
     if (box.w == dest.width and box.h == dest.height) {
         return src.copy(box, dest, 0, 0);
     }
-    const start = Point{ real(box.x), real(box.y) } - pair(0.5);
+    const start = Point{ real(box.x), real(box.y) };
+    const full = Point{ real(src.width), real(src.height) };
     const share = Point{ real(box.w), real(box.h) } / Point{ real(dest.width), real(dest.height) };
     for (0..dest.height) |y| {
         for (0..dest.width) |x| {
             const at = (Point{ real(x), real(y) } + pair(0.5)) * share;
-            dest.write(x, y, src.linear(start + at));
+            dest.write(x, y, pixels.quantize(src.sample((start + at) / full)));
         }
     }
 }
@@ -138,10 +155,11 @@ fn sweep(c: anytype, src: Plane, dst: Plane, step: Point, most: Point, sheet: bo
             const at = Point{ real(x) + 0.5, real(y) + 0.5 };
             var value = filter(src, at / size, step, most);
             if (sheet and step[1] > 0) {
-                dst.over(x, y, value, false);
+                dst.blend(x, y, value, false, false);
             } else {
                 if (!sheet) value += spread(at);
-                dst.write(x, y, @min(all(value[3]), @max(value, pixels.zero)));
+                const v = @min(all(value[3]), @max(value, pixels.zero));
+                dst.write(x, y, pixels.quantize(v));
             }
         }
     }
@@ -193,7 +211,7 @@ pub fn compose(
             if (amount <= 0) continue;
             const v = filter(source, uv, .{ blur[0], blur[1] }, .{ blur[2], blur[3] });
             const value = pixels.tone(v, tone[0], tone[1]) * all(amount);
-            pass.target.over(x, y, value, false);
+            pass.target.blend(x, y, value, false, false);
         }
     }
     c.target.session.metrics.raster_pixels += @intCast(b.area());
@@ -231,4 +249,17 @@ test "blur scratch stays bounded, reuses retained buffers and clips the softened
         try t.expectEqual(5, target.session.metrics.new_surfaces);
         try t.expectEqual(2 * (i + 1), target.session.metrics.blur_passes);
     }
+}
+
+test "odd blur inputs extend the last valid row and column without touching row padding" {
+    var raw: [60]u8 = @splat(0xab);
+    const p = Plane{ .width = 4, .height = 3, .pitch = 20, .data = &raw };
+    p.clear(.{ .w = 3, .h = 2 }, pixels.zero);
+    p.write(2, 0, .{ 1, 0, 0, 1 });
+    p.write(2, 1, .{ 0, 1, 0, 1 });
+    extend(p, 3, 2);
+    try std.testing.expectEqual(V{ 1, 0, 0, 1 }, p.read(3, 0));
+    try std.testing.expectEqual(V{ 0, 1, 0, 1 }, p.read(3, 2));
+    try std.testing.expectEqual(pixels.zero, p.read(1, 2));
+    for (0..3) |row| try std.testing.expectEqual(0xab, raw[row * 20 + 16]);
 }

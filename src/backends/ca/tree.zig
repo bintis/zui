@@ -64,7 +64,11 @@ pub const Item = struct {
                     const v: usize = @intCast(item.source.y + dy);
                     break :sample source.read(u, v);
                 } else solid;
-                dest.over(x, y, value * alpha, false);
+                const rgba = value * alpha;
+                const blend = item.content != null and item.opacity != 1;
+                if (blend) {
+                    dest.blend(x, y, rgba, false, false);
+                } else dest.over(x, y, rgba, false);
             }
         }
     }

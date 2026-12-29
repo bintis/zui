@@ -197,6 +197,8 @@ fn modelTests(b: *std.Build, mode: std.builtin.Optimize) void {
     options.addOption([]const u8, "model_gold", samples orelse "");
     root.addOptions("options", options);
     root.addImport("zui", driver);
+    const unit = b.addTest(.{ .root_module = driver });
+    step.dependOn(&b.addRunArtifact(unit).step);
     const test_ca = b.addTest(.{ .root_module = root });
     step.dependOn(&b.addRunArtifact(test_ca).step);
 }

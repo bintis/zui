@@ -258,10 +258,18 @@ fn backdrop(self: *Paint, c: anytype, index: usize, pass: Pass, at: u16) !void {
         layer.soft = entry.?.soft;
         metrics.cache_hits += 1;
     } else if (read) {
-        layer.image = try self.scratch.obtain(c, w, h);
-        filters.resize(pass.target, from, layer.image);
-        metrics.copied_pixels += @as(u64, w) * h;
         const pane = if (spec) |e| e == .glass else false;
+        const mip_step = @as(u32, 1) << (glass.lens_levels - 1);
+        const aligned = if (pane) mip_step else glass.shrink(radius * scale);
+        const width = std.mem.alignForward(u32, w, aligned);
+        const height = std.mem.alignForward(u32, h, aligned);
+        layer.image = try self.scratch.obtain(c, width, height);
+        var part = layer.image;
+        part.width = w;
+        part.height = h;
+        filters.resize(pass.target, from, part);
+        filters.extend(layer.image, w, h);
+        metrics.copied_pixels += @as(u64, width) * height;
         if (pane and spec.?.glass.source == .sharp) try layer.levels(&self.scratch, c);
         const frost = pane and spec.?.glass.source == .frost;
         const reach = radius * scale * @as(f32, if (frost) 2 else 1);
@@ -278,7 +286,14 @@ fn backdrop(self: *Paint, c: anytype, index: usize, pass: Pass, at: u16) !void {
     if (spec) |e| {
         if (comptime !zui.features.needs_glass_pipeline) return;
         const texels = if (e.softens()) layer.soft else layer.image;
-        const params = common.paramsFor(scale, layer, texels, e, alpha, clip, .{ corner, size });
+        var extent = size;
+        if (read) {
+            for (&extent, layer.span(), layer.box[2..4]) |*axis, full, used| {
+                axis.* = axis.* * real(full) / used;
+            }
+        }
+        const quad = .{ corner, extent };
+        const params = common.paramsFor(scale, layer, texels, e, alpha, clip, quad);
         const keep = e == .glass and read and e.glass.keep_alpha;
         optics.draw(pass, &layer, texels, &params, cut, keep);
         metrics.raster_pixels += @intCast(cut.area());

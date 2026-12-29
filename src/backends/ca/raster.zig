@@ -266,18 +266,16 @@ fn parity(x: usize, y: usize) Point {
 
 fn coloredGlyph(texel: V, opacity: f32) V {
     if (texel[3] < 1 or opacity != 1) return texel * all(opacity);
-    const fixed = @round(texel * all(255 * 256));
-    const rgba = @floor((fixed + all(127)) / all(256));
-    return rgba * all(1.0 / 255.0);
+    return pixels.quantize(texel);
 }
 
-pub const Glyph = struct {
+pub const Projection = struct {
     start: [2]f32,
     offset: [2]f32,
     opposite: [2]f32,
     end: [2]f32,
 
-    pub fn placed(m: [6]f32, rect: [4]f32, scale: f32, down: f32, origin: Point) ?Glyph {
+    fn placed(m: [6]f32, rect: [4]f32, scale: f32, down: f32, origin: Point) ?Projection {
         if (m[1] != 0 or m[2] != 0 or m[0] == 0 or m[3] == 0) return null;
         const step = Point{ m[0], m[3] };
         const move = Point{ m[4], m[5] };
@@ -298,6 +296,76 @@ pub const Glyph = struct {
     }
 };
 
+pub fn placement(
+    world: [6]f32,
+    o: Instance,
+    scale: f32,
+    down: f32,
+    origin: Point,
+) ?Projection {
+    if (o.kind == .shadow) return null;
+    if (o.kind == .box and o.clip != model.none and o.flags == 0) return null;
+    if (o.clip != model.none and std.meta.eql(world, model.identity)) {
+        if (o.kind != .mask) return null;
+        var local = o.rect;
+        local[1] = 0;
+        const y = origin[1] - @round(o.rect[1] * scale * 256) / 256;
+        return Projection.placed(world, local, scale, down, .{ origin[0], y });
+    }
+    return Projection.placed(world, o.rect, scale, down, origin);
+}
+
+const Axis = struct {
+    start: Point,
+    width: Point,
+    slope: Point,
+    first: Point,
+    last: Point,
+
+    fn placed(g: Projection) ?Axis {
+        const span = @as(Point, g.start) - @as(Point, g.opposite);
+        if (@reduce(.Or, span <= pair(0))) return null;
+        const rise = @as(Point, g.end) - @as(Point, g.offset);
+        const cross = rise * Point{ span[1], span[0] };
+        const area = @reduce(.Mul, span);
+        if (!std.math.isFinite(area) or area <= 0) return null;
+        if (!std.math.isFinite(@reduce(.Max, cross))) return null;
+        const inv = 1 / area;
+        if (!std.math.isFinite(inv) or inv <= 0) return null;
+        const lower: f32 = @bitCast(@as(u32, @bitCast(inv)) - 1);
+        const inverse = pair(if (@mulAdd(f32, area, inv, -1) > 0) lower else inv);
+        const slope = @select(f32, rise == span, pair(1), truncMul(cross, inverse));
+        if (@reduce(.Or, slope <= pair(0)) or !std.math.isFinite(@reduce(.Max, slope))) {
+            return null;
+        }
+        return .{
+            .start = g.start,
+            .width = span,
+            .slope = slope,
+            .first = g.offset,
+            .last = g.end,
+        };
+    }
+
+    fn truncMul(a: Point, b: Point) Point {
+        const uns = @Vector(2, u32);
+        const p = a * b;
+        const err = @mulAdd(Point, a, b, -p);
+        const lower: Point = @bitCast(@as(uns, @bitCast(p)) -% @as(uns, @splat(1)));
+        return @select(f32, err < pair(0), lower, p);
+    }
+
+    fn local(self: Axis, at: Point) Point {
+        const from = self.start + at;
+        const diagonal = from[0] * self.width[1] + from[1] * self.width[0];
+        if (diagonal <= @reduce(.Mul, self.width)) {
+            return @mulAdd(Point, from, self.slope, self.first);
+        }
+        const point = Point{ from[0] - self.width[0], from[1] };
+        return @mulAdd(Point, point, self.slope, Point{ self.last[0], self.first[1] });
+    }
+};
+
 const Brush = struct {
     o: Instance,
     view: View,
@@ -315,7 +383,8 @@ const Brush = struct {
     span: Point = pair(0),
     level: f32 = 0,
     down: f32 = 1,
-    glyph: ?Glyph = null,
+    glyph: ?Projection = null,
+    plane: ?Axis = null,
 
     fn init(pass: Pass, view: View, o: Instance, images: []const Image) ?Brush {
         const world = view.world(o.transform);
@@ -331,6 +400,13 @@ const Brush = struct {
             .edge = pixels.premultiply(pixels.unorm(o.edge_color)),
             .stretch = axes(world),
         };
+        if (placement(world, o, pass.scale, pass.down, pass.origin)) |g| {
+            b.plane = Axis.placed(g);
+            if (o.kind == .mask) {
+                b.glyph = g;
+                b.map.start = g.start;
+            }
+        }
         var index = o.clip;
         for (0..4) |_| {
             if (index == model.none) break;
@@ -352,12 +428,6 @@ const Brush = struct {
         }
         if (o.kind == .mask or o.kind == .picture) {
             if (o.texture >= images.len) return null;
-            if (o.kind == .mask) {
-                if (Glyph.placed(world, o.rect, pass.scale, pass.down, pass.origin)) |glyph| {
-                    b.map.start = glyph.start;
-                    b.glyph = glyph;
-                }
-            }
             const image = &images[o.texture];
             b.texture = image;
             const src = @as(V, @floatFromInt(@as(@Vector(4, u16), o.source))) / all(65535);
@@ -428,7 +498,7 @@ const Brush = struct {
     }
 
     fn color(b: *const Brush, at: Point, side: Point) V {
-        const p = b.map.local(at);
+        const p = if (b.plane) |axis| axis.local(at) else b.map.local(at);
         const o = b.o;
         if (o.flags & model.flag_faded != 0) return b.faded(at, side, p);
         const kept = b.keep(at, side, pair(0));
@@ -447,8 +517,11 @@ const Brush = struct {
                 break :shadow b.fill * all(spread);
             },
             .mask => mask: {
-                const q = b.maskPosition(at, p);
-                if (@reduce(.Or, q < pair(0)) or @reduce(.Or, q > b.map.size)) return pixels.zero;
+                const edge = b.maskPosition(at, b.map.local(at));
+                if (@reduce(.Or, edge < pair(0)) or @reduce(.Or, edge > b.map.size)) {
+                    return pixels.zero;
+                }
+                const q = if (b.plane != null) p else edge;
                 const texel = b.sample(q);
                 if (o.flags & model.flag_colored != 0) break :mask coloredGlyph(texel, b.fill[3]);
                 break :mask b.paint(q) * all(texel[0]);
@@ -477,7 +550,8 @@ fn fill(pass: Pass, brush: *const Brush, area: zui.Region, r: zui.Region) bool {
         for ([_]i32{ x, x + box.w - 1 }) |u| {
             const at = Point{ real(u) + 0.5, real(v) + 0.5 };
             const side = pass.direction(@intCast(u), @intCast(v));
-            pass.target.over(@intCast(u), @intCast(v), brush.color(at, side), false);
+            const rgba = brush.color(at, side);
+            pass.target.blend(@intCast(u), @intCast(v), rgba, false, false);
         }
     }
     return true;
@@ -512,7 +586,8 @@ pub fn draw(
             for (x0..x1) |x| {
                 const at = Point{ real(x) + 0.5, real(y) + 0.5 };
                 const rgba = brush.color(at, pass.direction(x, y));
-                pass.target.over(x, y, rgba, false);
+                const fade = o.flags & model.flag_faded != 0;
+                pass.target.blend(x, y, rgba, false, fade);
             }
         }
     }
@@ -720,4 +795,32 @@ test "solid colored glyph ties use the lower byte and translucent samples retain
     const faint = ink * all(0.5);
     try t.expectEqual(faint, coloredGlyph(ink, 0.5));
     try t.expectEqual(faint, coloredGlyph(faint, 1));
+}
+
+test "whole pixel shifts preserve projected glyphs under a scroll clip" {
+    const t = std.testing;
+    var o = Instance{
+        .rect = .{ 32, 59, 23, 8 },
+        .kind = .mask,
+        .transform = model.none,
+        .clip = 0,
+        .opacity = 1,
+        .tone = .{ 128, 128 },
+    };
+    const before = placement(model.identity, o, 1.25, 1, .{ 0, 40 }).?;
+    o.rect[1] += 48;
+    const after = placement(model.identity, o, 1.25, 1, .{ 0, 100 }).?;
+    try t.expectEqual(before, after);
+    o.kind = .box;
+    try t.expect(placement(model.identity, o, 1.25, 1, pair(0)) == null);
+    o.clip = model.none;
+    const unit = placement(model.identity, o, 1, 1, .{ 32, 107 }).?;
+    const plane = Axis.placed(unit).?;
+    try t.expectEqual(pair(0.5), plane.local(pair(0.5)));
+    try t.expectEqual(Point{ 22.5, 7.5 }, plane.local(.{ 22.5, 7.5 }));
+    var flipped = model.identity;
+    flipped[0] = -1;
+    try t.expect(Axis.placed(placement(flipped, o, 1, 1, pair(0)).?) == null);
+    flipped[1] = 0.5;
+    try t.expect(placement(flipped, o, 1, 1, pair(0)) == null);
 }

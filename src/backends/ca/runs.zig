@@ -195,11 +195,10 @@ pub fn version(c: anytype, run: Run, tile: Region) u64 {
         if (raster.blank(o) or raster.shade(view, o) <= 0) continue;
         const rect = raster.boxOf(view, o, scale);
         if (!Region.edges(c.deviceBox(rect)).meets(tile)) continue;
-        if (o.kind == .mask) {
-            const m = view.world(o.transform);
-            const start = Point{ real(tile.x), real(tile.y) };
-            if (raster.Glyph.placed(m, o.rect, scale, 1, start)) |glyph| feed(&hash, glyph);
-        } else if (!position_checked) {
+        const start = Point{ real(tile.x), real(tile.y) };
+        const m = view.world(o.transform);
+        if (raster.placement(m, o, scale, 1, start)) |plane| feed(&hash, plane);
+        if (o.kind != .mask and !position_checked) {
             feed(&hash, .{ tile.x & 1, tile.y & 1 });
             position_checked = true;
         }

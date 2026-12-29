@@ -60,6 +60,15 @@ pub inline fn bytes(rgba: V) Pixel {
     return @intFromFloat(@round(@max(zero, @min(all(1), rgba)) * all(255)));
 }
 
+fn levels(src: V, fade: bool) V {
+    const scaled = @floor(src * all(4096)) * all(255.0 / 4096.0);
+    return if (fade) @round(scaled) else @ceil(scaled - all(0.5));
+}
+
+pub inline fn quantize(src: V) V {
+    return levels(src, false) * all(1.0 / 255.0);
+}
+
 pub const Plane = struct {
     data: []u8 = &.{},
     pitch: usize = 0,
@@ -117,6 +126,21 @@ pub const Plane = struct {
         }
     }
 
+    pub fn blend(p: Plane, x: usize, y: usize, rgba: V, keep: bool, fade: bool) void {
+        const src = levels(rgba, fade);
+        if (src[3] <= 0 and !keep) return;
+        if (p.format == .r8) return p.over(x, y, src * all(1.0 / 255.0), keep);
+        const at = p.data[y * p.pitch + x * 4 ..][0..4];
+        var value = if (p.format == .bgra) swap(src) else src;
+        if (src[3] < 255 or keep) {
+            const dest: V = @floatFromInt(@as(Pixel, at.*));
+            value += dest * all((255 - src[3]) / 255);
+            if (keep) value[3] = dest[3];
+        }
+        const result: Pixel = @intFromFloat(@round(@max(zero, @min(value, all(255)))));
+        at.* = result;
+    }
+
     pub fn over(p: Plane, x: usize, y: usize, src: V, keep_alpha: bool) void {
         if (src[3] <= 0 and !keep_alpha) return;
         if (src[3] >= 1 and !keep_alpha) return p.write(x, y, src);
@@ -151,7 +175,8 @@ pub const Plane = struct {
     pub fn sample(p: Plane, uv: Point) V {
         const size = Point{ real(p.width), real(p.height) };
         const texel = @round(uv * size * pair(256)) / pair(256);
-        return p.interpolate(texel - pair(0.5), true);
+        const value = p.interpolate(texel - pair(0.5), true);
+        return @round(value * all(65536)) * all(1.0 / 65536.0);
     }
 
     pub fn linear(p: Plane, at: Point) V {
@@ -211,4 +236,16 @@ test "bilinear weights on the subtexel grid preserve constant texels and diagona
         const x = real(i) / 512;
         try t.expectEqual(1, p.sample(.{ 0.25 + x, 0.75 - x })[0]);
     }
+}
+
+test "source coverage, edge fades and preserved destination alpha use their own rounding" {
+    var raw: [12]u8 = @splat(0);
+    const p = Plane{ .width = 3, .height = 1, .pitch = 12, .data = &raw };
+    const ink: V = .{ 0.5, 0, 0, 0.5 };
+    p.blend(0, 0, ink, false, false);
+    p.blend(1, 0, ink, false, true);
+    p.write(2, 0, .{ 0, 0, 0.5, 0.75 });
+    p.blend(2, 0, ink, true, false);
+    const expected = [_]u8{ 0, 0, 127, 127, 0, 0, 128, 128, 64, 0, 127, 191 };
+    try std.testing.expectEqualSlices(u8, &expected, &raw);
 }

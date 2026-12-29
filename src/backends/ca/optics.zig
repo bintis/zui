@@ -340,7 +340,7 @@ pub fn draw(
             const side = pass.direction(x, y) * pair(unit);
             const value = evaluate(&lens, p, side);
             if (value.veil > 0) pass.target.over(x, y, .{ 0, 0, 0, value.veil }, false);
-            pass.target.over(x, y, value.color, keep);
+            pass.target.blend(x, y, value.color, keep, false);
         }
     }
 }
