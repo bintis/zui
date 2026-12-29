@@ -291,32 +291,28 @@ const Laps = struct {
     const Phase = enum { upload, commands, acquire, draw, made, layers, submit, present, after };
     const phases = std.enums.values(Phase).len;
 
-    from: [5]u64 = @splat(0),
-    began: [5]u64 = @splat(0),
+    from: u64 = 0,
+    began: @Vector(4, u64) = @splat(0),
     ns: [phases]u64 = @splat(0),
-    pages: [phases]u64 = @splat(0),
 
-    fn now() [5]u64 {
-        if (builtin.os.tag != .linux) return .{ clock(), 0, 0, 0, 0 };
-        var usage: linux.rusage = undefined;
-        const done = linux.errno(linux.getrusage(linux.rusage.THREAD, &usage)) == .SUCCESS;
-        if (!done) return .{ clock(), 0, 0, 0, 0 };
-        const pages: u64 = @intCast(usage.minflt + usage.majflt);
-        const seconds: i64 = usage.utime.sec + usage.stime.sec;
-        const micros = seconds * std.time.us_per_s + usage.utime.usec + usage.stime.usec;
-        const turns = [2]u64{ @intCast(usage.nvcsw), @intCast(usage.nivcsw) };
-        return .{ clock(), pages, turns[0], turns[1], @intCast(micros) };
+    fn usage() @Vector(4, u64) {
+        if (builtin.os.tag != .linux) return @splat(0);
+        var held: linux.rusage = undefined;
+        const done = linux.errno(linux.getrusage(linux.rusage.THREAD, &held)) == .SUCCESS;
+        if (!done) return @splat(0);
+        const pages: u64 = @intCast(held.minflt + held.majflt);
+        const seconds: i64 = held.utime.sec + held.stime.sec;
+        const micros = seconds * std.time.us_per_s + held.utime.usec + held.stime.usec;
+        return .{ pages, @intCast(held.nvcsw), @intCast(held.nivcsw), @intCast(micros) };
     }
 
     pub fn start(laps: *Laps) void {
-        const at = now();
-        laps.* = .{ .from = at, .began = at };
+        laps.* = .{ .began = usage(), .from = clock() };
     }
 
     pub fn end(laps: *Laps, phase: Phase) void {
-        const at = now();
-        laps.ns[@backingInt(phase)] += at[0] -| laps.from[0];
-        laps.pages[@backingInt(phase)] += at[1] -| laps.from[1];
+        const at = clock();
+        laps.ns[@backingInt(phase)] += at -| laps.from;
         laps.from = at;
     }
 
@@ -329,10 +325,10 @@ const Laps = struct {
         }
         if (all <= 2 * std.time.ns_per_ms) return;
         const line = "slow send at {d} ns: upload, commands, acquire, draw, made, layers, " ++
-            "submit, present, after it {any} us, pages in {any}, {d} sleeps, " ++
+            "submit, present, after it {any} us, {d} pages in, {d} sleeps, " ++
             "{d} times put off the CPU, {d} us of CPU";
-        const spent = @as(@Vector(5, u64), laps.from) -| @as(@Vector(5, u64), laps.began);
-        log.info(line, .{ laps.from[0] -| all, us, laps.pages, spent[2], spent[3], spent[4] });
+        const spent = usage() -| laps.began;
+        log.info(line, .{ laps.from -| all, us, spent[0], spent[1], spent[2], spent[3] });
     }
 };
 
