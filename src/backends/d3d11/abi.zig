@@ -54,7 +54,7 @@ pub const Guid = extern struct {
 
 pub fn method(obj: Ref, comptime at: usize, comptime Fn: type) *const Fn {
     const table: *const [*]const *const anyopaque = @ptrCast(@alignCast(obj.?));
-    return @ptrCast(table.*[at]);
+    return @ptrCast(@alignCast(table.*[at]));
 }
 
 pub fn drop(obj: Ref) void {

@@ -34,7 +34,7 @@ var running: ?*Proof = null;
 
 fn method(obj: Ref, comptime slot: usize, comptime Sig: type) *const Sig {
     const table: *const [*]const *const anyopaque = @ptrCast(@alignCast(obj.?));
-    return @ptrCast(table.*[slot]);
+    return @ptrCast(@alignCast(table.*[slot]));
 }
 
 fn drop(obj: Ref) void {

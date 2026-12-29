@@ -53,12 +53,15 @@ pub fn build(b: *std.Build) void {
     const windows = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
     const gnu = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
     link(b, windows, gnu, optimize, .vulkan, false);
-    const check_windows = b.step("check-windows", "Compile zui for x86_64-windows-gnu");
+    const check_windows = b.step("check-windows", "Check Windows Vulkan and D3D11 drivers");
     check_windows.dependOn(&b.addTest(.{ .root_module = windows }).step);
     const native = b.step("check-native", "Compile desktop drivers without Vulkan");
-    const dx = desktop(b, gnu, optimize, .d3d11);
-    check_windows.dependOn(dx);
-    native.dependOn(dx);
+    const arm = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .windows, .abi = .gnu });
+    for ([_]std.Build.ResolvedTarget{ gnu, arm }) |win| {
+        const dx = desktop(b, win, optimize, .d3d11);
+        check_windows.dependOn(dx);
+        native.dependOn(dx);
+    }
     const macos = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
     const apple = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
     link(b, macos, apple, optimize, .vulkan, false);

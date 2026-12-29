@@ -53,7 +53,7 @@ extern "kernel32" fn CloseHandle(Ref) callconv(.winapi) i32;
 
 fn method(obj: Ref, index: usize, comptime Sig: type) *const Sig {
     const table: *const [*]const *const anyopaque = @ptrCast(@alignCast(obj));
-    return @ptrCast(table.*[index]);
+    return @ptrCast(@alignCast(table.*[index]));
 }
 
 fn drop(object: Ref) void {
