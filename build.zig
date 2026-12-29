@@ -17,7 +17,7 @@ pub fn build(b: *std.Build) void {
     const contract = b.step("test-contract", "Run the scene and resource tests without Vulkan");
     contract.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cpu })).step);
     const extra = b.step("test-replay", "Check movement, rotation, timing and pixel contracts");
-    const suites = [_][]const u8{ "swept", "slots", "movement", "oracle", "samples", "deadlines" };
+    const suites = [_][]const u8{ "swept", "slots", "movement", "window", "samples", "deadlines" };
     for (suites) |suite| {
         const path = b.fmt("Benchmark/native/contracts/{s}.zig", .{suite});
         const module = b.createModule(.{

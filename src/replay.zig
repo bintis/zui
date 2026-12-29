@@ -7,6 +7,8 @@ const Scene = model.Scene;
 const Allocator = std.mem.Allocator;
 
 pub const Replay = struct {
+    pub const History = @import("presentation.zig").History;
+
     textures: Textures,
     scene: Scene,
     steps: std.ArrayList(model.Step) = .empty,
