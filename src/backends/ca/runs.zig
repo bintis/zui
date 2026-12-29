@@ -180,10 +180,15 @@ pub fn version(c: anytype, run: Run, tile: Region) u64 {
     const scale = c.size.scale;
     var hash = Hash.init(c.target.session.generation);
     feed(&hash, .{ scale, tile.w, tile.h });
+    var position_checked = false;
     for (run.range(view)) |o| {
         if (raster.blank(o) or raster.shade(view, o) <= 0) continue;
         const rect = raster.boxOf(view, o, scale);
         if (!Region.edges(c.deviceBox(rect)).meets(tile)) continue;
+        if (!position_checked and (o.kind != .mask or o.clip != model.none)) {
+            feed(&hash, .{ tile.x & 1, tile.y & 1 });
+            position_checked = true;
+        }
         const world = relative(view, o.transform, o.rect, tile, scale);
         const tint: [2]f32 = raster.hue(view, o);
         feed(&hash, .{ world, tint, raster.shade(view, o) });

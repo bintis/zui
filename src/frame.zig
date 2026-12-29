@@ -287,7 +287,7 @@ pub fn Access(comptime Canvas: type) type {
         }
 
         pub fn scroll(c: *Canvas, input: zui.Scroll) void {
-            c.bands.request(c, input);
+            c.bands.request(c, input, c.capabilities().backend == .ca);
         }
 
         pub fn setOptimizations(c: *Canvas, options: Optimizations) void {

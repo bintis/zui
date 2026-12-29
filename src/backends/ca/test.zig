@@ -141,14 +141,16 @@ test "opaque base, native clipping and reordered groups do not need a tiled canv
 
 const viewport = zui.Rect{ .x = 3, .y = 4, .w = 80, .h = 296 };
 
-fn scrollScene(c: *Canvas, offset: i32, selected: i32) void {
+fn scrollScene(c: *Canvas, offset: i32, selected: i32, odd: bool) void {
+    const left: f32 = if (odd) 5 else 6;
+    const width: f32 = if (odd) 73 else 74;
     const s = c.scene(0);
     s.begin();
     s.push(11, .{ .clip = .{ .rect = viewport } });
     s.item(1, box(viewport, blue));
     for (0..108) |row| {
         const top = real(row * 8) + viewport.y - real(offset);
-        const r = zui.Rect{ .x = viewport.x + 2, .y = top, .w = 73, .h = 4 };
+        const r = zui.Rect{ .x = left, .y = top, .w = width, .h = 4 };
         s.item(@intCast(row + 2), box(r, if (row == selected) green else red));
     }
     s.end();
@@ -157,9 +159,9 @@ fn scrollScene(c: *Canvas, offset: i32, selected: i32) void {
     above.item(18, box(.{ .x = 31, .y = 2, .w = 8, .h = 14 }, green));
     above.end();
     const edits = [_]zui.Rect{.{
-        .x = viewport.x + 2,
+        .x = left,
         .y = real(selected * 8 - offset) + viewport.y,
-        .w = 73,
+        .w = width,
         .h = 4,
     }};
     c.scroll(.{
@@ -174,15 +176,21 @@ fn scrollScene(c: *Canvas, offset: i32, selected: i32) void {
 }
 
 test "tile and ring boundaries scroll in both directions under an unchanged overlay" {
+    try checkScroll(true);
+    try checkScroll(false);
+}
+
+fn checkScroll(odd: bool) !void {
     const c = try open(96, 312);
     defer c.close();
     try t.expectEqual(null, try c.tapped());
     const positions = [_]i32{ 0, 1, 3, 14, 55, 127, 141, 241, 261, 312, 299, 223, 17, 4, 1 };
     var prior: i32 = 0;
     for (positions, 0..) |offset, i| {
-        scrollScene(c, offset, -1);
+        scrollScene(c, offset, -1, odd);
         try draw(c, i + 1);
-        const amount: u64 = if (i == 0) 296 else @abs(offset - prior);
+        const step = @abs(offset - prior);
+        const amount: u64 = if (i == 0 or (odd and step & 1 != 0)) 296 else step;
         const layers = c.largest();
         try t.expectEqual(11, layers[0].tag);
         try t.expectEqual(11, layers[1].tag);
@@ -198,11 +206,15 @@ test "tile and ring boundaries scroll in both directions under an unchanged over
             const value = if (@mod(index, 8) < 4) red else blue;
             try check(c, 15, @intCast(row + 4), value);
         }
+        const y: u32 = @intCast(@mod(-offset, 8) + 12);
+        const corner = zui.Color{ 0.75, 0, 0.25, 1 };
+        try check(c, if (odd) 5 else 6, y, if (odd and offset & 1 != 0) corner else red);
         prior = offset;
     }
-    scrollScene(c, 1, 10);
+    scrollScene(c, 1, 10, odd);
     try draw(c, 30);
-    try t.expectEqual(73 * 4, c.diagnostics().raster_pixels);
+    const changed: u64 = if (odd) 73 * 4 else 74 * 4;
+    try t.expectEqual(changed, c.diagnostics().raster_pixels);
     try check(c, 15, 83, green);
     try check(c, 15, 87, blue);
     try check(c, 15, 91, red);

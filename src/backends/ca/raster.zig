@@ -178,10 +178,19 @@ fn axes(world: [6]f32) Point {
     return .{ length(.{ world[0], world[1] }), length(.{ world[2], world[3] }) };
 }
 
-pub fn direct(view: View, o: Instance, scale: f32) ?zui.Region {
+fn square(view: View, o: Instance, scale: f32) ?zui.Region {
     if (o.kind != .box or o.edge_width != 0 or o.flags != 0) return null;
     for (o.radii) |r| if (r > 0) return null;
-    var area = aligned(view.world(o.transform), o.rect, scale) orelse return null;
+    return grid(view.world(o.transform), o.rect, scale);
+}
+
+fn softCorners(r: zui.Region) bool {
+    return (r.x | r.w) & (r.y | r.h) & 1 != 0;
+}
+
+pub fn direct(view: View, o: Instance, scale: f32) ?zui.Region {
+    var area = square(view, o, scale) orelse return null;
+    if (softCorners(area)) return null;
     var index = o.clip;
     for (0..4) |_| {
         if (index == model.none) break;
@@ -195,6 +204,11 @@ pub fn direct(view: View, o: Instance, scale: f32) ?zui.Region {
 }
 
 fn aligned(m: [6]f32, r: [4]f32, s: f32) ?zui.Region {
+    const box = grid(m, r, s) orelse return null;
+    return if (softCorners(box)) null else box;
+}
+
+fn grid(m: [6]f32, r: [4]f32, s: f32) ?zui.Region {
     if (m[1] != 0 or m[2] != 0 or m[0] == 0 or m[3] == 0) return null;
     const rect = zui.Rect{ .x = r[0], .y = r[1], .w = r[2], .h = r[3] };
     const placed = model.boundsOf(m, rect);
@@ -369,6 +383,32 @@ const Brush = struct {
     }
 };
 
+fn fill(pass: Pass, brush: *const Brush, area: zui.Region, r: zui.Region) bool {
+    const dx: i32 = @intFromFloat(pass.origin[0]);
+    const dy: i32 = @intFromFloat(pass.origin[1]);
+    const rect = zui.Region{ .x = r.x - dx, .y = r.y - dy, .w = r.w, .h = r.h };
+    const box = rect.overlap(area);
+    if (box.area() == 0) return true;
+    const color = solid(brush.view, brush.o);
+    if (!softCorners(r)) {
+        pass.target.clear(box, color);
+        return true;
+    }
+    if (box.w < 3 or box.h < 3) return false;
+    const x = box.x;
+    const y = box.y;
+    pass.target.clear(.{ .x = x, .y = y + 1, .w = box.w, .h = box.h - 2 }, color);
+    for ([_]i32{ y, y + box.h - 1 }) |v| {
+        pass.target.clear(.{ .x = x + 1, .y = v, .w = box.w - 2, .h = 1 }, color);
+        for ([_]i32{ x, x + box.w - 1 }) |u| {
+            const at = Point{ real(u) + 0.5, real(v) + 0.5 };
+            const side = parity(@intCast((dx + u) & 1), @intCast((dy + v) & 1));
+            pass.target.over(@intCast(u), @intCast(v), brush.color(at, side), false);
+        }
+    }
+    return true;
+}
+
 pub fn draw(
     pass: Pass,
     view: View,
@@ -387,14 +427,9 @@ pub fn draw(
         const box = coverage.overlap(brush.cut);
         if (box.area() == 0 or brush.alpha <= 0) continue;
         shown.instances +|= 1;
-        if (pass.down == 1 and brush.alpha == 1 and o.fill >> 24 == 255) {
-            if (direct(view, o, pass.scale)) |r| {
-                const dx: i32 = @intFromFloat(pass.origin[0]);
-                const dy: i32 = @intFromFloat(pass.origin[1]);
-                const value = solid(view, o);
-                const rect = zui.Region{ .x = r.x - dx, .y = r.y - dy, .w = r.w, .h = r.h };
-                pass.target.clear(rect.overlap(box), value);
-                continue;
+        if (pass.down == 1 and brush.alpha == 1 and brush.count == 0 and o.fill >> 24 == 255) {
+            if (square(view, o, pass.scale)) |r| {
+                if (fill(pass, &brush, box, r)) continue;
             }
         }
         const x0: usize = @intCast(box.x);
@@ -510,4 +545,43 @@ test "monochrome masks, colored glyphs, flipped textures and edge fades use dist
     draw(pass, view, &.{quad}, &.{image}, &shown);
     try t.expectEqual(pixels.Pixel{ 0, 0, 128, 128 }, pixels.bytes(p.read(2, 0)));
     try t.expectEqual(V{ 1, 0, 0, 1 }, p.read(2, 3));
+}
+
+test "opaque fills match shaded corner coverage with odd clips and cropped raster origins" {
+    const t = std.testing;
+    var work: zui.Replay = undefined;
+    try work.open(t.allocator);
+    defer work.close();
+    const s = &work.scene;
+    const color = zui.Color{ 1, 0, 0, 1 };
+    const stops = [_]zui.Stop{
+        .{ .position = 0, .color = color },
+        .{ .position = 1, .color = color },
+    };
+    const gradient_fill = zui.Gradient{ .linear = .{ .angle_degrees = 0, .stops = &stops } };
+    var p = try Plane.alloc(t.allocator, 15, 15, .bgra);
+    defer p.free(t.allocator);
+    var q = try Plane.alloc(t.allocator, 15, 15, .bgra);
+    defer q.free(t.allocator);
+    var shown = @import("../../frame.zig").idle;
+    for (0..4) |offset| {
+        const r = zui.Rect{ .x = real(offset), .y = 3, .w = 13, .h = 9 };
+        for (0..2) |clip| {
+            for ([_]Plane{ p, q }, 0..) |plane, i| {
+                plane.clear(plane.bounds(), .{ 0, 0, 1, 1 });
+                s.begin();
+                if (clip != 0) s.push(7, .{
+                    .clip = .{ .rect = .{ .x = 3, .y = 1, .w = 8, .h = 8 } },
+                });
+                const paint: zui.Fill = if (i == 0) .{ .color = color } else .{
+                    .gradient = gradient_fill,
+                };
+                s.item(12, .{ .box = .{ .rect = r, .fill = paint } });
+                s.end();
+                const v = s.view();
+                draw(.init(plane, 1, 1, 1), v, v.instances, &.{}, &shown);
+            }
+            try t.expectEqualSlices(u8, q.data, p.data);
+        }
+    }
 }

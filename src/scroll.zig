@@ -139,7 +139,7 @@ pub const State = struct {
         self.last = null;
     }
 
-    pub fn request(self: *State, c: anytype, r: Request) void {
+    pub fn request(self: *State, c: anytype, r: Request, screen_space: bool) void {
         self.next = null;
         if (!c.target.session.options.scroll or r.scene >= c.scenes.len) return;
         if (r.tag == 0 or r.edits.len > edits_limit) return;
@@ -167,7 +167,8 @@ pub const State = struct {
             .offset = @intFromFloat(offset),
             .phased = phased(s, scale),
         };
-        if (hint.phased and ((box.x | box.y | box.h) & 1 != 0)) return;
+        if ((box.x | box.w) & (box.y | box.h) & 1 != 0) return;
+        if (hint.phased and !screen_space and ((box.x | box.y | box.h) & 1 != 0)) return;
         for (r.edits) |edit| {
             for (edit.ends()) |v| if (!std.math.isFinite(v)) return;
             hint.changed[hint.count] = Region.edges(areas.deviceBox(edit, scale));
@@ -220,6 +221,9 @@ fn phased(s: *const model.Scene, scale: f32) bool {
         if (o.edge_width > 0 or o.flags & model.flag_faded != 0) return true;
         for (o.radii) |r| if (r > 0) return true;
         for (o.rect) |v| if (!pixel(v * scale)) return true;
+        const x: i32 = @intFromFloat(o.rect[0] * scale);
+        const w: i32 = @intFromFloat(o.rect[2] * scale);
+        if ((x | w) & 1 != 0) return true;
     }
     return false;
 }
@@ -379,7 +383,7 @@ test "cache checks recorded content even when edits or resource invalidations ar
         s.end();
         q.offset_y = y;
         q.edits = if (tick == 3) &.{r} else &.{};
-        bands.request(&c, q);
+        bands.request(&c, q, false);
         if (tick == 4) b.textures.published += 1;
         try std.testing.expect(bands.begin(&c));
         const reused = bands.plan.reused();
@@ -388,6 +392,6 @@ test "cache checks recorded content even when edits or resource invalidations ar
         } else try std.testing.expectEqual(0, reused);
     }
     q.offset_y = 42.25;
-    bands.request(&c, q);
+    bands.request(&c, q, false);
     try std.testing.expect(!bands.begin(&c));
 }
