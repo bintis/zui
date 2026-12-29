@@ -242,6 +242,10 @@ test {
     _ = @import("backends/readback.zig");
     _ = @import("backends/native_test.zig");
     _ = @import("backends/d3d11/abi.zig");
+    _ = @import("backends/ca/abi.zig");
+    _ = @import("backends/ca/pixels.zig");
+    _ = @import("backends/ca/resources.zig");
+    _ = @import("backends/ca/pool.zig");
     _ = @import("motion.zig");
     _ = @import("path.zig");
     _ = @import("glass.zig");
