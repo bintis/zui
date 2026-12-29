@@ -6,7 +6,6 @@ const model = @import("scene.zig");
 const features = @import("features.zig");
 const sheets = @import("sheets.zig");
 const glass = @import("glass.zig");
-const surf = @import("surface.zig");
 const tex = @import("textures.zig");
 const vk = @import("vulkan");
 const system = @import("gpu/window_system.zig");
@@ -56,10 +55,7 @@ pub fn screen(phone: bool) zui.Options {
     return .{ .present = .mailbox, .spare = true };
 }
 
-pub fn cleared(blended: bool, background: zui.Color) [4]f32 {
-    const a = if (blended) std.math.clamp(background[3], 0, 1) else 1;
-    return .{ background[0] * a, background[1] * a, background[2] * a, a };
-}
+pub const cleared = common.cleared;
 
 const Store = struct {
     buffer: targets.Buffer = .{},
@@ -166,6 +162,17 @@ pub const Canvas = struct {
     pub const glyphDrop = Access.glyphDrop;
     pub const setVisible = Access.setVisible;
     pub const setOptimizations = Access.setOptimizations;
+    pub const hit = Access.hit;
+    pub const scene = Access.scene;
+    pub const damage = Access.damage;
+    pub const damageAll = Access.damageAll;
+    pub const deviceBox = Access.deviceBox;
+    pub const pictureFullRes = Access.pictureFullRes;
+    pub const updateStream = Access.updateStream;
+    pub const importExternal = Access.importExternal;
+    pub const dropPicture = Access.dropPicture;
+    pub const edge = Access.edge;
+    const logical = Access.logical;
     pub const prepare = queries.prepare;
     pub const status = queries.status;
     pub const capabilities = queries.capabilities;
@@ -317,47 +324,6 @@ pub const Canvas = struct {
 
     pub fn detach(c: *Canvas) void {
         c.target.detach();
-    }
-
-    pub fn hit(c: *const Canvas, point: [2]f32) ?zui.Hit {
-        return @import("frame_view.zig").pick(c.size, &c.scenes, point);
-    }
-
-    pub fn scene(c: *Canvas, index: u8) *Scene {
-        return &c.scenes[index];
-    }
-
-    pub fn damage(c: *Canvas, rect: zui.Rect) void {
-        c.target.addDamage(c.deviceBox(rect));
-    }
-
-    pub fn damageAll(c: *Canvas) void {
-        common.gather(c);
-    }
-
-    pub fn deviceBox(c: *const Canvas, r: zui.Rect) [4]i32 {
-        return coverage_mod.deviceBox(r, c.size.scale);
-    }
-
-    pub fn pictureFullRes(
-        c: *Canvas,
-        key: []const u8,
-        pixels: zui.Pixels,
-        opts: surf.SurfaceOptions,
-    ) Allocator.Error!void {
-        return c.atlas.pictureFullRes(key, pixels, opts);
-    }
-
-    pub fn updateStream(c: *Canvas, key: []const u8, pixels: zui.Pixels) Allocator.Error!void {
-        return c.atlas.updateStream(key, pixels);
-    }
-
-    pub fn importExternal(c: *Canvas, key: []const u8, desc: surf.ExternalTexture) !void {
-        return c.atlas.importExternal(key, desc);
-    }
-
-    pub fn dropPicture(c: *Canvas, key: []const u8) void {
-        c.atlas.dropPicture(key);
     }
 
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32 {
@@ -1067,18 +1033,6 @@ pub const Canvas = struct {
             }
             t.drawn();
         }
-    }
-
-    pub fn edge(c: *const Canvas, k: ?zui.Clip) zui.Clip {
-        const s = c.size.scale;
-        const w: f32 = @floatFromInt(c.target.width);
-        const h: f32 = @floatFromInt(c.target.height);
-        return k orelse .{ .rect = .{ .w = w / s, .h = h / s } };
-    }
-
-    fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
-        const at = sides / @as(@Vector(4, f32), @splat(c.size.scale));
-        return .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
     }
 
     fn paintLayers(c: *Canvas, rects: []const zui.Rect, shown: *zui.Frame) !void {

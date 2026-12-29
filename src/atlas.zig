@@ -33,6 +33,14 @@ pub const Atlas = struct {
     pub const setPictureListener = Access.setPictureListener;
     pub const pictureInfo = Access.pictureInfo;
     pub const progress = Access.progress;
+    pub const picture = Access.picture;
+    pub const pictureFullRes = Access.pictureFullRes;
+    pub const updateStream = Access.updateStream;
+    pub const pictureSize = Access.pictureSize;
+    pub const pictureTrim = Access.pictureTrim;
+    pub const glyphPage = Access.glyphPage;
+    pub const glyphUpdate = Access.glyphUpdate;
+    pub const glyphDrop = Access.glyphDrop;
 
     pub fn open(gpa: Allocator, display: *anyopaque) zui.Error!*Atlas {
         const device = gpu.Device.acquire(@ptrCast(display)) catch |failure|
@@ -95,28 +103,6 @@ pub const Atlas = struct {
         if (a.pending == t) a.pending = null;
     }
 
-    pub fn picture(a: *Atlas, key: []const u8, pixels: zui.Pixels) Allocator.Error!void {
-        return a.textures.store(key, pixels, a.device.compressed);
-    }
-
-    pub fn pictureFullRes(
-        a: *Atlas,
-        key: []const u8,
-        pixels: zui.Pixels,
-        opts: surface.SurfaceOptions,
-    ) Allocator.Error!void {
-        return a.textures.storeFullRes(key, pixels, opts, a.device.max_image_dim);
-    }
-
-    pub fn updateStream(a: *Atlas, key: []const u8, pixels: zui.Pixels) Allocator.Error!void {
-        return a.textures.storeFullRes(
-            key,
-            pixels,
-            .{ .streaming = true, .double_buffered = true },
-            a.device.max_image_dim,
-        );
-    }
-
     pub fn importExternal(a: *Atlas, key: []const u8, desc: surface.ExternalTexture) !void {
         var img = try importer.importImage(a.device, desc);
         errdefer img.destroy(a.device);
@@ -137,11 +123,6 @@ pub const Atlas = struct {
                 a.park(i) catch |err| log.warn("dropPicture: park {d}: {t}", .{ i, err });
             }
         }
-    }
-
-    pub fn pictureSize(a: *const Atlas, key: []const u8) ?[2]u32 {
-        const p = a.textures.pictures.get(key) orelse return null;
-        return .{ p.width, p.height };
     }
 
     pub fn due(a: *Atlas, t: *targets.Target, key: []const u8) ?Due {
@@ -165,54 +146,6 @@ pub const Atlas = struct {
     pub fn sent(a: *Atlas, at: usize) void {
         const x = &a.textures;
         x.sent(x.uploads.orderedRemove(at));
-    }
-
-    pub fn pictureTrim(a: *Atlas, limit_bytes: u64) void {
-        a.textures.trim(limit_bytes);
-    }
-
-    pub fn glyphPage(a: *Atlas, colored: bool) ?u32 {
-        const class = if (colored) tex.color_glyphs else tex.glyphs;
-        const place = a.textures.page(class) orelse return null;
-        const flag: u32 = if (colored) tex.colored_page else 0;
-        return flag | (@as(u32, place.texture) << 16) | place.layer;
-    }
-
-    pub fn glyphUpdate(
-        a: *Atlas,
-        page: u32,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-        pixels: []const u8,
-        row: u32,
-    ) void {
-        const side = zui.glyph_side;
-        if (width == 0 or height == 0 or width > side or height > side) return;
-        if (x > side - width or y > side - height) return;
-        const t = &a.textures;
-        const place = t.glyph(page) orelse return;
-        const class = t.slots[place.texture].class;
-        const span = @as(usize, row) * (height - 1) + width * tex.texelBytes(class);
-        if (pixels.len < span) return;
-        const bytes = t.gpa.dupe(u8, pixels[0..span]) catch return;
-        const item: tex.Upload = .{
-            .texture = place.texture,
-            .layer = place.layer,
-            .x = x,
-            .y = y,
-            .width = width,
-            .height = height,
-            .row = row,
-            .bytes = bytes,
-        };
-        t.uploads.append(t.gpa, item) catch t.gpa.free(bytes);
-    }
-
-    pub fn glyphDrop(a: *Atlas, page: u32) void {
-        const place = a.textures.glyph(page) orelse return;
-        a.textures.give(place.texture, place.layer);
     }
 
     pub fn sync(a: *Atlas, index: usize) !void {

@@ -50,9 +50,11 @@ pub fn Queue(comptime Stage: type) type {
         pub fn prepare(q: *Self, t: anytype) !void {
             if (!q.enabled) return;
             const reused = &q.slots[q.next].stage;
-            q.swap = t.unread == q.slots.len and !reused.fits(t.width, t.height);
+            q.swap = false;
+            if (reused.fits(t.width, t.height)) return;
+            q.swap = t.unread == q.slots.len;
             const into = if (q.swap) &q.scratch else reused;
-            try into.prepare(t.gpa, t.device, t.width, t.height);
+            if (!into.fits(t.width, t.height)) try into.prepare(t.gpa, t.device, t.width, t.height);
         }
 
         pub fn publish(q: *Self, t: anytype, rects: []const zui.Box, ns: u64) void {

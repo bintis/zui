@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const model = @import("scene.zig");
+const Scene = model.Scene;
+const surf = @import("surface.zig");
+const coverage_mod = @import("damage.zig");
+const Allocator = std.mem.Allocator;
 const zui = @import("root.zig");
 
 pub const State = enum { ready, stale, busy, paused, detached, lost };
@@ -108,6 +112,11 @@ pub const Session = struct {
     }
 };
 
+pub fn cleared(blended: bool, background: zui.Color) [4]f32 {
+    const a = if (blended) std.math.clamp(background[3], 0, 1) else 1;
+    return .{ background[0] * a, background[1] * a, background[2] * a, a };
+}
+
 pub const idle = zui.Frame{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
 pub const epoch_limit_ns = 1000 * std.time.ns_per_s;
 
@@ -176,6 +185,59 @@ pub fn gather(c: anytype) void {
 
 pub fn Access(comptime Canvas: type) type {
     return struct {
+        pub fn edge(c: *const Canvas, k: ?zui.Clip) zui.Clip {
+            const s = c.size.scale;
+            const w: f32 = @floatFromInt(c.target.width);
+            const h: f32 = @floatFromInt(c.target.height);
+            return k orelse .{ .rect = .{ .w = w / s, .h = h / s } };
+        }
+
+        pub fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
+            const at = sides / @as(@Vector(4, f32), @splat(c.size.scale));
+            return .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
+        }
+
+        pub fn hit(c: *const Canvas, point: [2]f32) ?zui.Hit {
+            return @import("frame_view.zig").pick(c.size, &c.scenes, point);
+        }
+
+        pub fn scene(c: *Canvas, index: u8) *Scene {
+            return &c.scenes[index];
+        }
+
+        pub fn damage(c: *Canvas, rect: zui.Rect) void {
+            c.target.addDamage(c.deviceBox(rect));
+        }
+
+        pub fn damageAll(c: *Canvas) void {
+            gather(c);
+        }
+
+        pub fn deviceBox(c: *const Canvas, r: zui.Rect) [4]i32 {
+            return coverage_mod.deviceBox(r, c.size.scale);
+        }
+
+        pub fn pictureFullRes(
+            c: *Canvas,
+            key: []const u8,
+            input: zui.Pixels,
+            opts: surf.SurfaceOptions,
+        ) Allocator.Error!void {
+            return c.atlas.pictureFullRes(key, input, opts);
+        }
+
+        pub fn updateStream(c: *Canvas, key: []const u8, input: zui.Pixels) Allocator.Error!void {
+            return c.atlas.updateStream(key, input);
+        }
+
+        pub fn importExternal(c: *Canvas, key: []const u8, desc: surf.ExternalTexture) !void {
+            return c.atlas.importExternal(key, desc);
+        }
+
+        pub fn dropPicture(c: *Canvas, key: []const u8) void {
+            c.atlas.dropPicture(key);
+        }
+
         pub fn picture(c: *Canvas, key: []const u8, p: zui.Pixels) std.mem.Allocator.Error!void {
             return c.atlas.picture(key, p);
         }
