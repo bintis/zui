@@ -113,3 +113,36 @@ test "chunk boundaries include moving geometry" {
 test "a spring can overshoot both endpoints" {
     try (Input{ .curve = spring, .ms = 300, .nested = true }).sample();
 }
+
+test "a simultaneous group shift and ease retain both sampled positions" {
+    var t = try Textures.init(gpa);
+    defer t.deinit();
+    var scene = Scene.init(gpa, &t, 0);
+    defer scene.deinit();
+    var steps: Steps = .empty;
+    defer steps.deinit(gpa);
+    const input = Input{ .nested = true };
+    try input.draw(&scene, 24);
+    _ = scene.advance(epoch);
+    try input.draw(&scene, 424);
+    try scene.animate(1, .{
+        .property = .translation,
+        .from = .{ 0, 0 },
+        .to = .{ 0, 300 },
+        .duration_ms = 100,
+        .curve = linear,
+    }, epoch);
+    _ = scene.advance(epoch + 50 * std.time.ns_per_ms);
+    scene.damage.clearRetainingCapacity();
+    _ = scene.advance(epoch + 75 * std.time.ns_per_ms);
+    for ([_]Rect{
+        .{ .x = 236, .y = 190, .w = 2, .h = 2 },
+        .{ .x = 336, .y = 265, .w = 2, .h = 2 },
+    }) |probe| {
+        var changed = false;
+        for (scene.damage.items) |r| changed = changed or r.meets(probe);
+        try expect(changed);
+    }
+    try scene.steps(.{ .x = 336, .y = 265, .w = 2, .h = 2 }, null, &steps);
+    try std.testing.expectEqual(1, steps.items.len);
+}

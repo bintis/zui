@@ -16,6 +16,20 @@ pub fn build(b: *std.Build) void {
     link(b, cpu, target, optimize, .auto, true);
     const contract = b.step("test-contract", "Run the scene and resource tests without Vulkan");
     contract.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cpu })).step);
+    const extra = b.step("test-replay", "Check movement, rotation, timing and pixel contracts");
+    const suites = [_][]const u8{ "swept", "movement", "oracle", "samples", "deadlines" };
+    for (suites) |suite| {
+        const path = b.fmt("Benchmark/native/contracts/{s}.zig", .{suite});
+        const module = b.createModule(.{
+            .root_source_file = b.path(path),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        module.addImport("zui", cpu);
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = module }));
+        extra.dependOn(&run.step);
+    }
     const zui = b.addModule("zui", .{ .root_source_file = b.path("src/root.zig") });
     link(b, zui, target, optimize, backend, false);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = zui }));

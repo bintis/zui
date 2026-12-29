@@ -372,9 +372,39 @@ pub const Scene = struct {
                 },
             };
             s.passing.appendAssumeCapacity(going_now);
-            ring.place(s, e.slot, blend(going_now, s.now_ns));
+            const initial = blend(going_now, s.now_ns);
+            ring.place(s, e.slot, initial);
+            const bounds = s.reach(initial.kind, asRect(initial.rect), initial.soft, world);
+            s.position(e.item, bounds);
         }
         std.mem.swap(std.ArrayList(Going), &s.going, &s.passing);
+    }
+
+    fn position(s: *Scene, index: u32, bounds: Rect) void {
+        const e = &s.now.items.items[index];
+        if (std.meta.eql(e.bounds, bounds)) return;
+        e.bounds = bounds;
+        if (index >> 6 < s.now.chunks.items.len) {
+            const chunk = &s.now.chunks.items[index >> 6];
+            chunk.bounds = chunk.bounds.join(bounds);
+        }
+        if (e.group == none) return;
+        const nodes = s.now.nodes.items;
+        const owner = &nodes[e.group];
+        owner.own = join(owner.own, bounds);
+        var local = bounds;
+        var visible = boundsOf(owner.delta, bounds);
+        var group = e.group;
+        while (group != none) : (group = nodes[group].parent) {
+            const n = &nodes[group];
+            n.bounds = join(n.bounds, local);
+            if (n.blur > 0) {
+                local = widen(local, 2 * n.blur + 2);
+                visible = widen(visible, 2 * n.blur + 2);
+            }
+            if (n.mask) |clip| visible = visible.overlap(clip);
+            if (visible.w > 0 and visible.h > 0) n.live = join(n.live, visible);
+        }
     }
 
     fn keepLeaving(s: *Scene) !void {
@@ -596,9 +626,17 @@ pub const Scene = struct {
             var one = held;
             const o = blend(one, now_ns);
             ring.place(s, one.slot, o);
-            const world = s.now.node(o.transform).world;
-            one.area = join(one.area, s.reach(o.kind, asRect(o.rect), o.soft, world));
-            if (s.diff) s.mark(one.area);
+            const item_index = s.now.eased.items[one.order].item;
+            const group = s.now.items.items[item_index].group;
+            const owner = s.now.node(group);
+            const next = s.reach(o.kind, asRect(o.rect), o.soft, owner.world);
+            s.position(item_index, next);
+            const changed = one.area.join(next);
+            one.area = next;
+            if (s.diff) {
+                const visible = s.shown(nodes, group, owner.delta, owner.mask, changed);
+                if (visible) |box| s.mark(box);
+            }
             if (one.track.at(now_ns).done) continue;
             s.going.items[moving] = one;
             moving += 1;
@@ -1222,9 +1260,9 @@ pub const Scene = struct {
     fn reach(s: *const Scene, kind: Kind, r: Rect, soft: f32, m: [6]f32) Rect {
         const level = m[1] == 0 and m[2] == 0 and r.w > 0 and r.h > 0;
         var pad = soft * 1.5;
-        if (!level and (kind == .box or kind == .picture)) {
+        if (kind == .shadow or (!level and (kind == .box or kind == .picture))) {
             const least = @min(std.math.hypot(m[0], m[1]), std.math.hypot(m[2], m[3]));
-            pad = 1 / @max(least * s.scale, 0.0001);
+            pad += 1 / @max(least * s.scale, 0.0001);
         }
         const local = widen(r, pad);
         return if (std.meta.eql(m, identity)) local else boundsOf(m, local);
