@@ -26,6 +26,14 @@ pub const Atlas = struct {
     pending: ?*targets.Target = null,
     parked: std.ArrayList(Parked) = .empty,
 
+    const Access = @import("resources.zig").Api(Atlas);
+    pub const setLimits = Access.setLimits;
+    pub const limits = Access.limits;
+    pub const keep = Access.keep;
+    pub const setPictureListener = Access.setPictureListener;
+    pub const pictureInfo = Access.pictureInfo;
+    pub const progress = Access.progress;
+
     pub fn open(gpa: Allocator, display: *anyopaque) zui.Error!*Atlas {
         const device = gpu.Device.acquire(@ptrCast(display)) catch |failure|
             return gpu.unavailable("Device.acquire", failure);
@@ -112,6 +120,7 @@ pub const Atlas = struct {
     pub fn importExternal(a: *Atlas, key: []const u8, desc: surface.ExternalTexture) !void {
         var img = try importer.importImage(a.device, desc);
         errdefer img.destroy(a.device);
+        try a.parked.ensureUnusedCapacity(a.gpa, 1);
         const idx = try a.textures.attachExternal(key, desc.width, desc.height) orelse
             return error.Unavailable;
         try a.park(idx);

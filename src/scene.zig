@@ -1154,7 +1154,7 @@ pub const Scene = struct {
             owner.hash,
             std.mem.asBytes(&tag),
         );
-        const hash = if (s.diff) hashOf(seed, value) else 0;
+        var hash = if (s.diff) hashOf(seed, value) else 0;
         const first = s.now.instances.items.len;
         switch (value) {
             .box => |b| {
@@ -1211,7 +1211,10 @@ pub const Scene = struct {
                 });
                 return;
             },
-            .picture => |p| try s.picture(p),
+            .picture => |p| {
+                const revision = try s.picture(p) orelse return;
+                hash ^= revision;
+            },
             .glyphs => |g| {
                 if (g.quads.len == 0) return;
                 const colored = g.page & tex.colored_page != 0;
@@ -1334,9 +1337,9 @@ pub const Scene = struct {
         return if (r.w > 0 and r.h > 0) r else null;
     }
 
-    fn picture(s: *Scene, p: @FieldType(zui.Item, "picture")) !void {
-        const found = s.textures.picture(p.key, s.index) orelse return;
-        if (!found.ready) return;
+    fn picture(s: *Scene, p: @FieldType(zui.Item, "picture")) !?u64 {
+        const found = s.textures.picture(p.key, s.index) orelse return null;
+        if (!found.ready) return null;
         const size = [2]f32{ @floatFromInt(found.width), @floatFromInt(found.height) };
         var rect = p.rect;
         var crop: Rect = .{ .w = size[0], .h = size[1] };
@@ -1364,8 +1367,7 @@ pub const Scene = struct {
         slot.radii = toHalf(p.radii);
         slot.texture = found.texture;
         slot.layer = found.layer;
-        const id = std.hash.Wyhash.hash(0, p.key);
-        std.mem.writeInt(u56, &slot.mark, @truncate(id), .little);
+        std.mem.writeInt(u56, &slot.mark, @truncate(found.version), .little);
         slot.fill = @truncate(ends);
         slot.edge_color = @intCast(ends >> 32);
         if (ends != 0) slot.flags = flag_faded;
@@ -1373,6 +1375,7 @@ pub const Scene = struct {
         const tex_h: f32 = @floatFromInt(if (found.tex_h != 0) found.tex_h else found.side);
         slot.source = cornersRect(crop, tex_w, tex_h);
         if (p.flip_y) std.mem.swap(u16, &slot.source[1], &slot.source[3]);
+        return found.version;
     }
 
     fn put(s: *Scene, kind: Kind, rect: Rect, alpha: f32) !*Instance {

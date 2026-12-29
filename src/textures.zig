@@ -7,6 +7,7 @@ const model = @import("scene.zig");
 const vector = @import("path.zig");
 const features = @import("features.zig");
 const surf = @import("surface.zig");
+const resources = @import("resources.zig");
 pub const arrays = 64;
 pub const Storage = enum { r8, rgba8, bc7 };
 const Allocator = std.mem.Allocator;
@@ -69,6 +70,7 @@ pub const Picture = struct {
     levels: u8,
     tex_h: u32 = 0,
     ready: bool = false,
+    version: u64 = 0,
     used: u64 = 0,
     seen: [scene_ids]u16 = @splat(0),
     home: u32 = 0,
@@ -166,6 +168,36 @@ pub const Textures = struct {
     limits: ?[2]u64 = null,
     homes: [16]Home = @splat(.{}),
     building: u5 = 0,
+    serial: u64 = 0,
+    listener: ?resources.Listener = null,
+
+    fn nextVersion(t: *Textures) u64 {
+        t.serial +%= 1;
+        if (t.serial == 0) t.serial = 1;
+        return t.serial;
+    }
+
+    fn notify(
+        t: *const Textures,
+        key: []const u8,
+        p: *const Picture,
+        kind: @FieldType(resources.Event, "kind"),
+    ) void {
+        const listener = t.listener orelse return;
+        listener.notify(listener.context, .{
+            .kind = kind,
+            .key = key,
+            .version = p.version,
+            .size = .{ p.width, p.height },
+        });
+    }
+
+    pub fn publish(t: *Textures, key: []const u8) void {
+        const p = t.pictures.getPtr(key) orelse return;
+        if (p.ready) return;
+        p.ready = true;
+        t.notify(key, p, .ready);
+    }
 
     pub fn init(gpa: Allocator) !Textures {
         return .{ .gpa = gpa, .raster = try vector.Raster.open() };
@@ -258,7 +290,9 @@ pub const Textures = struct {
                 if (t.shrink(large(class)) == null) t.drop(key);
                 continue;
             }
-            t.gpa.free(t.pictures.fetchRemove(key).?.key);
+            const removed = t.pictures.fetchRemove(key).?;
+            t.notify(removed.key, &removed.value, .dropped);
+            t.gpa.free(removed.key);
             return place;
         }
         return null;
@@ -315,7 +349,7 @@ pub const Textures = struct {
         if (!isBucketPicture(class) or !chunk(class).block) t.uploaded += u.bytes.len;
         (u.heap orelse t.heap(u.key != null)).free(u.bytes);
         const key = u.key orelse return;
-        t.pictures.getPtr(key).?.ready = true;
+        t.publish(key);
     }
 
     pub fn glyph(t: *const Textures, id: u32) ?Place {
@@ -588,6 +622,9 @@ pub const Textures = struct {
         defer if (pixels.owner) |owner| if (!kept) owner.free(@constCast(pixels.bytes));
         const was: ?Picture = if (t.limits != null) t.pictures.get(key) else null;
         t.drop(key);
+        if (pixels.width == 0 or pixels.height == 0 or pixels.levels > 32) return;
+        const area = @as(u64, pixels.width) * pixels.height;
+        if (area > std.math.maxInt(u32) / 4) return;
         const block = pixels.format == .bc7;
         var p = pixels;
         if (block) {
@@ -655,7 +692,10 @@ pub const Textures = struct {
 
     pub fn reserve(t: *Textures, key: []const u8, size: [2]u32, levels: u8) !?Upload {
         const at = sizeOf(@max(size[0], size[1])) orelse return null;
+        if (size[0] == 0 or size[1] == 0) return null;
         const class = t.classOf(.bc7, true, at);
+        if (levels == 0 or levels > chunk(class).levels) return null;
+        t.drop(key);
         if (!t.roomy(class)) if (t.oldest(class, pinned_rank)) |left| t.drop(left);
         return t.enter(key, class, size, levels, null);
     }
@@ -687,6 +727,7 @@ pub const Textures = struct {
             .width = size[0],
             .height = size[1],
             .side = k.side,
+            .version = t.nextVersion(),
             .used = t.frame,
             .levels = @intCast(@max(1, @min(levels, k.levels))),
         };
@@ -719,65 +760,101 @@ pub const Textures = struct {
         opts: surf.SurfaceOptions,
         max_dim: u32,
     ) !void {
+        var kept = false;
+        defer if (pixels.owner) |owner| if (!kept) owner.free(@constCast(pixels.bytes));
         if (comptime !features.active.surfaces) return;
         if (pixels.format != .rgba8) return;
         if (!surf.validateDimensions(pixels.width, pixels.height, max_dim)) return;
         const need = surf.expectedRgbaBytes(pixels.width, pixels.height);
         if (pixels.bytes.len < need) return;
-        if (opts.streaming) {
-            if (t.pictures.getPtr(key)) |existing| {
-                const idx = existing.texture;
-                const info = &t.surfaces[idx];
-                if (t.slots[idx].class == surface_class and
-                    info.width == pixels.width and info.height == pixels.height)
-                {
-                    const layer = info.nextLayer();
-                    t.unqueue(idx, layer);
-                    const mem = t.heap(true);
-                    const bytes = try mem.dupe(u8, pixels.bytes[0..need]);
-                    errdefer mem.free(bytes);
-                    existing.layer = layer;
-                    const owned = t.pictures.getEntry(key).?.key_ptr.*;
-                    try t.uploads.append(t.gpa, .{
-                        .texture = idx,
-                        .layer = layer,
-                        .width = pixels.width,
-                        .height = pixels.height,
-                        .levels = 1,
-                        .row = pixels.width * 4,
-                        .bytes = bytes,
-                        .key = owned,
-                        .shown = std.math.maxInt(u64),
-                        .immediate = true,
-                    });
-                    return;
-                }
-            }
-        }
-        t.drop(key);
-        const idx: u8 = for (t.slots, 0..) |slots, at| {
-            if (slots.class == empty) break @intCast(at);
-        } else return;
         const layers: u16 = if (opts.streaming and opts.double_buffered) 2 else 1;
-        t.slots[idx].class = surface_class;
-        t.slots[idx].layers = layers;
-        t.slots[idx].count = layers;
-        t.slots[idx].live = layers;
+        const old = t.pictures.getEntry(key);
+        const same = if (old) |entry| match: {
+            const idx = entry.value_ptr.texture;
+            const info = t.surfaces[idx];
+            if (t.slots[idx].class != surface_class or !opts.streaming) break :match false;
+            break :match info.streaming and info.layers == layers and
+                info.width == pixels.width and info.height == pixels.height;
+        } else false;
+        const idx = if (same) old.?.value_ptr.texture else t.available(key) orelse return;
+        const pending = if (same and !old.?.value_ptr.ready) t.queued(idx) else null;
+        if (pending == null) try t.uploads.ensureUnusedCapacity(t.gpa, 1);
+        const adopt = pixels.owner != null and pixels.bytes.len == need;
+        const mem = if (adopt) pixels.owner.? else t.heap(true);
+        const reuse = if (pending) |u| !adopt and u.heap == null and u.bytes.len == need else false;
+        const bytes = if (adopt)
+            @constCast(pixels.bytes)
+        else if (reuse)
+            pending.?.bytes
+        else
+            try mem.alloc(u8, need);
+        errdefer if (!adopt and !reuse) mem.free(bytes);
+        if (!adopt) @memcpy(bytes, pixels.bytes[0..need]);
+        const layer = if (same) t.surfaces[idx].nextLayer() else 0;
+        const owned = if (same) old.?.key_ptr.* else try t.bindSurface(key, idx, pixels, opts);
+        const p = t.pictures.getPtr(owned).?;
+        p.layer = layer;
+        p.ready = false;
+        p.version = t.nextVersion();
+        p.used = t.frame;
         t.slots[idx].used = t.frame;
+        const upload: Upload = .{
+            .texture = idx,
+            .layer = layer,
+            .width = pixels.width,
+            .height = pixels.height,
+            .row = pixels.width * 4,
+            .bytes = bytes,
+            .heap = if (adopt) mem else null,
+            .key = owned,
+            .shown = if (opts.streaming) std.math.maxInt(u64) else 0,
+            .immediate = opts.streaming,
+        };
+        if (pending) |u| {
+            if (!reuse) (u.heap orelse t.heap(true)).free(u.bytes);
+            u.* = upload;
+        } else t.uploads.appendAssumeCapacity(upload);
+        kept = adopt;
+    }
+
+    fn available(t: *Textures, key: []const u8) ?u8 {
+        if (t.pictures.getPtr(key)) |p| {
+            const slots = t.slots[p.texture];
+            if (slots.class >= external_class or slots.live == 1) return p.texture;
+        }
+        for (t.slots, 0..) |*slots, i| if (slots.class == empty) return @intCast(i);
+        return null;
+    }
+
+    fn queued(t: *Textures, idx: u8) ?*Upload {
+        for (t.uploads.items) |*u| if (u.texture == idx) return u;
+        return null;
+    }
+
+    fn bindSurface(
+        t: *Textures,
+        key: []const u8,
+        idx: u8,
+        pixels: zui.Pixels,
+        opts: surf.SurfaceOptions,
+    ) ![]const u8 {
+        const owned = try t.gpa.dupe(u8, key);
+        errdefer t.gpa.free(owned);
+        if (!t.pictures.contains(key)) try t.pictures.ensureUnusedCapacity(t.gpa, 1);
+        t.drop(key);
+        const layers: u16 = if (opts.streaming and opts.double_buffered) 2 else 1;
+        const slot = &t.slots[idx];
+        slot.class = surface_class;
+        slot.layers = layers;
+        slot.count = layers;
+        slot.live = layers;
         t.surfaces[idx] = .{
             .width = pixels.width,
             .height = pixels.height,
             .streaming = opts.streaming,
             .layers = layers,
-            .active_layer = 0,
         };
-        errdefer t.clear(idx);
-        const mem = t.heap(true);
-        const bytes = try mem.dupe(u8, pixels.bytes[0..need]);
-        errdefer mem.free(bytes);
-        const owned = try t.gpa.dupe(u8, key);
-        errdefer t.gpa.free(owned);
-        const entry: Picture = .{
+        t.pictures.putAssumeCapacityNoClobber(owned, .{
             .texture = idx,
             .layer = 0,
             .width = pixels.width,
@@ -785,29 +862,18 @@ pub const Textures = struct {
             .side = pixels.width,
             .tex_h = pixels.height,
             .levels = 1,
-        };
-        try t.uploads.ensureUnusedCapacity(t.gpa, 1);
-        try t.pictures.put(t.gpa, owned, entry);
-        t.uploads.appendAssumeCapacity(.{
-            .texture = idx,
-            .layer = 0,
-            .width = pixels.width,
-            .height = pixels.height,
-            .levels = 1,
-            .row = pixels.width * 4,
-            .bytes = bytes,
-            .key = owned,
-            .shown = if (opts.streaming) std.math.maxInt(u64) else 0,
-            .immediate = opts.streaming,
         });
+        return owned;
     }
 
     pub fn attachExternal(t: *Textures, key: []const u8, width: u32, height: u32) !?u8 {
         if (comptime !features.active.external_import) return null;
+        if (width == 0 or height == 0) return null;
+        const idx = t.available(key) orelse return null;
+        const owned = try t.gpa.dupe(u8, key);
+        errdefer t.gpa.free(owned);
+        if (!t.pictures.contains(key)) try t.pictures.ensureUnusedCapacity(t.gpa, 1);
         t.drop(key);
-        const idx: u8 = for (t.slots, 0..) |slots, at| {
-            if (slots.class == empty) break @intCast(at);
-        } else return null;
         t.slots[idx].class = external_class;
         t.slots[idx].layers = 1;
         t.slots[idx].count = 1;
@@ -819,10 +885,7 @@ pub const Textures = struct {
             .external = true,
             .layers = 1,
         };
-        errdefer t.clear(idx);
-        const owned = try t.gpa.dupe(u8, key);
-        errdefer t.gpa.free(owned);
-        try t.pictures.put(t.gpa, owned, .{
+        t.pictures.putAssumeCapacityNoClobber(owned, .{
             .texture = idx,
             .layer = 0,
             .width = width,
@@ -830,8 +893,9 @@ pub const Textures = struct {
             .side = width,
             .tex_h = height,
             .levels = 1,
-            .ready = true,
+            .version = t.nextVersion(),
         });
+        t.publish(owned);
         return idx;
     }
 
@@ -843,6 +907,7 @@ pub const Textures = struct {
         } else {
             t.give(entry.value.texture, entry.value.layer);
         }
+        t.notify(entry.key, &entry.value, .dropped);
         t.gpa.free(entry.key);
     }
 

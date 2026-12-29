@@ -385,7 +385,7 @@ pub const Canvas = struct {
         const image = &c.atlas.arrays[u.texture];
         try c.target.move(image, write_layout);
         try c.copyLevels(c.atlas.held[u.texture], image, u, span);
-        t.pictures.getPtr(key).?.ready = true;
+        t.publish(key);
         return true;
     }
 
