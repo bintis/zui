@@ -431,10 +431,14 @@ test "blurred groups share two images and three passes, and later content makes 
     var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
     const composed = "bddddde";
     const painted = composed ++ composed ++ "bdddddddddde" ++ composed;
-    const logs = [_][]const u8{ painted, composed, painted, "bde" ++ "bde" ++ "bdde" ++ composed };
-    const reds = [_]f32{ 1, 1, 0.5, 0.5 };
-    const changed = [_]usize{ 5, 0, 5, 1 };
-    for (reds, [_]f32{ 1, 1, 0.5, 1 }, logs, changed) |red, middle, passes, count| {
+    const one = "bde" ++ "bde" ++ "bdde" ++ composed;
+    const logs = [_][]const u8{ painted, composed, painted, one, painted, composed };
+    const reds = [_]f32{ 1, 1, 0.5, 0.5, 0.5, 0.5 };
+    const mids = [_]f32{ 1, 1, 0.5, 1, 1, 1 };
+    const changed = [_]usize{ 5, 0, 5, 1, 5, 0 };
+    for (reds, mids, logs, changed, 0..) |red, middle, passes, count, i| {
+        c.setOptimizations(.{ .retained_raster = i != 4 });
+        b.target.session.metrics = .{};
         s.begin();
         for ([_]f32{ 0, 20, 40, 60, 80 }) |x| {
             const rect: zui.Rect = .{ .x = x, .w = 12, .h = 40 };
@@ -455,6 +459,10 @@ test "blurred groups share two images and three passes, and later content makes 
         try c.draw(@splat(0), &shown);
         try b.target.send();
         try std.testing.expectEqualStrings(passes, Commands.log[0..Commands.count]);
+        const stats = b.target.session.metrics;
+        try std.testing.expectEqual(5, stats.active_layers);
+        try std.testing.expectEqual(count, stats.rebuilt_layers);
+        try std.testing.expectEqual(5 - count, stats.cache_hits);
         try std.testing.expectEqual(2, Refit.made);
         try std.testing.expectEqual(1, Refit.grants);
         try std.testing.expectEqual([2]usize{ count, 2 * count }, Seen.counts);

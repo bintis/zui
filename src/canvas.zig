@@ -1009,7 +1009,7 @@ pub const Canvas = struct {
             const group: u16 = @intCast(at);
             const room = c.layerFit(s, group);
             layer.box = room.box;
-            if (layer.key != 0 and layer.key == layer.want) continue;
+            if (t.session.reuseLayer(layer.key != 0 and layer.key == layer.want)) continue;
             layer.key = 0;
             layer.down = room.down;
             layer.tag = n.tag;

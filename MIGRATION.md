@@ -105,6 +105,10 @@ canvas.setOptimizations(.{
 canvas.damageAll();
 ```
 
+若要持续生成全绘参照，每一帧都要调用 `damageAll`。Vulkan 和 D3D11
+可以继续使用已分配的离屏纹理，每帧重新绘制所需图层。用 `diagnostics()`
+确认参照帧的 `cache_hits` 和 `scroll_pixels` 均为零。
+
 依次核对像素、资源回收、事件时延、吞吐、内存、空闲和长测。任一场景回退或缺少
 必要的同机证据时，保持旧发布版本和已锁定的包哈希。切换回 `-Dbackend=vulkan`
 只选择本修订的兼容路径。完整回退要恢复原消费者的 URL、哈希与构建配置。

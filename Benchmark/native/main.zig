@@ -120,6 +120,7 @@ const Probe = struct {
     fixture: *scenarios.Fixture,
     out: Output,
     id: u64 = 0,
+    reference: bool = false,
     snapshot: []u8,
     last_ns: u64 = 0,
     dump: ?capture.Capture = null,
@@ -222,6 +223,10 @@ const Probe = struct {
     }
 
     pub fn read(self: *Probe, kind: Case, tick: u32, round: u32) !u64 {
+        if (@hasDecl(zui.Canvas, "diagnostics") and self.reference) {
+            const info = self.host.canvas.diagnostics();
+            if (info.cache_hits != 0 or info.scroll_pixels != 0) return error.ReferenceReused;
+        }
         const io = self.out.io;
         const start = clock(io);
         const width = self.host.size.width;
@@ -399,12 +404,11 @@ fn run(out: Output, cfg: Config) !void {
         }
         return error.DiagnosticsDisabled;
     }
-    switch (cfg.mode) {
-        .reference, .board_full, .migration_full, .reuse_full => {
-            @import("reuse.zig").disable(host.canvas);
-        },
-        else => {},
-    }
+    const reference = switch (cfg.mode) {
+        .reference, .board_full, .migration_full, .reuse_full => true,
+        else => false,
+    };
+    if (reference) @import("reuse.zig").disable(host.canvas);
     if (cfg.mode == .features) return variants.run(&host, out);
     if (cfg.mode == .pause) return variants.pause(&host, out);
     var fixture = try scenarios.Fixture.open(host.canvas);
@@ -430,6 +434,7 @@ fn run(out: Output, cfg: Config) !void {
     @memset(pixels, 0);
     if (compare or cfg.mode == .shared) _ = try host.canvas.tapped();
     var probe = Probe{ .host = &host, .fixture = &fixture, .out = out, .snapshot = pixels };
+    probe.reference = reference;
     probe.dump = cfg.dump;
     switch (cfg.mode) {
         .reuse, .reuse_full => {

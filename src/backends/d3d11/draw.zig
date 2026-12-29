@@ -147,10 +147,7 @@ fn assign(self: *Draw, c: *Canvas, areas: []const zui.Rect) !u8 {
             layer.want = key;
             layer.box = fit.box;
             layer.down = fit.down;
-            if (cached) {
-                c.target.session.metrics.cache_hits += 1;
-                continue;
-            }
+            if (c.target.session.reuseLayer(cached)) continue;
             layer.key = 0;
             depth = @max(depth, n.depth);
             try layer.claim(c, fit.need[0], fit.need[1], 1);

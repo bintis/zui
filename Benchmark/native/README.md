@@ -49,7 +49,9 @@ For a macOS compatibility check pass `-Dmetal-parent=true` to host the CA subtre
 
 The reference, board_full, migration_full and reuse_full modes disable partial copies, retained
 rasters, scrolling and background caches on revisions that support those controls. With trace
-enabled the host writes a `.detail` table for the original allocation and timing fields. On
+enabled the host writes a `.detail` table for allocation and timing fields. A reference read on
+a revision with diagnostics fails with `ReferenceReused` if it reports a cache hit or reused
+scroll pixels. The offscreen layers can keep their allocations while redrawing their contents. On
 revisions with public diagnostics it also writes a `.render` table with target generation, accepted
 submission number, fallback, redraw, changed, copied and present areas, scroll reuse, text rasters,
 layer counts and surface residency. Join by scene, round and tick within a run. CPU transaction

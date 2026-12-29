@@ -121,6 +121,16 @@ pub const Session = struct {
         };
     }
 
+    pub fn reuseLayer(self: *Session, matched: bool) bool {
+        self.metrics.active_layers += 1;
+        if (matched and self.options.retained_raster) {
+            self.metrics.cache_hits += 1;
+            return true;
+        }
+        self.metrics.rebuilt_layers += 1;
+        return false;
+    }
+
     pub fn accepted(self: *Session) void {
         self.submitted +%= 1;
         self.busy = false;
