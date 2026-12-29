@@ -195,7 +195,7 @@ fn run(
                 cmds.program(.main, .over);
                 self.geometry.bind(cmds.*);
             }
-            self.geometry.draw(cmds.*, c, pass, range);
+            self.geometry.draw(cmds.*, c, pass, rect, range);
             shown.instances += range.count;
             shown.draws += 1;
         },

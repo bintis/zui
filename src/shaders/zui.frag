@@ -117,7 +117,31 @@ vec4 faded(Instance o, vec2 size) {
     return sum / float(taps) * (a.x * a.y * a.z * a.w);
 }
 
+#ifdef ZUI_LINEAR_INTERIOR
+vec4 interior() {
+    vec2 size = paint_span.xy;
+    vec2 axis = paint_span.zw;
+    float reach = abs(size.x * axis.x) + abs(size.y * axis.y);
+    float t = dot(local - size * 0.5, axis) / max(reach, 0.000001) + 0.5;
+    if (t <= stop_points.x) return unpackUnorm4x8(stop_colors.x);
+    uint lo = 0u;
+    if (stop_count > 2u && t > stop_points.y) {
+        lo = stop_count > 3u && t > stop_points.z ? 2u : 1u;
+    }
+    float a = stop_points[lo];
+    float b = stop_points[lo + 1u];
+    float part = clamp((t - a) / max(b - a, 0.000001), 0.0, 1.0);
+    return mix(unpackUnorm4x8(stop_colors[lo]), unpackUnorm4x8(stop_colors[lo + 1u]), part);
+}
+#endif
+
 void main() {
+#ifdef ZUI_LINEAR_INTERIOR
+    if (stop_count != 0u && index == instance_base) {
+        result = interior() * alpha;
+        return;
+    }
+#endif
     Instance o = instance(index);
     vec2 size = o.rect.zw;
     if ((o.flags & flag_faded) != 0u) {

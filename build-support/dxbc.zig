@@ -84,7 +84,7 @@ fn inspect(shader: Str, assembly: Str) !void {
         });
     } else if (std.mem.eql(u8, shader, "zui.frag")) {
         try require(assembly, &.{
-            "CB0[3]",
+            "CB0[6]",
             "dcl_resource_raw t0",
             "dcl_resource_raw t2",
             "dcl_resource_raw t3",
@@ -165,11 +165,13 @@ const Run = struct {
     fn stage(r: Run, name: Str) !void {
         const vertex = std.mem.endsWith(u8, name, ".vert");
         const spv = try r.path(r.root, name, ".spv");
+        const dx = std.mem.eql(u8, name, "zui.frag");
+        const input = if (dx) try r.path(r.root, name, ".d3d.spv") else spv;
         const hlsl = try r.path(r.out, name, ".hlsl");
         const dxbc = try r.path(r.out, name, ".dxbc");
         const listing = try r.path(r.out, name, ".asm");
         const args = [_]Str{
-            r.cross, spv, "--hlsl", "--shader-model", "50", "--output", hlsl, "--flip-vert-y",
+            r.cross, input, "--hlsl", "--shader-model", "50", "--output", hlsl, "--flip-vert-y",
         };
         try r.execute(args[0 .. args.len - @as(usize, @intFromBool(!vertex))]);
         const text = try adjust(r.allocator, name, try r.read(hlsl));
@@ -183,6 +185,7 @@ const Run = struct {
         try inspect(name, try r.read(listing));
         try r.record(try r.path(r.root, name, ""), name);
         try r.record(spv, std.fs.path.basename(spv));
+        if (dx) try r.record(input, std.fs.path.basename(input));
         try r.record(dxbc, std.fs.path.basename(dxbc));
     }
 };

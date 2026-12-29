@@ -87,6 +87,29 @@ Android 和 iOS 维持 Vulkan 和 MoltenVK。编译时会拒绝错误的目标�
 - 首次 `tapped()` 启用读回。帧后取到 null 为止。最多保留 3 帧，首次和中断后取全图。
   在下一次调用画布之前使用完返回的切片。按矩形顺序读取紧密排列的 BGRA8 字节。
 
+## 重建 Windows 着色器
+
+常规构建直接使用包内产物。修改主着色器时，保留 Vulkan 的默认编译路径。
+D3D11 的片元阶段另行启用常量缓冲区内的线性渐变参数。仅当首个实例是无变换、
+无裁剪、色调未变的不透明渐变框，且绘制区域完整落在边缘内侧时使用这组参数。
+两到四个色标以外的渐变仍从原来的记录读取。
+
+从仓库根目录用 LF 源码重建。下列命令使用 glslang 16.2.0。最后一步的两个工具
+参数应为可执行文件路径，其摘要应与 `src/shaders/shaders.sha256` 中的记录一致。
+
+```sh
+cd src/shaders
+glslang -V -o zui.frag.spv zui.frag
+glslang -V -o zui.vert.spv zui.vert
+glslang -V -DZUI_LINEAR_INTERIOR=1 -o zui.frag.d3d.spv zui.frag
+spirv-val zui.frag.d3d.spv
+cd ../..
+zig run build-support/dxbc.zig -- "$CROSS" "$FXC" src/shaders shader-output
+```
+
+核对后更新相应的 DXBC 文件和清单，执行 `zig build test-shaders`。
+只更新 D3D11 分支时，同一工具链重建的默认 SPIR-V 应与改动前逐字节相同。
+
 ## 比较和回退
 
 在完整仓库执行。交叉编译和模型测试不覆盖真实设备的合成、功耗及显示延迟。
