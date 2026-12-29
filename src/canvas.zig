@@ -1170,12 +1170,11 @@ pub const Canvas = struct {
         most: [2]f32,
     ) !void {
         const zero: [4]f32 = @splat(0);
-        var part = vk.VkRect2D{
+        const part = vk.VkRect2D{
             .offset = .{ .x = 0, .y = 0 },
-            .extent = .{ .width = to.width, .height = to.height },
+            .extent = sheets.extentOf(.{ to.width, to.height }, most),
         };
         try sheets.aim(c, from, to, zero, part);
-        part.extent = sheets.extentOf(.{ to.width, to.height }, most);
         const size = @Vector(2, f32){ @floatFromInt(to.width), @floatFromInt(to.height) };
         try sheets.sweep(c, to, .{
             .size = size,
@@ -1385,7 +1384,15 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         var push_view: [2]f32 = .{ 0, 0 };
         var draws: usize = 0;
         var grains: usize = 0;
-        fn begin(_: vk.VkCommandBuffer, _: [*c]const vk.VkRenderingInfo) callconv(.c) void {}
+        var passes: usize = 0;
+        var rendered: [3]vk.VkRect2D = undefined;
+        fn begin(
+            _: vk.VkCommandBuffer,
+            info: [*c]const vk.VkRenderingInfo,
+        ) callconv(.c) void {
+            rendered[passes] = info[0].renderArea;
+            passes += 1;
+        }
         fn finish(_: vk.VkCommandBuffer) callconv(.c) void {}
         fn draw(_: vk.VkCommandBuffer, _: u32, _: u32, _: u32, _: u32) callconv(.c) void {
             draws += 1;
@@ -1555,6 +1562,7 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         c.layers.items[0] = .{ .image = img, .soft = img, .want = 1 };
         Mock.sc_count = 0;
         Mock.grains = 0;
+        Mock.passes = 0;
         Mock.push_view = .{ 0, 0 };
         Mock.paint_vp = .{ .x = 0, .y = 0, .width = 0, .height = 0, .minDepth = 0, .maxDepth = 1 };
         try c.paintLayers(&.{}, &shown);
@@ -1567,6 +1575,9 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         try std.testing.expectEqual(@as(u32, @min(sz[1], 77)), Mock.scissors[3].extent.height);
         try std.testing.expectEqual(6, Mock.sc_count);
         try std.testing.expectEqual(2, Mock.grains);
+        try std.testing.expectEqual(3, Mock.passes);
+        try std.testing.expectEqual(Mock.scissors[3], Mock.rendered[1]);
+        try std.testing.expectEqual(Mock.scissors[5], Mock.rendered[2]);
         try std.testing.expectEqual(Mock.scissors[3].extent, Mock.scissors[5].extent);
         Mock.sc_count = 0;
         try c.composite(pass, c.layers.items[0], 24, null, .{ 1, 1 }, 1, clip);
