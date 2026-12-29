@@ -20,8 +20,8 @@ const marks = 8;
 
 pub const Kind = enum(u8) { box, shadow, mask, picture };
 pub const flag_gradient: u8 = 1;
-const flag_colored: u8 = 2;
-const flag_faded: u8 = 4;
+pub const flag_colored: u8 = 2;
+pub const flag_faded: u8 = 4;
 
 pub const Instance = extern struct {
     rect: [4]f32,
