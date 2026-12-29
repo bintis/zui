@@ -214,6 +214,8 @@ const backend = @import("backend.zig");
 pub const Backend = backend.Kind;
 pub const renderer = backend.selected;
 pub const Replay = @import("replay.zig").Replay;
+pub const FrameView = @import("frame_view.zig").View;
+pub const Hit = @import("frame_view.zig").Hit;
 pub const Canvas = backend.renderer.Canvas;
 pub const Atlas = backend.renderer.Atlas;
 pub const HostHeap = backend.renderer.HostHeap;
@@ -229,6 +231,7 @@ test {
     _ = @import("surface.zig");
     _ = @import("scene.zig");
     _ = @import("scene_test.zig");
+    _ = @import("frame_view.zig");
     _ = @import("ring.zig");
     _ = @import("textures.zig");
     _ = @import("textures_test.zig");

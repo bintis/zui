@@ -296,6 +296,10 @@ pub const Canvas = struct {
         c.target.detach();
     }
 
+    pub fn hit(c: *const Canvas, point: [2]f32) ?zui.Hit {
+        return @import("frame_view.zig").pick(c.size, &c.scenes, point);
+    }
+
     pub fn scene(c: *Canvas, index: u8) *Scene {
         return &c.scenes[index];
     }

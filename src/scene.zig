@@ -15,7 +15,7 @@ const Tag = zui.Tag;
 
 pub const none: u16 = 0xffff;
 const varied: u16 = none - 1;
-const identity = [6]f32{ 1, 0, 0, 1, 0, 0 };
+pub const identity = [6]f32{ 1, 0, 0, 1, 0, 0 };
 const marks = 8;
 
 pub const Kind = enum(u8) { box, shadow, mask, picture };
@@ -81,7 +81,14 @@ pub const MotionRecord = extern struct {
 };
 pub const Step = union(enum) { draw: struct { first: u32, count: u32 }, layer: u16, backdrop: u16 };
 
-pub const Entry = struct { bounds: Rect, hash: u64, first: u32, count: u16, group: u16 };
+pub const Entry = struct {
+    bounds: Rect,
+    hash: u64 align(4),
+    first: u32,
+    count: u16,
+    group: u16,
+    tag: Tag = 0,
+};
 
 const Eased = struct { tag: Tag, slot: u32, item: u32, ease: zui.Ease, to: Instance = undefined };
 
@@ -181,7 +188,7 @@ pub const Node = struct {
     }
 };
 
-fn lower(comptime T: type, items: []const T, tag: Tag) usize {
+pub fn lower(comptime T: type, items: []const T, tag: Tag) usize {
     var low: usize = 0;
     var high = items.len;
     while (low < high) {
@@ -228,9 +235,27 @@ pub const Scene = struct {
         inline for (lists) |l| l.deinit(s.gpa);
     }
 
+    pub fn view(s: *const Scene) zui.FrameView {
+        return .borrow(s);
+    }
+
+    pub fn hit(s: *const Scene, point: [2]f32) ?zui.Hit {
+        return s.view().hit(point);
+    }
+
+    fn reserve(s: *Scene) void {
+        const lists = .{ "items", "instances", "nodes", "tags", "clips", "chunks" };
+        inline for (lists) |name| {
+            const dest = &@field(s.now, name);
+            const count = @field(s.before, name).items.len;
+            if (count > 8) dest.ensureTotalCapacityPrecise(s.gpa, count) catch return;
+        }
+    }
+
     pub fn begin(s: *Scene) void {
         std.mem.swap(Build, &s.now, &s.before);
         s.now.clear();
+        if (s.now.items.capacity == 0 and s.before.items.items.len > 8) s.reserve();
         s.stack.clearRetainingCapacity();
         s.failed = false;
         s.textures.builds[s.index] += 1;
@@ -1137,6 +1162,7 @@ pub const Scene = struct {
                 try s.now.items.append(s.gpa, .{
                     .bounds = s.reach(.box, b.rect, 0, owner.world),
                     .hash = hash,
+                    .tag = tag,
                     .group = group,
                     .first = @intCast(first),
                     .count = try ring.split(s, first, owner.depth),
@@ -1168,6 +1194,7 @@ pub const Scene = struct {
                 try s.now.items.append(s.gpa, .{
                     .bounds = s.reach(.shadow, rect, soft_h, owner.world),
                     .hash = hash,
+                    .tag = tag,
                     .first = @intCast(first),
                     .count = 1,
                     .group = group,
@@ -1228,6 +1255,7 @@ pub const Scene = struct {
                     s.now.items.appendAssumeCapacity(.{
                         .bounds = wide,
                         .hash = hash +% part,
+                        .tag = tag,
                         .first = @intCast(first + off),
                         .count = @intCast(count),
                         .group = group,
@@ -1259,6 +1287,7 @@ pub const Scene = struct {
         }
         try s.now.items.append(s.gpa, .{
             .bounds = box.?,
+            .tag = tag,
             .hash = hash,
             .first = @intCast(first),
             .count = @intCast(added.len),
@@ -1541,7 +1570,7 @@ pub fn feed(h: *std.hash.Wyhash, value: anytype) void {
     }
 }
 
-fn mul(a: [6]f32, b: [6]f32) [6]f32 {
+pub fn mul(a: [6]f32, b: [6]f32) [6]f32 {
     return .{
         a[0] * b[0] + a[2] * b[1],        a[1] * b[0] + a[3] * b[1],
         a[0] * b[2] + a[2] * b[3],        a[1] * b[2] + a[3] * b[3],
@@ -1564,7 +1593,7 @@ fn grain(v: @Vector(4, f32)) [4]i32 {
     return @as(@Vector(4, i32), @intFromFloat(@max(-most, @min(fine, most))));
 }
 
-fn invert(m: [6]f32) [6]f32 {
+pub fn invert(m: [6]f32) [6]f32 {
     const det = m[0] * m[3] - m[1] * m[2];
     if (det == 0) return identity;
     const d = 1 / det;
@@ -1574,7 +1603,7 @@ fn invert(m: [6]f32) [6]f32 {
     };
 }
 
-fn boundsOf(m: [6]f32, r: Rect) Rect {
+pub fn boundsOf(m: [6]f32, r: Rect) Rect {
     var low: [2]f32 = undefined;
     var high: [2]f32 = undefined;
     for (&low, &high, 0..) |*l, *h, i| {
