@@ -231,9 +231,12 @@ pub fn Backend(comptime Impl: type) type {
             }
 
             pub fn resize(c: *Canvas, size: zui.Size) void {
-                if (std.meta.eql(c.size, size)) return;
-                c.size = size;
                 const t = c.target;
+                if (std.meta.eql(c.size, size)) {
+                    if (t.stale or !@hasDecl(Impl.Driver, "matches")) return;
+                    if (t.driver.matches(size)) return;
+                }
+                c.size = size;
                 t.width = size.width;
                 t.height = size.height;
                 t.reset();

@@ -20,6 +20,10 @@ pub const Driver = struct {
     timer: queries.Timer = .{},
     paint: ScenePass = .{},
 
+    pub fn matches(self: *const Driver, size: zui.Size) bool {
+        return self.chain.matches(size.width, size.height);
+    }
+
     pub fn prepare(self: *Driver, t: *Target, surface: zui.Surface, size: zui.Size) !void {
         const d = t.device;
         try d.verify();
@@ -85,7 +89,7 @@ pub const Driver = struct {
             .pipeline_cache = false,
             .export_dma_buf = false,
             .max_image_dimension = t.device.max_image_dim,
-            .partial_copy = self.chain.canPatch(),
+            .partial_copy = self.chain.canPatch() and self.chain.matches(t.width, t.height),
             .dirty_present = true,
         };
     }

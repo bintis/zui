@@ -51,31 +51,60 @@ const Composition = struct {
     }
 };
 
-fn direct(window: Ref) bool {
-    var user = Library.open("user32.dll") catch return false;
-    defer user.close();
-    const Style = *const fn (Ref, i32) callconv(.winapi) i32;
-    const get = user.lookup(Style, "GetWindowLongW") orelse return false;
-    return get(window, -20) & 0x00200000 != 0;
-}
+const Client = struct {
+    width: u32,
+    height: u32,
+    transparent: bool,
+
+    fn bounds(box: api.Rect, minimized: bool, style: i32) api.Error!Client {
+        if (minimized or box.right <= 0 or box.bottom <= 0) return error.Busy;
+        return .{
+            .width = @intCast(box.right),
+            .height = @intCast(box.bottom),
+            .transparent = style & 0x00200000 != 0,
+        };
+    }
+
+    fn read(window: Ref) api.Error!Client {
+        var user = Library.open("user32.dll") catch return error.Unavailable;
+        defer user.close();
+        const Query = *const fn (Ref, *api.Rect) callconv(.winapi) i32;
+        const Iconic = *const fn (Ref) callconv(.winapi) i32;
+        const Style = *const fn (Ref, i32) callconv(.winapi) i32;
+        const query = user.lookup(Query, "GetClientRect") orelse return error.Unavailable;
+        const iconic = user.lookup(Iconic, "IsIconic") orelse return error.Unavailable;
+        const style = user.lookup(Style, "GetWindowLongW") orelse return error.Unavailable;
+        var box: api.Rect = undefined;
+        if (query(window, &box) == 0) return error.SurfaceLost;
+        return bounds(box, iconic(window) != 0, style(window, -20));
+    }
+};
 
 pub const Chain = struct {
     handle: Ref = null,
     identity: Ref = null,
     buffer: Ref = null,
+    padding: Ref = null,
     width: u32 = 0,
     height: u32 = 0,
     images: u32 = 0,
     history: history.History = .{},
     composition: Composition = .{},
-    previous: ?usize = null,
+    previous: ?u32 = null,
     rotation: enum { indexed, sequential, invalid } = .indexed,
     occluded: bool = false,
+
+    fn release(self: *Chain) void {
+        drop(self.padding);
+        drop(self.buffer);
+        self.padding = null;
+        self.buffer = null;
+    }
 
     pub fn close(self: *Chain, d: *Device) void {
         if (self.handle == null) return;
         self.composition.close();
-        drop(self.buffer);
+        self.release();
         drop(self.identity);
         drop(self.handle);
         d.reset();
@@ -105,8 +134,14 @@ pub const Chain = struct {
         return chain;
     }
 
-    fn create(self: *Chain, d: *Device, window: Ref, config: api.Swap) api.Error!Ref {
-        if (direct(window)) {
+    fn create(
+        self: *Chain,
+        d: *Device,
+        window: Ref,
+        config: api.Swap,
+        direct: bool,
+    ) api.Error!Ref {
+        if (direct) {
             if (self.compose(d, window, config)) |chain| return chain else |err| {
                 if (err != error.Unavailable) return err;
             }
@@ -122,33 +157,41 @@ pub const Chain = struct {
         self: *Chain,
         d: *Device,
         window: Ref,
-        width: u32,
-        height: u32,
+        w: u32,
+        h: u32,
         images: u32,
     ) api.Error!void {
         if (window == null) return error.SurfaceLost;
-        if (width == 0 or height == 0) return error.Busy;
-        if (@max(width, height) > d.max_image_dim) return error.Unavailable;
+        if (w == 0 or h == 0) return error.Busy;
+        const client = try Client.read(window);
+        const width = client.width;
+        const height = client.height;
+        if (@max(w, h, width, height) > d.max_image_dim) return error.Unavailable;
         const n = if (images == 0) 3 else std.math.clamp(images, 2, history.max_images);
         if (self.handle == null) {
             const config = api.Swap{ .width = width, .height = height, .count = n };
-            self.handle = try self.create(d, window, config);
+            self.handle = try self.create(d, window, config, client.transparent);
             self.identity = api.query(self.handle, &api.Guid.chain3);
         } else if (width != self.width or height != self.height or n != self.images) {
-            drop(self.buffer);
-            self.buffer = null;
+            self.release();
             d.reset();
             const Resize = fn (Ref, u32, u32, u32, u32, u32) callconv(.winapi) i32;
             try check(call(self.handle, 13, Resize)(self.handle, n, width, height, api.bgra, 0));
         }
+        self.width = width;
+        self.height = height;
+        self.images = n;
         if (self.buffer == null) {
             const Get = fn (Ref, u32, *const api.Guid, *Ref) callconv(.winapi) i32;
             try check(call(self.handle, 9, Get)(self.handle, 0, &api.Guid.texture, &self.buffer));
         }
-        self.width = width;
-        self.height = height;
-        self.images = n;
-        self.history.reset(n, width, height);
+        if (width > w or height > h) {
+            if (self.padding == null) self.padding = try d.view(9, self.buffer, null);
+        } else {
+            drop(self.padding);
+            self.padding = null;
+        }
+        self.history.reset(n, @min(width, w), @min(height, h));
         self.previous = null;
         self.rotation = .indexed;
         self.occluded = false;
@@ -180,6 +223,10 @@ pub const Chain = struct {
         return current;
     }
 
+    pub fn matches(self: *const Chain, w: u32, h: u32) bool {
+        return self.width == w and self.height == h;
+    }
+
     pub fn canPatch(self: *const Chain) bool {
         return self.identity != null and self.rotation != .invalid;
     }
@@ -200,7 +247,8 @@ pub const Chain = struct {
             log.finish(index0, false);
             log.pending.full(.failed);
         }
-        const partial = session.options.partial_copy;
+        const matched = self.matches(t.width, t.height);
+        const partial = matched and session.options.partial_copy;
         const patch = if (self.rotation == .sequential)
             log.sequential(partial)
         else
@@ -211,7 +259,10 @@ pub const Chain = struct {
         stats.copied_pixels = history.area(patch.boxes());
         var hints: [areas.limit]api.Rect = undefined;
         var params = api.Present{};
-        if (patch.whole) {
+        if (!matched) {
+            if (self.padding != null) d.clear(self.padding, @splat(0), &.{});
+            d.copy(self.buffer, 0, 0, src, .of(0, 0, patch.width, patch.height));
+        } else if (patch.whole) {
             d.copyAll(self.buffer, src);
         } else {
             for (patch.boxes(), 0..) |r, i| {
@@ -238,8 +289,11 @@ pub const Chain = struct {
         }
         try check(hr);
         log.finish(index0, true);
-        self.previous = index0;
-        stats.present_pixels = stats.copied_pixels;
+        self.previous = @intCast(index0);
+        stats.present_pixels = if (matched)
+            stats.copied_pixels
+        else
+            @as(u64, self.width) * self.height;
     }
 };
 
@@ -273,4 +327,19 @@ test "DXGI keeps sequential coverage after a repeated index and rejects invalid 
     chain = .{ .images = 3, .previous = 0 };
     try std.testing.expectEqual(2, chain.track(2));
     try std.testing.expectEqual(.sequential, chain.rotation);
+}
+
+test "DXGI client measurements exclude an iconic or empty window" {
+    const bounds = api.Rect.of(.{ .w = 971, .h = 513 });
+    const client = try Client.bounds(bounds, false, 0x00200000);
+    try std.testing.expect(client.transparent);
+    try std.testing.expectEqual(@as(u32, 971), client.width);
+    try std.testing.expectEqual(@as(u32, 513), client.height);
+    try std.testing.expect(!(try Client.bounds(bounds, false, 0)).transparent);
+    try std.testing.expectError(error.Busy, Client.bounds(bounds, true, 0));
+    try std.testing.expectError(error.Busy, Client.bounds(.of(.{ .w = 10 }), false, 0));
+    try std.testing.expectError(error.Busy, Client.bounds(.of(.{ .h = 10 }), false, 0));
+    const chain = Chain{ .width = client.width, .height = client.height };
+    try std.testing.expect(!chain.matches(960, 540));
+    try std.testing.expect(chain.matches(971, 513));
 }
