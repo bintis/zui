@@ -225,6 +225,7 @@ pub const Progress = resources.Progress;
 const frame = @import("frame.zig");
 pub const State = frame.State;
 pub const Status = frame.Status;
+pub const Presentation = frame.Presentation;
 pub const Capabilities = frame.Capabilities;
 pub const Diagnostics = frame.Diagnostics;
 pub const Optimizations = frame.Optimizations;
@@ -244,6 +245,7 @@ test {
     _ = @import("backends/native_test.zig");
     _ = @import("backends/d3d11/abi.zig");
     _ = @import("backends/d3d11/draw.zig");
+    _ = @import("backends/d3d11/present.zig");
     _ = @import("backends/ca/abi.zig");
     _ = @import("backends/ca/pixels.zig");
     _ = @import("backends/ca/resources.zig");

@@ -71,7 +71,7 @@ pub const Driver = struct {
         return .{
             .backend = .ca,
             .transparent = t.blended,
-            .present = t.options.present,
+            .present = .core_animation,
             .readback = true,
             .bc7 = false,
             .gpu_timing = false,

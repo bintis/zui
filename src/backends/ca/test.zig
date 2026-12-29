@@ -50,7 +50,9 @@ fn text(c: *Canvas, page: u32, x: f32, value: zui.Color) void {
 test "40 glyphs share one surface, integer translation changes no bytes or layer identity" {
     const c = try open(320, 40);
     defer c.close();
+    try t.expectEqual(zui.Presentation.unavailable, c.capabilities().present);
     try t.expectEqual(zui.State.ready, c.prepare().state);
+    try t.expectEqual(zui.Presentation.core_animation, c.capabilities().present);
     try t.expectEqual(zui.Backend.ca, c.capabilities().backend);
     const page = c.glyphPage(false) orelse return error.NoPage;
     defer c.glyphDrop(page);
@@ -106,6 +108,8 @@ test "40 glyphs share one surface, integer translation changes no bytes or layer
     try check(c, 53, 6, clear);
     try c.trim();
     c.detach();
+    try t.expectEqual(zui.Presentation.unavailable, c.capabilities().present);
+    try t.expect(!c.capabilities().transparent);
     try t.expectEqual(0, c.memory().layers);
     try t.expectEqual(0, c.memory().canvas);
     try c.attach(surface);

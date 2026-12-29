@@ -82,6 +82,14 @@ pub const Chain = struct {
         self.* = .{};
     }
 
+    fn interval(request: zui.Present) u32 {
+        return @intFromBool(request == .fifo);
+    }
+
+    pub fn mode(request: zui.Present) zui.Presentation {
+        return if (interval(request) == 0) .dxgi_interval_0 else .dxgi_interval_1;
+    }
+
     pub fn transparent(self: *const Chain) bool {
         return self.composition.visual != null;
     }
@@ -198,12 +206,12 @@ pub const Chain = struct {
         timer.end(d);
         t.mark(.submit);
         const Show = fn (Ref, u32, u32, *const api.Present) callconv(.winapi) i32;
-        const interval: u32 = @intFromBool(t.options.present == .fifo);
+        const sync = interval(t.options.present);
         const result: ?i32 = if (witness != void)
             witness.observe(d, src, self.buffer, index0, params)
         else
             null;
-        const hr = result orelse call(self.handle, 22, Show)(self.handle, interval, 8, &params);
+        const hr = result orelse call(self.handle, 22, Show)(self.handle, sync, 8, &params);
         if (hr == api.occluded) {
             self.occluded = true;
             return error.Busy;
@@ -214,3 +222,10 @@ pub const Chain = struct {
         stats.present_pixels = stats.copied_pixels;
     }
 };
+
+test "DXGI reports the interval passed to Present1 for both requests" {
+    try std.testing.expectEqual(zui.Presentation.dxgi_interval_0, Chain.mode(.mailbox));
+    try std.testing.expectEqual(zui.Presentation.dxgi_interval_1, Chain.mode(.fifo));
+    try std.testing.expectEqual(0, Chain.interval(.mailbox));
+    try std.testing.expectEqual(1, Chain.interval(.fifo));
+}

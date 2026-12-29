@@ -75,7 +75,7 @@ pub const Driver = struct {
         return .{
             .backend = .d3d11,
             .transparent = t.blended,
-            .present = t.options.present,
+            .present = Chain.mode(t.options.present),
             .readback = true,
             .bc7 = t.device.compressed,
             .gpu_timing = self.timer.available,

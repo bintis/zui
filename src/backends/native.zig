@@ -343,7 +343,13 @@ pub fn Backend(comptime Impl: type) type {
             }
 
             pub fn capabilities(c: *const Canvas) zui.Capabilities {
-                return c.target.driver.capabilities(c.target);
+                const t = c.target;
+                var result = t.driver.capabilities(t);
+                if (t.stale or t.session.detached or t.device.lost) {
+                    result.present = .unavailable;
+                    result.transparent = false;
+                }
+                return result;
             }
 
             pub fn diagnostics(c: *const Canvas) zui.Diagnostics {
