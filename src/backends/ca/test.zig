@@ -337,3 +337,74 @@ test "an odd shift of fractional edges restarts the strip before even shifts res
         try t.expectEqual(kept, c.diagnostics().scroll_pixels);
     }
 }
+
+fn interrupted(at: usize) !bool {
+    const unlimited = std.math.maxInt(usize);
+    var mem = t.FailingAllocator.init(t.allocator, .{});
+    const size = zui.Size{ .width = 384, .height = 72, .scale = 1.25 };
+    const c = try Canvas.open(mem.allocator(), surface, size);
+    var closed = false;
+    defer if (!closed) c.close();
+    try t.expectEqual(null, try c.tapped());
+    const initial = c.scene(0);
+    initial.begin();
+    initial.item(1, box(.{ .w = 300, .h = 48 }, red));
+    initial.end();
+    try t.expect(c.frame(1, clear).drawn);
+    try check(c, 255, 19, red);
+    const tree = &c.target.driver.tiles.tree;
+    const old = tree.front.items[0].key;
+    paneScene(c, blue, 236, .blur);
+    if (zui.features.active.surfaces) {
+        try c.updateStream("upload", .{
+            .width = 7,
+            .height = 3,
+            .format = .rgba8,
+            .bytes = &@as([84]u8, @splat(197)),
+        });
+    }
+    mem.fail_index = mem.alloc_index + at;
+    mem.resize_fail_index = mem.resize_index;
+    const shown = c.frame(2, clear);
+    const failed = mem.has_induced_failure;
+    mem.fail_index = unlimited;
+    mem.resize_fail_index = unlimited;
+    if (!shown.drawn) {
+        try t.expect(failed and shown.more);
+        try t.expectEqual(1, c.status().submitted);
+        try t.expectEqual(1, c.status().unread);
+        try t.expectEqual(0, tree.next.items.len);
+        try t.expectEqual(old, tree.front.items[0].key);
+        try check(c, 255, 19, red);
+        const retry = c.frame(3, clear);
+        try t.expect(retry.drawn and retry.rects.len == 0);
+    }
+    try t.expectEqual(2, c.status().submitted);
+    try t.expectEqual(2, c.status().unread);
+    try check(c, 255, 19, blue);
+    mem.fail_index = mem.alloc_index;
+    try t.expectError(error.OutOfMemory, c.tapped());
+    try t.expectEqual(2, c.status().unread);
+    mem.fail_index = unlimited;
+    const first = (try c.tapped()).?;
+    const index = (19 * 384 + 255) * 4;
+    try t.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, first.pixels[index..][0..4]);
+    const next = (try c.tapped()).?;
+    try t.expect(first.ns <= next.ns);
+    try t.expectEqual(0, c.status().unread);
+    c.close();
+    closed = true;
+    try t.expectEqual(mem.allocated_bytes, mem.freed_bytes);
+    return failed;
+}
+
+test "allocation failures preserve the last submitted subtree, uploads and unread frames" {
+    if (!zui.features.active.glass) return error.SkipZigTest;
+    for (0..96) |at| {
+        if (!try interrupted(at)) {
+            try t.expect(at >= 8);
+            return;
+        }
+    }
+    return error.MissingSuccess;
+}

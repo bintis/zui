@@ -273,3 +273,53 @@ test "a same-key update invalidates just the picture, including its cached layer
     try std.testing.expect(keys[0] != keys[1]);
     try std.testing.expectEqualSlices(zui.Rect, &.{area}, scene.damage.items);
 }
+
+test "failed replacements release owned input once and preserve the published surface" {
+    if (!zui.features.active.surfaces) return error.SkipZigTest;
+    const test_api = std.testing;
+    for ([_]usize{ 84, 87 }) |length| for (0..4) |step| {
+        var mem = test_api.FailingAllocator.init(test_api.allocator, .{});
+        var owner = test_api.FailingAllocator.init(test_api.allocator, .{});
+        var t = try tex.Textures.init(mem.allocator());
+        t.lean = false;
+        defer t.deinit();
+        const key = "existing";
+        try t.storeFullRes(key, .{
+            .width = 1,
+            .height = 1,
+            .format = .rgba8,
+            .bytes = &.{ 3, 9, 5, 255 },
+        }, .{}, 4096);
+        t.sent(t.uploads.pop().?);
+        const old = t.pictures.get(key).?;
+        const payload = try owner.allocator().alloc(u8, length);
+        @memset(payload, 23);
+        mem.fail_index = mem.alloc_index + step;
+        const result = t.storeFullRes(key, .{
+            .format = .rgba8,
+            .owner = owner.allocator(),
+            .bytes = payload,
+            .width = 7,
+            .height = 3,
+        }, .{ .streaming = true, .double_buffered = true }, 4096);
+        if (result) |_| {
+            try test_api.expect(t.pictures.get(key).?.version > old.version);
+            try test_api.expectEqual(1, t.uploads.items.len);
+            t.sent(t.uploads.pop().?);
+        } else |err| {
+            if (err != error.OutOfMemory) return err;
+            try test_api.expect(mem.has_induced_failure);
+            try test_api.expectEqual(old, t.pictures.get(key).?);
+            try test_api.expectEqual(0, t.uploads.items.len);
+        }
+        try test_api.expectEqual(1, owner.allocations);
+        try test_api.expectEqual(1, owner.deallocations);
+        if (zui.features.active.external_import) {
+            const prior = t.pictures.get(key).?;
+            mem.fail_index = mem.alloc_index;
+            try test_api.expectError(error.OutOfMemory, t.attachExternal(key, 3, 7));
+            try test_api.expectEqual(prior, t.pictures.get(key).?);
+        }
+        t.drop(key);
+    };
+}
