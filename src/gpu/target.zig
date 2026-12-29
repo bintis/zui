@@ -1261,7 +1261,7 @@ pub const Target = struct {
 
     pub fn elapsed(self: *Target) u64 {
         for (&self.slots, 0..) |*slot, index| {
-            if (slot.timed and self.idle(slot, 0) catch false) self.collect(index);
+            if (slot.timed and (self.idle(slot, 0) catch false)) self.collect(index);
         }
         const sum = self.gpu_ns;
         self.gpu_ns = 0;
