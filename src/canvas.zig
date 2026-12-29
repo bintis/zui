@@ -1113,6 +1113,7 @@ pub const Canvas = struct {
         const room = c.layerFit(s, at);
         const key = s.layerKey(at, room.box);
         const small = sheets.packs(s.now.nodes.items, at, room.need);
+        const tag = s.now.nodes.items[at].tag;
         var chosen: usize = 0;
         var least: u64 = std.math.maxInt(u64);
         const matched = for (c.layers.items, 0..) |item, index| {
@@ -1126,7 +1127,9 @@ pub const Canvas = struct {
                 item.image.width < room.need[0] or item.image.height < room.need[1];
             const area = @as(u64, item.image.width) * item.image.height;
             const cost = (@as(u64, @intFromBool(grows)) << 48) | area;
-            if (cost < least) {
+            const retained = small and !grows and tag != 0 and item.tag == tag;
+            const prefer = cost == least and retained and c.layers.items[chosen].tag != tag;
+            if (cost < least or prefer) {
                 least = cost;
                 chosen = index;
             }
@@ -1798,4 +1801,45 @@ test "a card that only moves keeps its layer key and a change of its pixels make
     _ = s.advance(100 * std.time.ns_per_ms);
     try std.testing.expectEqual(@as(f32, 10), s.now.nodes.items[1].delta[5]);
     try std.testing.expectEqual(other, Card.now(&c));
+}
+
+test "partial damage keeps equal cost blur cells stable without bypassing cache checks" {
+    var textures = try tex.Textures.init(std.testing.allocator);
+    defer textures.deinit();
+    var target: targets.Target = undefined;
+    var c: Canvas = undefined;
+    @import("canvas_test.zig").stage(&c, &target, &textures, 1);
+    defer for (&c.scenes) |*scene| scene.deinit();
+    const s = c.scene(0);
+    s.begin();
+    s.push(19, .{ .blur = 6, .clip = .{ .rect = .{ .w = 44, .h = 32 } } });
+    s.item(20, model.square(20, 1));
+    s.pop();
+    s.end();
+    _ = s.advance(0);
+    const room = c.layerFit(s, 0);
+    const key = s.layerKey(0, room.box);
+    try std.testing.expect(key != 0);
+    try std.testing.expect(sheets.packs(s.now.nodes.items, 0, room.need));
+    try std.testing.expect(room.need[0] <= 64 and room.need[1] <= 64);
+    var sheet = sheets.Sheet{ .size = .{ 64, 64 }, .cells = 2 };
+    var slots = [_]Layer{ .{ .tag = 18 }, .{ .tag = 19 } };
+    for (&slots, 0..) |*slot, i| {
+        slot.cell = .{ .sheet = &sheet, .at = @intCast(i) };
+        slot.image = .{ .width = 64, .height = 64 };
+    }
+    c.layers = .initBuffer(&slots);
+    c.layers.items.len = slots.len;
+    try std.testing.expectEqual(model.none - 1, c.layerSlot(s, 0, true));
+    try std.testing.expectEqual(1, c.layerSlot(s, 0, false));
+    try std.testing.expectEqual(0, slots[1].key);
+    try std.testing.expectEqual(key, slots[1].want);
+    try std.testing.expectEqual(0, c.layerSlot(s, 0, false));
+    for (&slots) |*slot| slot.taken = false;
+    slots[1].image.width += 1;
+    try std.testing.expectEqual(0, c.layerSlot(s, 0, false));
+    slots[0].taken = false;
+    slots[0].key = key;
+    slots[1].image.width = 64;
+    try std.testing.expectEqual(0, c.layerSlot(s, 0, true));
 }
