@@ -1,0 +1,46 @@
+# Desktop renderer checks
+
+Build from this directory with Zig 0.17.1. Set `ZUI_ROOT` to a separate source tree to exercise a
+specific revision. Otherwise the host uses the repository containing this directory. Use the same
+compiler, options, workload, display, driver and build of the host on both sides of a comparison.
+
+```sh
+zig build test install -Doptimize=ReleaseFast
+zig-out/bin/zui-probe local.csv verify 960 540 2 1 1 1 all 125 60
+zig-out/bin/zui-probe full.csv reference 960 540 2 1 1 1 all 125 60
+zig-out/bin/zui-compare pixels local.csv full.csv 125
+zig-out/bin/zui-probe paced.csv timed 1920 1080 60 10 5 0 all 125 60
+zig-out/bin/zui-compare rounds paced.csv
+zig-out/bin/zui-compare report paced.csv
+```
+
+The positional arguments are the output file, mode, width, height, seconds, warm-up seconds, rounds,
+visibility, scene, last frame or sample count, and input Hz. Optional arguments name the image
+prefix, first and last frame for readback. Give each run a new path. A result ends with `done`.
+Capture, trace, timeline and unpaced runs are separate from paced performance measurements.
+
+Windows needs FreeType. Set `ZUI_FREETYPE` to the development prefix and supply the matching
+runtime libraries. The Wayland host uses the dependencies from the parent benchmark and the
+wayland-scanner tool. Use `ZUI_WAYLAND_PROTOCOLS` to override the protocol root. Vulkan builds
+use `ZUI_VULKAN_INCLUDE`. A real macOS window needs the SDK and a GUI session.
+
+| Mode | Exercise |
+| --- | --- |
+| idle, quick, timed, soak | Idle work, throughput, paced interaction, sustained scrolling |
+| verify, reference | Incremental versus full redraw |
+| board, board_full | Text, images, clips, drag, scroll, effects and device scales |
+| migration, migration_full | Paths, layered geometry, clipping and animated hit testing |
+| reuse, reuse_full | Scroll bands, local edits, reversals, glass dependencies and resets |
+| shared, lifecycle, reopen, pause | Multiple windows, resizing, detach, release and visibility |
+| transfer, pressure, exhaustion | Pixel ownership, upload budget, readback backlog and failures |
+| domain, burst | Shared atlas versions, resource notifications and rapid stream replacement |
+| stages, features | System composition controls and independent feature profiles |
+| signals, dxgi, kmt, dmabuf | Backend failures, external inputs and Linux export |
+| timeline, residency | Wayland presentation feedback and host allocator diagnostics |
+
+Use `-Dtrace=true` for per-frame work records. The `logic` step builds the CPU replay executable.
+Use `-Dread-window=true` for Vulkan swapchain inspection and signal injection only.
+The independent contracts check buffer rotation, movement, version changes, swept geometry,
+pixel tolerances and submission deadlines. Keep raw failures and label incomplete observations.
+Tests using a simulator, a software driver or a virtual compositor do not establish native display
+latency. Cross-target compilation alone cannot qualify a native backend.
