@@ -49,6 +49,12 @@ For a Windows rotation check, set `-Dwindow-images=2` or `-Dwindow-images=8` and
 `-Dwindow-fifo=true` for FIFO or `-Dtransparent=true` for a composition window. The defaults
 are three requested buffers, mailbox and a regular HWND. Read the observed buffer count in the
 `.window` rows. A constant DXGI index can still accompany partial updates on D3D11.
+
+For Windows `stages`, the test host paints the parent white under the entire child. The child
+has no background brush. Check its system-composited RGB against the readback over white,
+including the old positions after movement. A 16-pixel border exposes the parent color.
+A successful canvas read alone does not establish the color behind a transparent child.
+
 For a macOS compatibility check pass `-Dmetal-parent=true` to host the CA subtree in a CAMetalLayer.
 
 The reference, board_full, migration_full and reuse_full modes disable partial copies, retained

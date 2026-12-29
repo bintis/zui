@@ -8,6 +8,24 @@ const config = @import("options");
 const H = *anyopaque;
 const word = [*:0]const u16;
 const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+const glass_class = wide("ZUI test composition surface");
+const Proc = fn (H, u32, usize, isize) callconv(.winapi) isize;
+const Class = extern struct {
+    flags: u32 = 0,
+    proc: *const Proc = DefWindowProcW,
+    extra: i32 = 0,
+    storage: i32 = 0,
+    instance: H,
+    icon: ?H = null,
+    cursor: ?H = null,
+    brush: ?H = null,
+    menu: ?word = null,
+    name: word = glass_class,
+};
+extern "user32" fn RegisterClassW(*const Class) callconv(.winapi) u16;
+extern "user32" fn UnregisterClassW(word, H) callconv(.winapi) i32;
+extern "user32" fn DefWindowProcW(H, u32, usize, isize) callconv(.winapi) isize;
+
 const Message = extern struct {
     window: ?H,
     kind: u32,
@@ -56,11 +74,13 @@ pub const Host = struct {
     pub fn backed(w: u32, h: u32, visible: bool) !Host {
         _ = SetProcessDpiAwarenessContext(-4);
         const instance = GetModuleHandleW(null) orelse return error.Instance;
+        if (RegisterClassW(&.{ .instance = instance }) == 0) return error.NoClass;
+        errdefer _ = UnregisterClassW(glass_class, instance);
         const parent = CreateWindowExW(
             0x08000080,
             wide("STATIC"),
             wide("ZUI composition check"),
-            0x82000006,
+            0x80000006,
             16,
             16,
             @intCast(w + 32),
@@ -83,7 +103,7 @@ pub const Host = struct {
         const title = wide("ZUI native benchmark");
         const window = CreateWindowExW(
             if (config.transparent) 0x08200080 else 0x08000080,
-            wide("STATIC"),
+            if (parent != null) glass_class else wide("STATIC"),
             title,
             if (parent != null) 0x40000000 else 0x80000000,
             if (parent != null) 16 else 32,
@@ -130,6 +150,9 @@ pub const Host = struct {
         self.canvas.close();
         if (self.owns) atlas.close();
         _ = DestroyWindow(self.surface.window);
-        if (self.parent) |handle| _ = DestroyWindow(handle);
+        if (self.parent) |handle| {
+            _ = DestroyWindow(handle);
+            _ = UnregisterClassW(glass_class, self.surface.display);
+        }
     }
 };
