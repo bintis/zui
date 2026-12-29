@@ -777,15 +777,15 @@ pub const Textures = struct {
                 info.width == pixels.width and info.height == pixels.height;
         } else false;
         const idx = if (same) old.?.value_ptr.texture else t.available(key) orelse return;
-        const pending = if (same and !old.?.value_ptr.ready) t.queued(idx) else null;
-        if (pending == null) try t.uploads.ensureUnusedCapacity(t.gpa, 1);
+        const prior = if (same and !old.?.value_ptr.ready) t.queued(idx) else null;
+        if (prior == null) try t.uploads.ensureUnusedCapacity(t.gpa, 1);
         const adopt = pixels.owner != null and pixels.bytes.len == need;
         const mem = if (adopt) pixels.owner.? else t.heap(true);
-        const reuse = if (pending) |u| !adopt and u.heap == null and u.bytes.len == need else false;
+        const reuse = if (prior) |u| !adopt and u.heap == null and u.bytes.len == need else false;
         const bytes = if (adopt)
             @constCast(pixels.bytes)
         else if (reuse)
-            pending.?.bytes
+            prior.?.bytes
         else
             try mem.alloc(u8, need);
         errdefer if (!adopt and !reuse) mem.free(bytes);
@@ -810,7 +810,7 @@ pub const Textures = struct {
             .shown = if (opts.streaming) std.math.maxInt(u64) else 0,
             .immediate = opts.streaming,
         };
-        if (pending) |u| {
+        if (prior) |u| {
             if (!reuse) (u.heap orelse t.heap(true)).free(u.bytes);
             u.* = upload;
         } else t.uploads.appendAssumeCapacity(upload);
