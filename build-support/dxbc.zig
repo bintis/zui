@@ -37,7 +37,19 @@ fn adjust(alloc: Allocator, shader: Str, source: Str) !Str {
         const linked = "    float2 uv : TEXCOORD0;\n" ++ input;
         const bound = try std.mem.replaceOwned(u8, alloc, source, input, linked);
         defer alloc.free(bound);
-        return fine(alloc, bound);
+        const sum = "float4 sum =";
+        const add = "sum += (pick(param) * w);";
+        const output = "static float4 result;";
+        try require(bound, &.{ sum, add, output });
+        const strict = try std.mem.replaceOwned(u8, alloc, bound, sum, "precise " ++ sum);
+        defer alloc.free(strict);
+        const fused = "sum = mad(pick(param), w.xxxx, sum);";
+        const ordered = try std.mem.replaceOwned(u8, alloc, strict, add, fused);
+        defer alloc.free(ordered);
+        const target = "static precise float4 result;";
+        const exact = try std.mem.replaceOwned(u8, alloc, ordered, output, target);
+        defer alloc.free(exact);
+        return fine(alloc, exact);
     }
     if (std.mem.endsWith(u8, shader, ".vert")) {
         try require(source, &.{"gl_Position.y = -gl_Position.y;"});
@@ -101,7 +113,10 @@ fn inspect(shader: Str, assembly: Str) !void {
         try require(assembly, &.{ "CB0[1]", "dcl_output_siv o1.xyzw, position" });
     } else if (std.mem.eql(u8, shader, "filter.frag")) {
         try require(assembly, &.{
-            "CB0[8]", "dcl_input_ps_siv linear noperspective v1.xy, position",
+            "CB0[8]",
+            "dcl_input_ps_siv linear noperspective v1.xy, position",
+            "mad [precise]",
+            "mul [precise] o0.xyzw",
         });
     } else return error.UnknownStage;
 }
@@ -203,11 +218,16 @@ pub fn main(init: std.process.Init) !void {
 test "filter and glass agree on the first interpolant" {
     const a = std.testing.allocator;
     const input = "    float4 gl_FragCoord : SV_Position;";
-    const text = try adjust(a, "filter.frag", input ++ "\nfwidth(d)");
+    const blend = "static float4 result; float4 sum = 0.0f.xxxx; sum += (pick(param) * w);";
+    const text = try adjust(a, "filter.frag", input ++ "\nfwidth(d)\n" ++ blend);
     defer a.free(text);
     try std.testing.expect(contains(text, "TEXCOORD0;\n    float4 gl_FragCoord"));
     try std.testing.expect(contains(text, "abs(ddx_fine(d)) + abs(ddy_fine(d))"));
     try std.testing.expect(!contains(text, "fwidth(d)"));
+    try std.testing.expect(contains(text, "static precise float4 result;"));
+    try std.testing.expect(contains(text, "precise float4 sum ="));
+    try std.testing.expect(contains(text, "sum = mad(pick(param), w.xxxx, sum);"));
+    try std.testing.expectError(error.InvalidBinding, adjust(a, "filter.frag", input ++ blend));
     try std.testing.expectError(error.InvalidBinding, adjust(a, "filter.frag", input));
     try std.testing.expectError(error.InvalidBinding, adjust(a, "glass.frag", "fwidth(p)"));
     try std.testing.expectError(error.InvalidBinding, inspect("filter.vert", "CB0[1]"));
