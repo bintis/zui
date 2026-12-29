@@ -18,6 +18,9 @@ The positional arguments are the output file, mode, width, height, seconds, warm
 visibility, scene, last frame or sample count, and input Hz. Optional arguments name the image
 prefix, first and last frame for readback. Give each run a new path. A result ends with `done`.
 Capture, trace, timeline and unpaced runs are separate from paced performance measurements.
+For a short board replay, select a single scene and keep the original last tick and scale count.
+Skipped scenes still advance the simulated clock. This preserves the animation timestamps.
+Use the full sequence to check resource lifetimes and interactions with earlier scenes.
 
 On Windows, pass `-Dprecise-wake=true` to use one high resolution waitable timer per active
 benchmark window. It schedules paced inputs and waits between retries and readbacks. The renderer

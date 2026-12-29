@@ -543,7 +543,10 @@ pub fn run(probe: anytype, cfg: anytype) !void {
         if (target.scale != cv.size.scale) try probe.host.resize(target);
         try probe.out.send("scale,{d},{d}", .{ round, scale });
         for (cases) |kind| {
-            if (cfg.only) |only| if (kind != only) continue;
+            if (cfg.only) |only| if (kind != only) {
+                probe.id += cfg.frames + 1;
+                continue;
+            };
             for (0..cfg.frames + 1) |i| {
                 try score(probe, kind, @intCast(i), @intCast(round), cfg.mode == .board_full);
             }
