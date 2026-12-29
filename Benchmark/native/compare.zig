@@ -107,14 +107,18 @@ const Header = struct {
     warm: u64,
     rounds: usize,
     shown: u64,
+    precise_wake: bool = false,
 
     fn read(rows: *Rows) !Header {
-        const rate = try rows.expect(2, "rate");
+        const first = rows.lines.peek() orelse return error.Truncated;
+        const precise = std.mem.startsWith(u8, first, "rate_waitable,");
+        const rate = try rows.expect(2, if (precise) "rate_waitable" else "rate");
         const line = try rows.expect(10, "start");
         const h: Header = .{
             .os = line[1],
             .mode = line[2],
             .hz = try number(rate[1]),
+            .precise_wake = precise,
             .width = try number(line[3]),
             .height = try number(line[4]),
             .open_ns = try number(line[5]),
@@ -123,6 +127,7 @@ const Header = struct {
             .rounds = @intCast(try number(line[8])),
             .shown = try number(line[9]),
         };
+        if (precise and !eq(h.os, "windows")) return error.InvalidHeader;
         if (h.hz == 0 or h.hz > 1000 or h.rounds == 0 or h.rounds > 100) {
             return error.InvalidHeader;
         }
@@ -134,7 +139,8 @@ const Header = struct {
     }
 
     fn matches(a: Header, b: Header) bool {
-        return eq(a.os, b.os) and a.width == b.width and a.height == b.height and
+        return a.precise_wake == b.precise_wake and eq(a.os, b.os) and
+            a.width == b.width and a.height == b.height and
             a.shown == b.shown and a.hz == b.hz and a.rounds == b.rounds and
             a.seconds == b.seconds and a.warm == b.warm;
     }
@@ -144,6 +150,19 @@ const Header = struct {
         if (h.rounds < 5 or h.seconds < 60 or h.warm < 10) return error.ShortRun;
     }
 };
+
+test "Timing comparisons require the same host wake mechanism" {
+    const capture = "start,windows,timed,1920,1080,128,60,10,5,0\n";
+    var legacy = Rows.init("rate,500\n" ++ capture);
+    var high = Rows.init("rate_waitable,500\n" ++ capture);
+    const older = try Header.read(&legacy);
+    const recent = try Header.read(&high);
+    try t.expect(!older.matches(recent));
+    try t.expect(recent.matches(recent));
+    const wrong = "rate_waitable,500\nstart,linux,timed,1920,1080,128,60,10,5,0\n";
+    var rows = Rows.init(wrong);
+    try t.expectError(error.InvalidHeader, Header.read(&rows));
+}
 
 const Summary = struct {
     results: [4][3]u64,

@@ -68,7 +68,6 @@ pub fn run(probe: anytype, cfg: anytype, clock: anytype) !void {
     const hz: u64 = @intCast(qpf);
     const out = probe.out;
     try out.send("dxgi_stats,{s},{d},{d}", .{ @tagName(kind), hz, count });
-    const pace = @TypeOf(probe.*).pace;
     const rows = try std.heap.c_allocator.alloc(Row, count);
     defer std.heap.c_allocator.free(rows);
     for (0..cfg.rounds) |round| {
@@ -76,12 +75,12 @@ pub fn run(probe: anytype, cfg: anytype, clock: anytype) !void {
         const warm = clock(out.io);
         var tick: u32 = 1;
         while (tick <= cfg.warm * cfg.hz) : (tick += 1) {
-            _ = try pace(out.io, warm, tick, cfg.hz);
+            _ = try probe.pace(warm, tick, cfg.hz);
             _ = try probe.record(kind, tick, false);
         }
         const start = clock(out.io);
         for (rows, 1..) |*row, i| {
-            const due = try pace(out.io, start, @intCast(i), cfg.hz);
+            const due = try probe.pace(start, @intCast(i), cfg.hz);
             const s = try probe.record(kind, tick, false);
             row.* = .{
                 .due = due,

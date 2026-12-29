@@ -153,7 +153,6 @@ pub fn run(probe: anytype, cfg: anytype, clock: anytype, comptime dx: bool) !voi
     const out = probe.out;
     const target = probe.host.canvas.target;
     try out.send("queries,{s},{d}", .{ @tagName(kind), count });
-    const pace = @TypeOf(probe.*).pace;
     const rows = try std.heap.c_allocator.alloc(Row, count);
     defer std.heap.c_allocator.free(rows);
     for (0..cfg.rounds) |round| {
@@ -161,13 +160,13 @@ pub fn run(probe: anytype, cfg: anytype, clock: anytype, comptime dx: bool) !voi
         const warm = clock(out.io);
         var tick: u32 = 1;
         while (tick <= cfg.warm * cfg.hz) : (tick += 1) {
-            _ = try pace(out.io, warm, tick, cfg.hz);
+            _ = try probe.pace(warm, tick, cfg.hz);
             _ = try probe.record(kind, tick, false);
         }
         var queue: Queue = .{};
         const start = clock(out.io);
         for (rows, 1..) |*row, i| {
-            _ = try pace(out.io, start, @intCast(i), cfg.hz);
+            _ = try probe.pace(start, @intCast(i), cfg.hz);
             queue.observe(target, clock(out.io), dx);
             const s = try probe.record(kind, tick, false);
             row.* = .{

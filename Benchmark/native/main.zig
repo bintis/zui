@@ -217,7 +217,7 @@ const Probe = struct {
             attempts.retry(cv);
             retries += 1;
             try self.host.pump();
-            try Io.sleep(io, .fromMicroseconds(250), .awake);
+            try self.delay(250_000);
             before = clock(io);
         }
     }
@@ -244,7 +244,7 @@ const Probe = struct {
                 return std.hash.Wyhash.hash(0, self.snapshot);
             }
             try self.host.pump();
-            try Io.sleep(io, .fromMicroseconds(500), .awake);
+            try self.delay(500_000);
         }
         return error.MissingTap;
     }
@@ -257,10 +257,16 @@ const Probe = struct {
         });
     }
 
-    pub fn pace(io: Io, start: u64, index: u32, hz: u32) !u64 {
+    fn delay(self: *Probe, duration_ns: u64) !void {
+        if (options.precise_wake) return self.host.delay(duration_ns);
+        try Io.sleep(self.out.io, .fromNanoseconds(duration_ns), .awake);
+    }
+
+    pub fn pace(self: *Probe, start: u64, index: u32, hz: u32) !u64 {
+        const io = self.out.io;
         const deadline = start + @as(u64, index) * ns / hz;
         const now = clock(io);
-        if (now < deadline) try Io.sleep(io, .fromNanoseconds(deadline - now), .awake);
+        if (now < deadline) try self.delay(deadline - now);
         return deadline;
     }
 
@@ -299,7 +305,7 @@ const Probe = struct {
         const warm = clock(io);
         if (timed) {
             while (tick <= cfg.warm * cfg.hz) : (tick += 1) {
-                _ = try pace(io, warm, tick - 1, cfg.hz);
+                _ = try self.pace(warm, tick - 1, cfg.hz);
                 _ = try self.record(kind, tick, false);
             }
         }
@@ -310,7 +316,7 @@ const Probe = struct {
         var count: usize = 0;
         const start = clock(io);
         for (0..steps) |index| {
-            const due = if (timed) try pace(io, start, @intCast(index), cfg.hz) else 0;
+            const due = if (timed) try self.pace(start, @intCast(index), cfg.hz) else 0;
             var sample = try self.record(kind, tick, cfg.mode == .reference);
             if (timed) sample.late = sample.input -| due;
             if (compare) sample.checksum = try self.read(kind, tick, round);
@@ -381,7 +387,8 @@ fn run(out: Output, cfg: Config) !void {
     if (cfg.hz == 0 or cfg.hz > 1000 or cfg.duration > 7200) return error.BadInterval;
     if (cfg.rounds == 0 or cfg.rounds > 1000 or cfg.warm > 7200) return error.BadInterval;
     if (cfg.frames > 1_000_000) return error.BadInterval;
-    try out.send("rate,{d}", .{cfg.hz});
+    const rate = if (options.precise_wake) "rate_waitable" else "rate";
+    try out.send(rate ++ ",{d}", .{cfg.hz});
     const start = clock(out.io);
     var host = if (builtin.os.tag == .windows and cfg.mode == .stages)
         try Host.backed(cfg.width, cfg.height, cfg.visible)

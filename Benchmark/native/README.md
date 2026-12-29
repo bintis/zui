@@ -19,6 +19,12 @@ visibility, scene, last frame or sample count, and input Hz. Optional arguments 
 prefix, first and last frame for readback. Give each run a new path. A result ends with `done`.
 Capture, trace, timeline and unpaced runs are separate from paced performance measurements.
 
+On Windows, pass `-Dprecise-wake=true` to use one high resolution waitable timer per active
+benchmark window. It schedules paced inputs and waits between retries and readbacks. The renderer
+never waits. The default keeps the original host clock. The new mode records `rate_waitable` and
+fails if the timer is unavailable. Use the same setting for both builds. The comparison tool
+rejects mixed timing captures. Short diagnostic runs still do not qualify for release.
+
 Windows needs FreeType. Set `ZUI_FREETYPE` to the development prefix and supply the matching
 runtime libraries. The Wayland host uses the dependencies from the parent benchmark and the
 wayland-scanner tool. Use `ZUI_WAYLAND_PROTOCOLS` to override the protocol root. Vulkan builds

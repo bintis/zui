@@ -56,7 +56,13 @@ extern "user32" fn SetWindowPos(H, usize, i32, i32, i32, i32, u32) callconv(.win
 extern "user32" fn PeekMessageW(*Message, ?H, u32, u32, u32) callconv(.winapi) i32;
 extern "user32" fn DispatchMessageW(*const Message) callconv(.winapi) isize;
 
+extern "kernel32" fn CreateWaitableTimerExW(?H, ?word, u32, u32) callconv(.winapi) ?H;
+extern "kernel32" fn SetWaitableTimer(H, *const i64, i32, ?H, ?H, i32) callconv(.winapi) i32;
+extern "kernel32" fn WaitForSingleObject(H, u32) callconv(.winapi) u32;
+extern "kernel32" fn CloseHandle(H) callconv(.winapi) i32;
+
 pub const Host = struct {
+    timer: ?H = null,
     surface: zui.Surface,
     canvas: *zui.Canvas,
     size: zui.Size,
@@ -129,6 +135,20 @@ pub const Host = struct {
         return .{ .surface = surface, .canvas = cv, .size = size, .owns = domain == null };
     }
 
+    pub fn delay(self: *Host, duration_ns: u64) !void {
+        if (duration_ns == 0) return;
+        if (self.timer == null) {
+            const high_resolution = 2;
+            const modify_and_wait = 0x00100002;
+            self.timer = CreateWaitableTimerExW(null, null, high_resolution, modify_and_wait);
+        }
+        const handle = self.timer orelse return error.TimerUnavailable;
+        const ticks = @divCeil(duration_ns, 100);
+        const due = -@as(i64, @intCast(ticks));
+        if (SetWaitableTimer(handle, &due, 0, null, null, 0) == 0) return error.TimerSetup;
+        if (WaitForSingleObject(handle, 5000) != 0) return error.TimerTimeout;
+    }
+
     pub fn resize(self: *Host, size: zui.Size) !void {
         const w: i32 = @intCast(size.width);
         const h: i32 = @intCast(size.height);
@@ -146,6 +166,7 @@ pub const Host = struct {
     }
 
     pub fn close(self: *Host) void {
+        if (self.timer) |handle| _ = CloseHandle(handle);
         const atlas = self.canvas.atlas;
         self.canvas.close();
         if (self.owns) atlas.close();

@@ -52,6 +52,9 @@ pub fn build(b: *Build) void {
         options.addOption(u32, "window_images", n);
         options.addOption(bool, "window_fifo", fifo);
     }
+    const precise = b.option(bool, "precise-wake", "Use a high resolution Windows timer");
+    if (os != .windows and precise == true) @panic("Windows host required");
+    options.addOption(bool, "precise_wake", precise orelse false);
     const timing = b.option(bool, "present-time", "Measure Wayland or DXGI") orelse false;
     if (timing and os != .linux and !(native and os == .windows)) {
         @panic("Wayland or native D3D11 required");
