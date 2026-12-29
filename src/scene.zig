@@ -1382,7 +1382,7 @@ pub const Scene = struct {
     fn reach(s: *const Scene, kind: Kind, r: Rect, soft: f32, m: [6]f32) Rect {
         const level = m[1] == 0 and m[2] == 0 and r.w > 0 and r.h > 0;
         var pad = soft * 1.5;
-        if (kind == .shadow or (!level and (kind == .box or kind == .picture))) {
+        if (!level and (kind == .shadow or kind == .box or kind == .picture)) {
             const least = @min(std.math.hypot(m[0], m[1]), std.math.hypot(m[2], m[3]));
             pad += 1 / @max(least * s.scale, 0.0001);
         }
@@ -1812,4 +1812,19 @@ test "entry allocation failure preserves both columns" {
     try testing.expectError(error.OutOfMemory, entries.ensureUnusedCapacity(gpa, 4096));
     try testing.expectEqual(item, entries.items[0]);
     try testing.expectEqualSlices(Tag, &.{17}, entries.tags());
+}
+
+test "aligned shadows use their soft extent while rotated edges keep a device pixel" {
+    var b: Bench = undefined;
+    try b.open();
+    defer b.close();
+    const r = Rect{ .x = 20, .y = 30, .w = 100, .h = 40 };
+    const turn = [6]f32{ 0, 1, -1, 0, 0, 0 };
+    for ([_]f32{ 1, 1.25, 1.5, 2 }) |scale| {
+        b.scene.scale = scale;
+        const aligned = b.scene.reach(.shadow, r, 8, identity);
+        try testing.expectEqual(widen(r, 12), aligned);
+        const rotated = b.scene.reach(.shadow, r, 8, turn);
+        try testing.expectEqual(boundsOf(turn, widen(r, 12 + 1 / scale)), rotated);
+    }
 }
