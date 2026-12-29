@@ -3,6 +3,7 @@
 const std = @import("std");
 const model = @import("scene.zig");
 const Scene = model.Scene;
+const layers = @import("backends/layers.zig");
 const surf = @import("surface.zig");
 const coverage_mod = @import("damage.zig");
 const Allocator = std.mem.Allocator;
@@ -190,6 +191,10 @@ pub fn gather(c: anytype) void {
 
 pub fn Access(comptime Canvas: type) type {
     return struct {
+        pub fn layerFit(c: *const Canvas, s: *const Scene, at: u16) layers.Fit {
+            return layers.layerFit(c, s, at);
+        }
+
         pub fn edge(c: *const Canvas, k: ?zui.Clip) zui.Clip {
             const s = c.size.scale;
             const w: f32 = @floatFromInt(c.target.width);

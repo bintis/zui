@@ -19,6 +19,7 @@ pub const Key = struct {
     scene: u8,
     run: u32,
     tile: u32,
+    tag: zui.Tag = 0,
     part: u8 = 0,
 };
 
@@ -275,10 +276,14 @@ pub fn largest(tree: *const Tree) [5]stats.Layer {
     var top: [5]stats.Layer = @splat(.{});
     for (tree.front.items) |*item| {
         const s = item.content orelse continue;
+        if (item.key.part != 0) continue;
+        const r = item.frame;
+        const box: @Vector(4, f32) = @floatFromInt(@Vector(4, i32){ r.x, r.y, r.w, r.h });
         const info = stats.Layer{
             .key = item.version,
-            .width = s.plane.width,
-            .height = s.plane.height,
+            .tag = item.key.tag,
+            .box = box,
+            .image = .{ .width = s.plane.width, .height = s.plane.height },
             .bytes = s.bytes,
         };
         info.rank(&top);

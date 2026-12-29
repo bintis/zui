@@ -68,7 +68,9 @@ fn identify(self: *Runs, c: anytype, view: View, i: usize, kind: Kind) !Tree.Key
     if (!id.found_existing) id.value_ptr.* = 0;
     const run = id.value_ptr.*;
     id.value_ptr.* += 1;
-    return .{ .owner = path, .scene = view.index, .run = run, .tile = 0 };
+    const group = view.items[i].group;
+    const tag = if (group == model.none) 0 else view.nodes[group].tag;
+    return .{ .owner = path, .scene = view.index, .run = run, .tile = 0, .tag = tag };
 }
 
 fn category(view: View, i: usize, screen: Region, scale: f32) Kind {
@@ -94,7 +96,13 @@ pub fn gather(self: *Runs, c: anytype, scrolling: bool) !bool {
             const band = c.bands.plan.viewport;
             try self.list.append(c.gpa, .{
                 .kind = .band,
-                .key = .{ .owner = 0, .scene = view.index, .run = 0, .tile = 0 },
+                .key = .{
+                    .owner = 0,
+                    .scene = view.index,
+                    .run = 0,
+                    .tile = 0,
+                    .tag = view.nodes[0].tag,
+                },
                 .bounds = band,
             });
             self.area += @intCast(band.area());

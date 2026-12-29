@@ -169,7 +169,7 @@ fn group(
 ) !void {
     const s = &c.scenes[index];
     const n = &s.now.nodes.items[at];
-    const fit = shapes.layerFit(c, s, at);
+    const fit = c.layerFit(s, at);
     const p = try self.scratch.obtain(c, fit.need[0], fit.need[1]);
     var layer = Layer{ .image = p, .box = fit.box, .down = fit.down };
     const size = layer.span();

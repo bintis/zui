@@ -14,8 +14,9 @@ const publicError = shared.publicError;
 
 pub const Layer = struct {
     key: u64 = 0,
-    width: u32 = 0,
-    height: u32 = 0,
+    tag: zui.Tag = 0,
+    box: [4]f32 = @splat(0),
+    image: struct { width: u32 = 0, height: u32 = 0 } = .{},
     bytes: u64 = 0,
 
     pub fn held(layer: Layer) u64 {
@@ -149,6 +150,7 @@ pub fn Backend(comptime Impl: type) type {
             pub const importKeyed = Access.importKeyed;
             pub const dropPicture = Access.dropPicture;
             pub const edge = Access.edge;
+            pub const layerFit = Access.layerFit;
             pub const logical = Access.logical;
 
             pub fn open(gpa: Allocator, surface: zui.Surface, size: zui.Size) zui.Error!*Canvas {

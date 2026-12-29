@@ -60,6 +60,12 @@ test "40 glyphs share one surface, integer translation changes no bytes or layer
     try draw(c, 1);
     const tree = &c.target.driver.tiles.tree;
     const slot = tree.front.items[0].content.?;
+    const top = c.largest();
+    try t.expectEqual(19, top[0].tag);
+    try t.expectEqual(slot.plane.width, top[0].image.width);
+    try t.expectEqual(slot.plane.height, top[0].image.height);
+    try t.expectEqual(slot.bytes, top[0].held());
+    try t.expectEqual(0, top[1].held());
     try t.expectEqual(2, c.diagnostics().active_layers);
     try t.expectEqual(1, c.diagnostics().text_rasters);
     try t.expectEqual(0, c.memory().canvas);
@@ -73,6 +79,7 @@ test "40 glyphs share one surface, integer translation changes no bytes or layer
         try t.expectEqual(0, c.diagnostics().raster_pixels);
         try t.expectEqual(0, c.diagnostics().new_surfaces);
         try t.expectEqual(slot, tree.front.items[0].content.?);
+        try t.expectEqual(top[0].box[0] + real(tick * 3) - 4, c.largest()[0].box[0]);
         try check(c, @intCast(tick * 3 + 1), 6, red);
         try check(c, 4, 6, clear);
     }
@@ -176,6 +183,10 @@ test "tile and ring boundaries scroll in both directions under an unchanged over
         scrollScene(c, offset, -1);
         try draw(c, i + 1);
         const amount: u64 = if (i == 0) 296 else @abs(offset - prior);
+        const layers = c.largest();
+        try t.expectEqual(11, layers[0].tag);
+        try t.expectEqual(11, layers[1].tag);
+        try t.expectEqual(0, layers[2].held());
         try t.expectEqual(80 * amount, c.diagnostics().raster_pixels);
         try t.expectEqual(80 * (296 - amount), c.diagnostics().scroll_pixels);
         try check(c, 34, 7, green);

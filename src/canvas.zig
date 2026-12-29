@@ -161,6 +161,7 @@ pub const Canvas = struct {
     pub const importKeyed = Access.importKeyed;
     pub const dropPicture = Access.dropPicture;
     pub const edge = Access.edge;
+    pub const layerFit = Access.layerFit;
     const logical = Access.logical;
     pub const prepare = queries.prepare;
     pub const status = queries.status;
@@ -1106,10 +1107,6 @@ pub const Canvas = struct {
         };
         try c.run(pass, s, area, at, shown);
         if (alone) t.drawn();
-    }
-
-    pub fn layerFit(c: *const Canvas, s: *const Scene, at: u16) layers_plan.Fit {
-        return layers_plan.layerFit(c, s, at);
     }
 
     fn layerSlot(c: *Canvas, s: *const Scene, at: u16, claim: bool) u16 {

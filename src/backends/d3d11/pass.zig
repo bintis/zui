@@ -18,6 +18,7 @@ pub const Layer = struct {
     down: u32 = 1,
     key: u64 = 0,
     want: u64 = 0,
+    tag: zui.Tag = 0,
     taken: bool = false,
 
     pub const span = shapes.span;
@@ -32,8 +33,9 @@ pub const Layer = struct {
     pub fn info(self: *const Layer) stats.Layer {
         return .{
             .key = self.key,
-            .width = self.image.width,
-            .height = self.image.height,
+            .tag = self.tag,
+            .box = self.box,
+            .image = .{ .width = self.image.width, .height = self.image.height },
             .bytes = self.image.bytes + self.soft.bytes,
         };
     }

@@ -119,7 +119,7 @@ fn assign(self: *Draw, c: *Canvas, areas: []const zui.Rect) !u8 {
         for (&c.scenes) |*s| for (s.now.nodes.items, 0..) |*n, i| {
             if (n.image == model.none or (!cached and n.image != pending)) continue;
             const at: u16 = @intCast(i);
-            const fit = shapes.layerFit(c, s, at);
+            const fit = c.layerFit(s, at);
             const key = s.layerKey(at, fit.box);
             const slot = if (cached) match: {
                 if (key != 0) {
@@ -136,6 +136,7 @@ fn assign(self: *Draw, c: *Canvas, areas: []const zui.Rect) !u8 {
             const layer = &self.layers.items[slot];
             n.image = @intCast(slot);
             layer.taken = true;
+            layer.tag = n.tag;
             layer.want = key;
             layer.box = fit.box;
             layer.down = fit.down;
@@ -251,4 +252,26 @@ fn show(self: *Draw, c: *Canvas, cmds: *Commands, area: zui.Region) void {
         const box = api.Box.of(@intCast(piece.x), @intCast(piece.y), w, h);
         cmds.d.copy(to, @intCast(r.x), @intCast(r.y), self.band.handle, box);
     }
+}
+
+test "largest preserves the group and ranks layer storage including the blur surface" {
+    const t = std.testing;
+    var d = Draw{};
+    defer d.layers.deinit(t.allocator);
+    for (1..7) |index| {
+        const width: u32 = @intCast(index * 8);
+        try d.layers.append(t.allocator, .{
+            .image = .{ .width = width, .height = 8, .bytes = width * 32 },
+            .box = .{ 2, 3, @floatFromInt(width), 8 },
+            .tag = @intCast(index),
+        });
+    }
+    d.layers.items[0].soft.bytes = 2048;
+    const top = d.largest();
+    try t.expectEqual(1, top[0].tag);
+    try t.expectEqual(2304, top[0].held());
+    try t.expectEqual([4]f32{ 2, 3, 8, 8 }, top[0].box);
+    try t.expectEqual(48, top[1].image.width);
+    try t.expectEqual(8, top[1].image.height);
+    try t.expectEqual(3, top[4].tag);
 }
