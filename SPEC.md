@@ -78,22 +78,33 @@ ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`
 
 | 路径 | 内容 |
 |---|---|
-| `build.zig`、`build.zig.zon` | 模块 `zui`（根 `src/root.zig`，`link_libc`），单元测试步骤 `test`。步骤 `check-windows` 把 zui 和它的测试编译到 `x86_64-windows-gnu`，只编译，不运行。步骤 `check-macos` 把它们编译到 `aarch64-macos`，只编译，不运行。步骤 `check-ios`、`check-ios-simulator`、`check-android`、`check-android-x86_64` 把它们编译到 `aarch64-ios`、`aarch64-ios-simulator`、`aarch64-linux-android`、`x86_64-linux-android`，只编译，不运行；Zig 不带 iOS 和 Android 的 libc。每个步骤从环境变量读 libc 文件的路径：`check-ios` 读 `ZUI_IOS_LIBC`，`check-ios-simulator` 读 `ZUI_IOS_SIMULATOR_LIBC`，`check-android` 读 `ZUI_ANDROID_LIBC`，`check-android-x86_64` 读 `ZUI_ANDROID_X86_64_LIBC`。变量没有设定时，步骤失败，消息写出变量名。iOS 文件写 `include_dir`、`sys_include_dir`（SDK 的 `usr/include`）、`crt_dir`（SDK 的 `usr/lib`）和 `darwin_sdk_dir`（`iPhoneOS.sdk` 或 `iPhoneSimulator.sdk`）。Android 文件写 NDK sysroot 的 `include_dir`（`usr/include`）、`sys_include_dir`（`usr/include/<三元组>`）、`crt_dir` 和 `cc_dir`（`usr/lib/<三元组>/29`，默认 API 级别 29）。步骤 `check` 依赖 `check-windows` 和 `check-macos` |
+| `build.zig`、`build.zig.zon` | 模块、依赖、目标和构建步骤，见第 6 节 |
 | `src/root.zig` | 第 3 节的公开声明与类型导出 |
 | `src/features.zig` | 编译期特性开关 `Features`（通过消费方根模块 `pub const zui_features` 裁剪未启用的着色器、管线与表面通道，默认全开） |
-| `src/minimal_check.zig` | 验证最小特性集下零着色器字节嵌入与编译期死代码消除的独立检查程序 |
+| `src/minimal_check.zig` | 检查最小特性集的按需嵌入和裁剪 |
 | `src/gpu/` | Vulkan 设备与交换链（`device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig`、`export.zig`、`import.zig`，许可证 MIT）。Vulkan 声明在构建时由 `src/gpu/vulkan.h` 翻译（`addTranslateC`，模块名 `vulkan`，头文件目录来自 `ZUI_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。`import.zig` 封装三端 Vulkan 外部内存纹理导入（Linux `dma-buf`、Windows `VK_KHR_external_memory_win32` DXGI Shared `HANDLE`、macOS `VK_EXT_metal_objects` `IOSurface`/Metal）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library` 用 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它 |
-| `src/glass.zig` | Liquid Glass（含最多 8 面板 `smin` 融合）、`ProgressiveBlur`、`ThemeWave` 数据结构与 `GpuParams`（448 字节）/ `Push`（32 字节）打包，以及玻璃存储（`Stores`）的计划、复制、合成和释放 |
+| `src/backend.zig`、`src/backend_options.zig` | 构建期后端选择与目标检查 |
+| `src/frame.zig`、`src/frame_view.zig` | 帧状态、能力、计数、借用视图和命中 |
+| `src/damage.zig`、`src/presentation.zig` | 重绘范围、每张交换图像的欠补区域与提交结果 |
+| `src/scroll.zig`、`src/backdrop.zig` | 滚动内容与背景采样的依赖验证 |
+| `src/resources.zig`、`src/textures.zig` | 图片修订、上传队列、预算、字形页和纹理槽 |
+| `src/atlas.zig`、`src/canvas.zig`、`src/sheets.zig` | Vulkan 画布、上传、图层与小图合批 |
+| `src/backends/vulkan/` | Vulkan 提交状态、滚动与效果合成 |
+| `src/backends/native.zig`、`shared.zig`、`readback.zig` | D3D11 和 CA 的公共画布、图集和读回队列 |
+| `src/backends/d3d11/` | D3D11 资源、绘制、查询、DXGI 与 DirectComposition |
+| `src/backends/ca/` | CALayer 子树、IOSurface 池、文字缓存、分块栅格化与效果 |
+| `src/glass.zig` | 玻璃、渐进模糊、主题波浪、448 字节参数与 32 字节常量 |
+| `src/replay.zig` | 无窗口的场景与变化区回放 |
+| `Benchmark/native/`、`Benchmark/consumer/` | 仓库内的桌面宿主、比较器、模型与消费者 |
 | `src/surface.zig` | 全分辨率（`>1024px`）纹理槽选项、双缓冲即时流式表面与跨平台外部纹理描述符（`SurfaceOptions`、`ExternalFormat`、`ExternalHandle`、`ExternalTexture`） |
-| `src/canvas.zig`、`src/canvas_test.zig` | `Canvas`：上传命令、离屏层、效果合成、帧流程与单元测试 |
-| `src/sheets.zig` | 组的图层图像：小的模糊组共用的图层页（`Sheet`）和其他组自己的图像 |
-| `src/textures.zig` | `Textures`：纹理块、图片、路径和字形页的位置，图片上限，上传队列 |
 | `src/scene.zig` | `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试 |
 | `src/motion.zig` | 曲线公式（cubic、spring、decay） |
 | `src/path.zig` | 路径 → `FT_Outline` → 覆盖率位图（FreeType 的 `extern` 声明在本文件中，所以 zui 不需要 FreeType 头文件）。FreeType 库由调用方提供。Linux 目标链接系统的 `freetype`。Windows 和 macOS 目标链接 `ZUI_FREETYPE` 目录下的 `lib/libfreetype.a`、`lib/libbrotlidec.a`、`lib/libbrotlicommon.a`。zui 没有自己的路径栅格器 |
-| `src/shaders/` | `zui.vert`、`zui.frag`、`filter.vert`、`filter.frag`、`glass.frag` 和预编译的 `.spv`（`glass.frag.spv` 按 `zui_features` 编译期惰性嵌入与创建） |
+| `src/shaders/` | GLSL 450、Vulkan 用 SPIR-V、D3D11 用 DXBC 和清单 |
 
 ## 3. 公开声明（`src/root.zig`）
+
+以下列出主要类型与调用。字段默认值和完整声明以源码为准。
 
 ```zig
 pub const Rect = struct {
@@ -206,6 +217,29 @@ pub const Frame = struct {
 pub const Tap = struct { ns: u64, rects: []const Box, pixels: []const u8 };
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
 
+pub const Backend = enum { vulkan, d3d11, ca };
+pub const Present = enum(u8) { fifo, mailbox };
+pub const Options = struct { present: Present = .fifo, images: u32 = 0, spare: bool = false };
+pub const State = enum { ready, stale, busy, paused, detached, lost };
+pub const Presentation = enum {
+    unavailable, fifo, mailbox, dxgi_interval_0, dxgi_interval_1, core_animation, dma_buf,
+};
+pub const Hit = struct { scene: u8, tag: Tag, group: Tag };
+pub const Scroll = struct {
+    scene: u8,
+    tag: Tag,
+    viewport: Rect,
+    offset_y: f32,
+    version: u64,
+    edits: []const Rect = &.{},
+};
+pub const Optimizations = struct {
+    partial_copy: bool = true,
+    retained_raster: bool = true,
+    scroll: bool = true,
+    glass: bool = true,
+};
+
 pub const Scene = struct {
     diff: bool = true,
     pub fn begin(s: *Scene) void
@@ -213,12 +247,38 @@ pub const Scene = struct {
     pub fn push(s: *Scene, tag: Tag, group: Group) void
     pub fn pop(s: *Scene) void
     pub fn end(s: *Scene) void
+    pub fn view(s: *const Scene) FrameView
+    pub fn hit(s: *const Scene, point: [2]f32) ?Hit
     pub fn animate(s: *Scene, tag: Tag, motion: Motion, now_ns: u64) Allocator.Error!void
+};
+
+pub const Atlas = struct {
+    pub fn open(gpa: Allocator, display: *anyopaque) Error!*Atlas
+    pub fn close(a: *Atlas) void
+    pub fn setLimits(a: *Atlas, budgets: ?[2]u64) void
+    pub fn limits(a: *const Atlas) ?[2]u64
+    pub fn progress(a: *const Atlas) Progress
+    pub fn pictureInfo(a: *const Atlas, key: []const u8) ?PictureInfo
+    pub fn setPictureListener(a: *Atlas, observer: ?PictureListener) void
 };
 
 pub const Canvas = struct {
     pub fn open(gpa: Allocator, surface: Surface, size: Size) Error!*Canvas
+    pub fn openShared(
+        gpa: Allocator, atlas: *Atlas, surface: Surface, size: Size, options: Options,
+    ) Error!*Canvas
     pub fn close(c: *Canvas) void
+    pub fn setVisible(c: *Canvas, visible: bool) void
+    pub fn prepare(c: *Canvas) Status
+    pub fn status(c: *const Canvas) Status
+    pub fn capabilities(c: *const Canvas) Capabilities
+    pub fn diagnostics(c: *const Canvas) Diagnostics
+    pub fn hit(c: *const Canvas, point: [2]f32) ?Hit
+    pub fn scroll(c: *Canvas, input: Scroll) void
+    pub fn setOptimizations(c: *Canvas, options: Optimizations) void
+    pub fn damageAll(c: *Canvas) void
+    pub fn memory(c: *const Canvas) Memory
+    pub fn trim(c: *Canvas) Allocator.Error!void
     pub fn resize(c: *Canvas, size: Size) void
     pub fn attach(c: *Canvas, surface: Surface) Error!void
     pub fn detach(c: *Canvas) void
@@ -229,6 +289,7 @@ pub const Canvas = struct {
     pub fn pictureFullRes(c: *Canvas, key: []const u8, pixels: Pixels, opts: SurfaceOptions) Allocator.Error!void
     pub fn updateStream(c: *Canvas, key: []const u8, pixels: Pixels) Allocator.Error!void
     pub fn importExternal(c: *Canvas, key: []const u8, desc: ExternalTexture) !void
+    pub fn importKeyed(c: *Canvas, key: []const u8, desc: ExternalTexture, keys: DxgiKeys) !void
     pub fn dropPicture(c: *Canvas, key: []const u8) void
     pub fn pictureSize(c: *const Canvas, key: []const u8) ?[2]u32
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32
@@ -256,7 +317,32 @@ pub const HostHeap = struct {
 
 ## 4. 接口事实
 
-通用：
+### 4.1 桌面公共调用
+
+- `zui.renderer` 给出编译选定的 `Backend`。用 `capabilities()` 查询已打开目标的属性。
+  `Status.display` 表示场景或目标有待画变化。还要分别检查 `upload` 和 `unread`。
+  `generation` 是目标代次，`device_generation` 是设备代次，`submitted` 只计接受的提交。
+- `Options.present` 表示请求。`Capabilities.present` 是实际提交方式，类型为 `Presentation`。
+  Vulkan 窗口返回 fifo 或 mailbox，导出画布返回 dma_buf。DXGI 报告 `Present1` 间隔 0 或 1。
+  CA 提交由系统合成，返回 core_animation。目标尚未准备好、解绑或丢失时返回 unavailable。
+  这个字段不表示画面实际上屏的时间。
+- `Scene.view()` 借用当前及上一版的数组。调用方不得跨场景修改、下一帧或释放期保留切片。
+  `Replay.open` 和 `close` 管理无窗口回放。在下一轮重建前调用 `next` 清除本轮变化记录。
+- `Canvas.scroll` 在场景重建后调用。`viewport`、`offset_y` 和 `edits` 使用逻辑像素。
+  给出非零组标签。以 `version` 标识内容代次。版本相同也要核对实际变换、实例和裁剪。
+  切换复用开关本身不要求新帧。要立即比较全量结果时，关闭对应开关并调用 `damageAll`。
+- `pictureInfo` 由图集提供，包含尺寸、可用性、修订和排队字节。
+  `progress` 包含待处理数量、待上传字节、已上传字节和延后数量。
+  `PictureListener` 接收上下文和 `PictureEvent`。取消监听时传入 null。
+- `diagnostics().presented` 表示提交成功。矩形合并、整面补拷与系统合成会影响像素数。
+  `Diagnostics` 中的绘制、变化、复制与呈现面积分别计算。需要单列回退原因与未取得的时间。
+- D3D11 使用 `Present1`，在透明窗口使用 DirectComposition。CA 在父层下更新保留子树，
+  需要时在 IOSurface 上按块栅格化。普通整块位移可以复用已栅格化的文字。
+  分数缩放、颜色、字形页修订和实际生效的裁剪会参与复用判断。
+  CA 不提供 BC7、DMA-BUF 导出和 GPU 时间戳。
+- 无窗口宿主使用 `test-contract` 和 `test-replay`。窗口用例与回退步骤见 [迁移说明](MIGRATION.md)。
+
+### 4.2 通用约定及 Vulkan 路径
 
 - 长度是逻辑像素，原点在左上角。`Size` 是设备像素和缩放比例。zui 乘以 `scale`。
 - `Color` 是非预乘 RGBA，0 到 1。
@@ -267,8 +353,8 @@ pub const HostHeap = struct {
 `Canvas`：
 
 - 在 Vulkan 构建中，`open` 打开设备和 swap chain。每个进程一个设备。`Unavailable`：没有 Vulkan 或 surface 不能用。
-- `detach` 删除 swap chain 和 surface，保留设备、图片和场景。窗口消失时调用（Android 进入后台）。之后 `frame` 不画，`drawn = false`。
-- `attach` 在新窗口上做新 surface。下一帧重建 swap chain 并整面重画。`Unavailable`：surface 不能用。
+- `detach` 解除目标，保留设备、图片和场景。窗口消失时调用。之后 `frame` 返回 `drawn = false`。
+- `attach` 绑定新目标。恢复后的第一帧整面重画。目标不可用时返回 `Unavailable`。
 - surface 支持 identity 变换时，swap chain 用 identity；不支持时用 surface 的当前变换。Android 上 `VK_SUBOPTIMAL_KHR` 不重建 swap chain。
 
 `HostHeap`：
@@ -276,9 +362,12 @@ pub const HostHeap = struct {
 - `HostHeap` 计数 C 堆的块。`bytes` 是每个块的 `malloc_usable_size` 之和。`held` 加上新块的可用字节数，减去 `before`，然后返回这个块；块为 null 时不改变计数。`free` 减去块的可用字节数，然后释放这个块。计数用原子操作，驱动的线程也可以调用。
 - `countable` 为 false 时（C 库没有 `malloc_usable_size`），zui 不安装回调。
 - `count_vulkan` 在设备打开时读取。它为 true 且 `countable` 为 true 时，zui 把 Vulkan 主机分配回调传给 `vkCreateInstance`、`vkCreateDevice`、`vkDestroyDevice` 和 `vkDestroyInstance`，`vulkan.bytes` 是 Vulkan loader 和驱动的主机堆字节数。它为 false 时，zui 传 null，没有回调，也没有计数。设备关闭前，修改 `count_vulkan` 不改变已打开的设备。
+
+`Canvas` 的帧和资源
+
 - `scene(index)`：固定 4 个场景，0 在最后面，3 在最前面。
 - `damage`：调用方的变化矩形。`frame` 把它们与场景差异和动效包围盒合并。`damage` 立即用当前的 `scale` 换算成设备像素。重叠的矩形在合并增加很少面积时合并，否则尽量切掉重叠部分。超过 16 个矩形时，合并增加面积最少的两个矩形。
-- `frame`：设计第 6 节的流程。先用 `background` 填充 damage 区域，再画 4 个场景。surface 没有准备好时返回 `drawn = false`，damage 保留到下一帧。swap chain 的大小用 surface 报告的当前大小（Win32 上是窗口客户区）。surface 不报告当前大小时，zui 用 `resize` 的大小，并限制在 surface 允许的范围内。当前大小为 0（例如窗口最小化）时，surface 没有准备好。`more` 为 true 表示有活动动效、待上传的图片或还没有读取的抽取帧（见 `tapped`），调用方应该再请求一帧。`instances` 和 `draws` 是这一帧画的实例数和绘制调用数。`rects` 是这一帧画过的合并后 damage 区域（设备像素，含调用方的 damage 和 canvas 自己的 damage，例如图片上传完成）。`rects` 有效到下一次 `damage` 或 `frame` 调用。整个 surface 重画、窗口重新显示后的第一帧，或这一帧没有画时，`rects` 是空切片。`clear` 为 true 时，surface 支持预乘合成 alpha，`background` 的 alpha 原样写入，没有画的区域透明。surface 不支持时，zui 按 alpha 1 画 `background`，`clear` 为 false。
+- `frame`：设计第 6 节的流程。先用 `background` 填充 damage 区域，再画 4 个场景。surface 没有准备好时返回 `drawn = false`，damage 保留到下一帧。swap chain 的大小用 surface 报告的当前大小（Win32 上是窗口客户区）。surface 不报告当前大小时，zui 用 `resize` 的大小，并限制在 surface 允许的范围内。当前大小为 0（例如窗口最小化）时，surface 没有准备好。有活动动效、排队上传、未提交的变化或未读抽取时，结合 `more` 和 `status` 调度。暂停和脱离期间由窗口事件唤醒。`instances` 和 `draws` 是这一帧画的实例数和绘制调用数。`rects` 是这一帧画过的合并后 damage 区域（设备像素，含调用方的 damage 和 canvas 自己的 damage，例如图片上传完成）。`rects` 有效到下一次 `damage` 或 `frame` 调用。整个 surface 重画、窗口重新显示后的第一帧，或这一帧没有画时，`rects` 是空切片。`clear` 为 true 时，surface 支持预乘合成 alpha，`background` 的 alpha 原样写入，没有画的区域透明。surface 不支持时，zui 按 alpha 1 画 `background`，`clear` 为 false。
 - `picture`：把像素复制到 staging，按每帧上限（2 MiB）分帧上传。同一 key 替换旧图片。内存不足时返回 `error.OutOfMemory`，不保留这张图片。没有空位时不保留图片，也不报错。`rgba8` 且 `levels = 1` 时，zui 在 GPU 上用 `vkCmdBlitImage` 生成 mip。`bc7` 的 mip 由调用方给出。长边超过 1024 的图片放进 1024 类：有多级 mip 时，zui 去掉开头的级别，直到长边不超过 1024；`rgba8` 只有一级时，zui 在 CPU 上把它每次缩小一半，直到长边不超过 1024。每次缩小时，新宽 = max(1, ⌈宽 / 2⌉)，新高 = max(1, ⌈高 / 2⌉)。输出像素 (x, y) 取源列 2x、min(2x + 1, 宽 − 1) 与源行 2y、min(2y + 1, 高 − 1) 的 4 个像素，每个通道取 (和 + 2) / 4 的整数商。奇数宽或高的最后一列或一行因此进入最后一个输出像素，源像素不丢失。`bc7` 的每一级都是整层的方形块数据，边长是图片所在尺寸类的边长，图片在左上角；`bc7` 不计入 2 MiB 上限；长边超过 1024 时，不保留图片。`pictureSize` 和 `pictureUse` 返回存入后的宽和高。
 - `rgba8` 像素是预乘 alpha 的 RGBA8，与彩色 glyph 页相同。
 - `pictureRead`：为一张 `bc7` 图片取一个位置，由 `file.fill` 直接写入 staging 的映射内存，并在同一帧录制复制。设备没有 BC7 或没有空位时返回 false；`fill` 返回 false 时返回 `error.Unavailable`。两种情况都不保留图片。
@@ -324,20 +413,45 @@ pub const HostHeap = struct {
 - `Property.tone`：动效改变组的 `tone`。静止值是 `{ 1, 1 }`。
 - 内存：CPU 上每个实例只保留包围盒、tag、组编号，以及差异比较用的哈希。
 
-## 5. GPU 数据
+## 5. 绘制数据
 
 按设计第 4 节，有以下不同：
 
 - 种类只有 `box`、`shadow`、`mask`、`picture`。字形和路径都是 `mask`。`picture` 的 `fade` 是 4 个 f16，放在 `fill`（上、右）和 `edge_color`（下、左）中，标志位是 4；实例仍然是 64 字节。
 - 纹理放在固定大小的数组块中，每块属于一个类：glyph R8、彩色 glyph RGBA8、路径 R8（每块 4 层），`rgba8` 和 `bc7` 图片各有 128、256、512、1024 四个尺寸类（每块 64、64、16、8 层，带 mip），以及按需分配的独立全分辨率表面槽（`surface_class`）与外部内存导入槽（`external_class`）。一个类的所有块都满时，在空闲的描述符位置创建一个新块；旧块不复制、不改变。块中最后一层释放时（例如 `pictureTrim` 或 `dropPicture` 删除图片），块被释放。最多 64 个块。P0 的调用方只发 `rgba8`。路径默认最多用 2 个块；当空闲描述符槽位大于 8 时自动扩容至最多 16 个块，满足高频矢量路径场景同时保留纹理槽安全余量。
 - 组是变换记录加裁剪记录。组动效写在变换记录的 `motion` 字段。
-- 着色器只读 `uint` 并解包，不需要 16 位存储特性和 descriptor indexing。
+- Vulkan 着色器从 `uint` 解包记录。D3D11 用离线编译的着色器读取同一份实例。
+  两种构建均按功能保留着色器。CA 读取场景记录，使用图层属性或在分块上栅格化。
+  CA 没有运行时 Vulkan 和 DXBC 依赖。
 
 ### 玻璃着色器的来源
 
 `src/shaders/glass.frag` 和 `src/glass.zig` 是第一方代码。液态玻璃的数值参数和行为描述来自 liquid-glass（https://github.com/bilalgursen/liquid-glass ，commit `476bd84c`，MIT，Copyright (c) 2026 Bilal Abdullah Guersen）。这个项目说明它的部分数值来自另外三个 MIT 项目：Glass HQ liquid-glass 0.0.2、Liquid Glass Studio（iyinchao）和 Glisse（0kzh）。zui 没有复制或翻译这些项目的代码。MIT 许可文本在 zui-kit 的 notices 中。
 
-## 6. 测试（`zig build test`，不用 GPU）
+## 6. 构建和测试
+
+在仓库根目录使用 Zig 0.17.1。源码包只含消费模块需要的代码。带 Benchmark 的步骤从仓库运行。
+
+| 步骤 | 范围 |
+| --- | --- |
+| `test` | 所选后端的单元测试和最小特性检查，无需窗口 |
+| `test-contract` | 与 Vulkan 头文件无关的公共逻辑测试 |
+| `test-replay` | 变化区、缓冲轮转、窗口、图像与时限规则 |
+| `test-shaders` | 检查 GLSL、SPIR-V、DXBC 清单与生成工具 |
+| `test-ca` | 模拟 CA 图层、栅格缓存和全绘结果，无 AppKit |
+| `check-native` | 编译 Windows 和 macOS 的 x86_64、aarch64 原生目标 |
+| `check-windows`、`check-macos` | 同时检查原生目标和既有 Vulkan 目标 |
+| `check` | 包含两个桌面编译检查和仓库行数检查，需要 Vulkan 头文件 |
+| `check-package` | 在独立目录编译六种消费者配置 |
+| `test-native`、`bench-native` | 使用与构建选项匹配的桌面宿主。运行时需要窗口环境 |
+
+`check-ios`、`check-ios-simulator`、`check-android`、`check-android-x86_64` 只编译。
+它们分别要求 `ZUI_IOS_LIBC`、`ZUI_IOS_SIMULATOR_LIBC`、`ZUI_ANDROID_LIBC` 和
+`ZUI_ANDROID_X86_64_LIBC`，值为相应的 Zig libc 文件路径。缺少变量时步骤失败。
+iOS 要配置 SDK 头库路径及 `darwin_sdk_dir`。Android 要配置 NDK 的公共和目标头文件目录、
+`crt_dir` 与 `cc_dir`，默认 API 级别为 29。
+
+### 6.1 原有单元测试项目
 
 1. 实例和记录的大小与字段偏移。
 2. 动效：cubic、spring、decay 曲线数值校验；替换动效时值和速度连续。
