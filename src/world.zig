@@ -18,6 +18,7 @@ pub fn vulkan(c: *const Canvas) zui.Vulkan {
         .queue = d.queue,
         .family = d.family,
         .format = gpu.color_format,
+        .indirect = d.indirect,
     };
 }
 

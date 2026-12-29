@@ -200,6 +200,7 @@ pub const Vulkan = struct {
     queue: ?*anyopaque,
     family: u32,
     format: u32,
+    indirect: bool,
 };
 pub const Stage = struct {
     commands: ?*anyopaque,

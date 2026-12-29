@@ -216,6 +216,7 @@ pub const Device = struct {
     memory: vk.VkPhysicalDeviceMemoryProperties,
     present_regions: bool,
     compressed: bool,
+    indirect: bool,
     import_dmabuf: bool = false,
     import_win32: bool = false,
     import_metal: bool = false,
@@ -451,6 +452,7 @@ pub const Device = struct {
             .memory = undefined,
             .present_regions = regions,
             .compressed = offered.textureCompressionBC != 0,
+            .indirect = offered.multiDrawIndirect & offered.drawIndirectFirstInstance != 0,
             .import_dmabuf = can_dmabuf,
             .import_win32 = can_win32,
             .import_metal = can_metal,
@@ -636,6 +638,8 @@ fn createDevice(
 ) !vk.VkDevice {
     const features = vk.VkPhysicalDeviceFeatures{
         .textureCompressionBC = offered.textureCompressionBC,
+        .multiDrawIndirect = offered.multiDrawIndirect,
+        .drawIndirectFirstInstance = offered.drawIndirectFirstInstance,
     };
     const priority: f32 = 1;
     const queue_info = vk.VkDeviceQueueCreateInfo{
