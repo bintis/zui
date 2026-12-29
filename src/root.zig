@@ -246,6 +246,7 @@ test {
     _ = @import("backends/ca/pixels.zig");
     _ = @import("backends/ca/resources.zig");
     _ = @import("backends/ca/pool.zig");
+    _ = @import("backends/ca/tree.zig");
     _ = @import("motion.zig");
     _ = @import("path.zig");
     _ = @import("glass.zig");

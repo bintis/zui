@@ -59,6 +59,10 @@ pub const Diagnostics = struct {
     cache_hits: u32 = 0,
     text_rasters: u32 = 0,
     new_surfaces: u32 = 0,
+    active_layers: usize = 0,
+    rebuilt_layers: u32 = 0,
+    surface_bytes: u64 = 0,
+    surface_peak: u64 = 0,
     presented: bool = false,
     fallback: Fallback = .none,
 };
