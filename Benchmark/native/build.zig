@@ -51,6 +51,9 @@ pub fn build(b: *Build) void {
         @panic("Wayland or native D3D11 required");
     }
     options.addOption(bool, "present_time", timing);
+    const gpu = b.option(bool, "gpu-samples", "Pair timestamps with their frames") orelse false;
+    if (gpu and native and os == .macos) @panic("GPU queries unavailable for CA");
+    options.addOption(bool, "gpu_samples", gpu);
     app.addOptions("options", options);
     if (!native or os == .linux) {
         const vk = b.addTranslateC(.{
@@ -62,7 +65,7 @@ pub fn build(b: *Build) void {
         if (env.get("ZUI_VULKAN_INCLUDE")) |inc| vk.addIncludePath(.{ .cwd_relative = inc });
         const types = vk.createModule();
         zui.addImport("vulkan", types);
-        if (witness) app.addImport("vulkan", types);
+        if (witness or gpu) app.addImport("vulkan", types);
     } else {
         zui.addOptions("vulkan_backend.zig", b.addOptions());
     }

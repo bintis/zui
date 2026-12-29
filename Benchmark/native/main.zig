@@ -54,6 +54,7 @@ const Mode = enum {
     pause,
     signals,
     timeline,
+    gpu,
     stages,
     residency,
     domain,
@@ -439,6 +440,10 @@ fn run(out: Output, cfg: Config) !void {
             return error.DiagnosticsDisabled;
         },
         .stages => return @import("stages.zig").run(&probe, cfg),
+        .gpu => {
+            if (!options.gpu_samples) return error.DiagnosticsDisabled;
+            return @import("gpu_samples.zig").run(&probe, cfg, clock, dxgi);
+        },
         .timeline => {
             if (options.present_time) {
                 if (dxgi) return @import("dxgi_stats.zig").run(&probe, cfg, clock);
@@ -543,6 +548,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test {
+    _ = @import("gpu_samples.zig");
     _ = @import("dxgi_stats.zig");
     _ = @import("transfer.zig");
     _ = capture;

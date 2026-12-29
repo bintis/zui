@@ -39,6 +39,7 @@ use `ZUI_VULKAN_INCLUDE`. A real macOS window needs the SDK and a GUI session.
 | keyed | D3D11 mutex contention, handoff, producer reuse and rejected imports |
 | iosurface | CA owner subtree, padded BGRA and RGBA, release, bad imports and reattachment |
 | timeline | Wayland presentation feedback or D3D11 frame statistics |
+| gpu | Independent timestamp pairs with frame and slot identity |
 | residency | Linux host allocator diagnostics |
 
 Use `-Dtrace=true` for per-frame work records. The `logic` step builds the CPU replay executable.
@@ -54,6 +55,15 @@ submission number, fallback, redraw, changed, copied and present areas, scroll r
 layer counts and surface residency. Join by scene, round and tick within a run. CPU transaction
 duration in the CA present column gives no timing information about GPU completion or display.
 Keep both trace and output inspection disabled for timing runs.
+
+The public `gpuTime()` sums completed queries since the last call. It can return zero or combine
+several submissions. To inspect individual frames separately use `-Dgpu-samples=true` on Vulkan or
+D3D11 and run `gpu` with a moving scene, seconds and input rate. This reads prior timestamp pairs
+at the next scheduled input and once after the round. Vulkan requires a completed fence. D3D11
+uses GetData without flushing. Each row includes the public aggregate, retries, generation, slot,
+status, raw tick pair, period in nanoseconds, duration and observation start. Only `ready` rows
+have a usable duration. Keep missing samples and retries in the results. Extra reads cost time,
+so exclude these runs from CPU and end-to-end release comparisons.
 
 For presentation diagnostics build with `-Dpresent-time=true` and select a moving scene.
 On Windows also use `-Dnative-renderer=true` and keep the window visible.
