@@ -67,6 +67,7 @@ pub const Session = struct {
     submitted: u64 = 0,
     options: Optimizations = .{},
     metrics: Diagnostics = .{},
+    clear: zui.Color = @splat(0),
 
     pub fn paused(self: *const Session, size: zui.Size) bool {
         return !self.visible or size.width == 0 or size.height == 0 or

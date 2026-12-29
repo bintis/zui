@@ -313,6 +313,7 @@ pub fn aim(
 }
 
 pub fn sweep(c: *Canvas, to: *const Image, s: Sweep) !void {
+    c.target.session.metrics.blur_passes += 1;
     const buffer = try c.target.commands();
     const d = &c.target.device.d;
     const half = @Vector(2, f32){ @floatFromInt(to.width), @floatFromInt(to.height) } /

@@ -339,7 +339,28 @@ pub fn drawPane(c: *Canvas, pass: canvas.Pass, s: *const model.Scene, at: u16) !
         if (try findStore(c, pass.scene, at)) |found| {
             layer = found.layer;
             b = within(c, pass.origin, pass.view, corners, e.padPixels(c.size.scale));
-            try takeBackdrop(c, pass, layer, found.down, &e, b);
+            const area = targets.boxOf(pass.area);
+            const screen = zui.Region.edges(b);
+            const complete = area.overlap(screen).area() == screen.area();
+            const visible_here = pass.target == &t.canvas and complete;
+            const reuse = visible_here and t.session.options.glass;
+            const key = if (reuse) @import("../../backdrop.zig").key(&c.scenes, .{
+                .size = c.size,
+                .clear = t.session.clear,
+                .generation = t.session.generation,
+                .scene = pass.scene,
+                .node = at,
+                .edge = clip,
+                .bounds = b,
+                .down = found.down,
+            }) else 0;
+            if (key != 0 and layer.key == key) {
+                t.session.metrics.cache_hits += 1;
+            } else {
+                layer.key = 0;
+                try takeBackdrop(c, pass, layer, found.down, &e, b);
+                layer.key = key;
+            }
         } else e.glass = e.glass.flat();
     }
     var size = [2]f32{ @floatFromInt(b[2] - b[0]), @floatFromInt(b[3] - b[1]) };

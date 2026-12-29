@@ -1047,6 +1047,7 @@ pub const Canvas = struct {
         try scrolling.update(c, shown);
         t.laps.end(.layers);
         const clear = cleared(t.blended, background);
+        t.session.clear = clear;
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
         for (areas, rects) |area, rect| {
             const buffer = try t.draw(&t.canvas, clear, area);

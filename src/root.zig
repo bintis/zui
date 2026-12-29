@@ -247,6 +247,7 @@ test {
     _ = @import("frame_view.zig");
     _ = @import("ring.zig");
     _ = @import("scroll.zig");
+    _ = @import("backdrop.zig");
     _ = resources;
     _ = frame;
     _ = @import("textures.zig");
