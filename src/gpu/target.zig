@@ -258,8 +258,6 @@ pub const Retired = union(enum) {
     image: Image,
     buffer: Buffer,
     set: vk.VkDescriptorSet,
-    swapchain: vk.VkSwapchainKHR,
-    semaphore: vk.VkSemaphore,
 };
 
 pub const Mark = struct { slot: usize, round: u32 };
@@ -347,6 +345,7 @@ pub const Target = struct {
     height: u32,
     surface: vk.VkSurfaceKHR = null,
     swapchain: vk.VkSwapchainKHR = null,
+    presentation_queue: @import("present_queue.zig").Queue = .{},
     stale: bool = true,
     frames: []Image = &.{},
     finished: []vk.VkSemaphore = &.{},
@@ -433,6 +432,7 @@ pub const Target = struct {
         const device = self.device;
         self.settle();
         for (&self.slots) |*slot| self.release(slot);
+        self.presentation_queue.close(device);
         for (self.finished) |semaphore| device.d.vkDestroySemaphore(device.handle, semaphore, null);
         self.destroyFrames();
         device.d.vkDestroySwapchainKHR(device.handle, self.swapchain, null);
@@ -565,6 +565,7 @@ pub const Target = struct {
             const free = slot.lent == 0 and self.spent(slot, keep, forever);
             if (free) slot.staging.destroy(self.device);
         }
+        self.presentation_queue.collect(self);
         if (whole and !self.recording) self.overrun.buffer.destroy(self.device);
         return whole;
     }
@@ -575,8 +576,6 @@ pub const Target = struct {
     }
 
     pub fn destroy(self: *Target, item: Retired) void {
-        const d = &self.device.d;
-        const handle = self.device.handle;
         switch (item) {
             inline .image, .buffer => |object| {
                 var owned = object;
@@ -584,8 +583,6 @@ pub const Target = struct {
                 if (comptime @TypeOf(object) == Image) self.vacate(object);
             },
             .set => |set| self.device.pipelines.?.free(set),
-            .swapchain => |chain| d.vkDestroySwapchainKHR(handle, chain, null),
-            .semaphore => |semaphore| d.vkDestroySemaphore(handle, semaphore, null),
         }
     }
 
@@ -689,6 +686,7 @@ pub const Target = struct {
         slot.round +%= 1;
         self.slot = next;
         self.release(slot);
+        if (self.presentation_queue.old.items.len != 0) self.presentation_queue.collect(self);
         self.collect(self.slot);
         const staging = &slot.staging;
         if (lent == 0 and self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
@@ -905,7 +903,7 @@ pub const Target = struct {
             self.canvas = made;
             self.whole = true;
         }
-        if (self.current != null) return true;
+        if (self.current) |i| return self.presentation_queue.reuse(self.device, i);
         _ = try self.commands();
         const device = self.device;
         const slot = &self.slots[self.slot];
@@ -935,6 +933,8 @@ pub const Target = struct {
             if (!self.history.valid(index)) {
                 self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
             }
+            if (slot.image_ns != 0) self.presentation_queue.acquired(self.mark());
+            if (!try self.presentation_queue.reuse(device, index)) return false;
             if (!self.changed()) try self.fill(index);
             return true;
         }
@@ -1051,12 +1051,14 @@ pub const Target = struct {
             .clipped = @intFromBool(!preserve),
             .oldSwapchain = old,
         };
-        try self.hold(self.finished.len + 1);
+        try self.presentation_queue.reserve(self);
         var swapchain: vk.VkSwapchainKHR = null;
-        try check(d.vkCreateSwapchainKHR(device.handle, &info, null, &swapchain));
-        if (old != null) self.retire(.{ .swapchain = old });
-        for (self.finished) |semaphore| self.retire(.{ .semaphore = semaphore });
+        const made = d.vkCreateSwapchainKHR(device.handle, &info, null, &swapchain);
+        self.presentation_queue.retire(self);
         self.destroyFrames();
+        self.history.count = 0;
+        if (made == vk.VK_ERROR_SURFACE_LOST_KHR) self.session.detached = true;
+        try check(made);
         self.swapchain = swapchain;
         var count: u32 = 0;
         try check(d.vkGetSwapchainImagesKHR(device.handle, swapchain, &count, null));
@@ -1079,6 +1081,7 @@ pub const Target = struct {
         }
         const w = @min(self.width, extent.width);
         const h = @min(self.height, extent.height);
+        try self.presentation_queue.start(device, count);
         self.history.reset(count, w, h);
         self.actual_mailbox = mode == mailbox;
         self.session.generation +%= 1;
@@ -1372,7 +1375,7 @@ pub const Target = struct {
         const m = &self.session.metrics;
         m.changed_pixels = presentation.area(changes);
         m.present_pixels = common.pixels(hints, size.width, size.height);
-        const result = device.d.vkQueuePresentKHR(device.queue, &info);
+        const result = self.presentation_queue.offer(device, index, info);
         if (result != vk.VK_SUCCESS and result != vk.VK_SUBOPTIMAL_KHR) {
             self.stale = true;
             self.session.detached = result == vk.VK_ERROR_SURFACE_LOST_KHR;

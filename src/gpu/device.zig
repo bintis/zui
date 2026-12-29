@@ -51,6 +51,7 @@ pub const ExportCalls = struct {
     vkGetImageSubresourceLayout: Pfn("GetImageSubresourceLayout"),
 };
 const maintenance1 = "VK_KHR_swapchain_maintenance1";
+const maintenance_ext = "VK_EXT_swapchain_maintenance1";
 const exports = [_][:0]const u8{
     "VK_EXT_image_drm_format_modifier",
     "VK_EXT_external_memory_dma_buf",
@@ -304,12 +305,12 @@ pub const Device = struct {
         var instance_names: [8][*c]const u8 = undefined;
         var instance_count = system.instance_extensions.len - @intFromBool(!enumerated);
         @memcpy(instance_names[0..instance_count], system.instance_extensions[0..instance_count]);
-        const counts = [2][:0]const u8{
-            "VK_KHR_get_surface_capabilities2",
-            "VK_KHR_surface_maintenance1",
-        };
-        const surface_maintained = has(offer, counts[0]) and has(offer, counts[1]);
-        if (surface_maintained) for (counts) |name| {
+        const query_name = "VK_KHR_get_surface_capabilities2";
+        const surface_khr = "VK_KHR_surface_maintenance1";
+        const surface_ext = "VK_EXT_surface_maintenance1";
+        const queries = has(offer, query_name);
+        if (queries) for ([_][:0]const u8{ query_name, surface_khr, surface_ext }) |name| {
+            if (!has(offer, name)) continue;
             instance_names[instance_count] = name;
             instance_count += 1;
         };
@@ -370,7 +371,12 @@ pub const Device = struct {
 
         const known = available[0..available_count];
         const regions = presentRegions(known, system.android);
-        const swapchain_maintained = surface_maintained and has(known, maintenance1);
+        const khr = has(offer, surface_khr) and has(known, maintenance1);
+        const ext = has(offer, surface_ext) and has(known, maintenance_ext);
+        const capability = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
+        const supports = get(instance, "vkGetPhysicalDeviceFeatures2");
+        const swapchain_maintained = queries and (khr or ext) and capability != null and
+            presentFences(physical, supports);
         const exportable = for (exports) |name| {
             if (!has(known, name)) break false;
         } else true;
@@ -387,12 +393,14 @@ pub const Device = struct {
             "VK_KHR_incremental_present",
             "VK_KHR_portability_subset",
             "VK_EXT_calibrated_timestamps",
-            maintenance1,
         };
         for (optional) |name| {
             if (!has(known, name)) continue;
-            if (!swapchain_maintained and std.mem.eql(u8, name, maintenance1)) continue;
             extensions[extension_count] = name;
+            extension_count += 1;
+        }
+        if (swapchain_maintained) {
+            extensions[extension_count] = if (khr) maintenance1 else maintenance_ext;
             extension_count += 1;
         }
         if (exportable) {
@@ -432,7 +440,6 @@ pub const Device = struct {
         }
         var offered: vk.VkPhysicalDeviceFeatures = undefined;
         i.vkGetPhysicalDeviceFeatures(physical, &offered);
-        const capabilities_call = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
         const handle = try createDevice(
             &i,
             physical,
@@ -484,7 +491,7 @@ pub const Device = struct {
                 @ptrCast(i.vkGetDeviceProcAddr(handle, "vkGetCalibratedTimestampsEXT"))
             else
                 null,
-            .capabilities = if (swapchain_maintained) @ptrCast(capabilities_call) else null,
+            .capabilities = if (swapchain_maintained) @ptrCast(capability) else null,
             .exporting = if (exportable) export_calls else null,
             .i = i,
             .s = s,
@@ -643,6 +650,19 @@ fn deviceCall(lookup: DeviceLookup, name: [:0]const u8) vk.PFN_vkVoidFunction {
         return lookup.get(lookup.handle, call.ptr);
     }
     return lookup.get(lookup.handle, name.ptr);
+}
+
+fn presentFences(physical: vk.VkPhysicalDevice, supports: vk.PFN_vkVoidFunction) bool {
+    const read: Pfn("GetPhysicalDeviceFeatures2") = @ptrCast(supports orelse return false);
+    var maintained = vk.VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR{
+        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+    };
+    var info = vk.VkPhysicalDeviceFeatures2{
+        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &maintained,
+    };
+    read(physical, &info);
+    return maintained.swapchainMaintenance1 != 0;
 }
 
 fn createDevice(
