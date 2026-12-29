@@ -59,6 +59,8 @@ pub fn build(b: *Build) void {
         const types = vk.createModule();
         zui.addImport("vulkan", types);
         if (witness) app.addImport("vulkan", types);
+    } else {
+        zui.addOptions("vulkan_backend.zig", b.addOptions());
     }
     if (os == .windows) app.linkSystemLibrary("d3d11", .{});
     if (os == .linux) {

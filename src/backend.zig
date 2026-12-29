@@ -10,7 +10,7 @@ pub const selected = select(builtin.target, options.renderer) orelse
     @compileError("The selected ZUI backend is unavailable for this target");
 
 pub const renderer = switch (selected) {
-    .vulkan => @import("backends/vulkan/root.zig"),
+    .vulkan => @import("vulkan_backend.zig").renderer,
     .d3d11 => @import("backends/d3d11/root.zig"),
     .ca => @compileError("Core Animation is under construction"),
 };

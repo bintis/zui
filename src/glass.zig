@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const zui = @import("root.zig");
-const gpu = @import("backends/vulkan/glass.zig");
+const gpu = @import("vulkan_backend.zig").glass;
 
 pub const Stores = gpu.Stores;
 pub const composite = gpu.composite;

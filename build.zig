@@ -131,6 +131,9 @@ fn configure(
     opts.addOption(bool, "logic", logic);
     opts.addOption([]const u8, "renderer", @tagName(backend));
     zui.addOptions("backend_options.zig", opts);
+    if (logic or backend == .d3d11 or backend == .ca) {
+        zui.addOptions("vulkan_backend.zig", b.addOptions());
+    }
 }
 
 fn desktop(
