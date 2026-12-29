@@ -216,3 +216,72 @@ test "shared device generation, seat release, detach and loss are observable" {
         try expect(!other.frame(4, black).more);
     }
 }
+
+test "ready events identify only current references across windows and seat reuse" {
+    const Watch = struct {
+        windows: [3]*Canvas,
+        ready: [3]u4 = @splat(15),
+        removed: [3]u4 = @splat(15),
+
+        fn observe(ptr: *anyopaque, event: zui.PictureEvent) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const refs = if (event.kind == .ready) &self.ready else &self.removed;
+            for (self.windows, refs) |c, *bits| bits.* = event.scenes(c);
+        }
+    };
+    const a = try types.Atlas.open(mem, win.display);
+    defer a.close();
+    const c = try Canvas.openShared(mem, a, win, size, .{});
+    defer c.close();
+    const other = try Canvas.open(mem, win, size);
+    defer other.close();
+    var peer: ?*Canvas = try Canvas.openShared(mem, a, win, size, .{});
+    defer if (peer) |window| window.close();
+    var watch = Watch{ .windows = .{ c, peer.?, other } };
+    a.setPictureListener(.{ .context = &watch, .notify = Watch.observe });
+    defer a.setPictureListener(null);
+    const key = "live";
+    const input = zui.Pixels{
+        .format = .rgba8,
+        .width = 1,
+        .height = 1,
+        .bytes = &.{ 62, 43, 27, 255 },
+    };
+    try a.picture("preload", input);
+    try expect(c.pictureUse("preload") != null);
+    try equal([3]u4{ 0, 0, 0 }, watch.ready);
+    try other.picture(key, input);
+    try a.picture(key, input);
+    for ([_]*zui.Scene{ c.scene(0), c.scene(3), peer.?.scene(1), other.scene(2) }) |s| {
+        s.begin();
+        s.item(1, .{ .picture = .{ .key = key, .rect = partial } });
+        s.end();
+    }
+    try expect(c.pictureUse(key) != null);
+    try equal([3]u4{ 9, 2, 0 }, watch.ready);
+    c.scene(0).begin();
+    c.scene(0).end();
+    try a.picture(key, input);
+    try equal([3]u4{ 8, 2, 0 }, watch.removed);
+    try expect(c.pictureUse(key) != null);
+    try equal(watch.removed, watch.ready);
+    peer.?.close();
+    peer = null;
+    peer = try Canvas.openShared(mem, a, win, size, .{});
+    watch.windows[1] = peer.?;
+    try equal(1, peer.?.seat);
+    if (zui.features.active.surfaces) {
+        try c.updateStream(key, input);
+        try equal([3]u4{ 8, 0, 0 }, watch.removed);
+        try expect(c.pictureUse(key) != null);
+        try equal(watch.removed, watch.ready);
+    }
+    if (zui.features.active.external_import) {
+        watch.ready = @splat(15);
+        _ = try a.textures.attachExternal(key, 12, 13);
+        try equal([3]u4{ 8, 0, 0 }, watch.ready);
+    }
+    c.dropPicture(key);
+    try equal([3]u4{ 8, 0, 0 }, watch.removed);
+    try expect(@sizeOf(tex.Picture) <= 112);
+}

@@ -18,6 +18,15 @@ pub const Event = struct {
     key: []const u8,
     version: u64,
     size: [2]u32,
+    references: u32 = 0,
+    source: ?*const anyopaque = null,
+
+    pub fn scenes(event: Event, canvas: anytype) u4 {
+        const registry: *const anyopaque = &canvas.atlas.textures;
+        if (registry != event.source) return 0;
+        const first = @as(u5, canvas.seat) * tex.canvas_scenes;
+        return @truncate(event.references >> first);
+    }
 };
 
 pub const Listener = struct {

@@ -73,6 +73,7 @@ pub const Picture = struct {
     version: u64 = 0,
     used: u64 = 0,
     seen: [scene_ids]u16 = @splat(0),
+    references: u32 = 0,
     home: u32 = 0,
 };
 
@@ -178,6 +179,23 @@ pub const Textures = struct {
         return t.serial;
     }
 
+    fn referenced(t: *const Textures, p: *const Picture) u32 {
+        var left = p.references;
+        var mask: u32 = 0;
+        while (left != 0) : (left &= left - 1) {
+            const index: u5 = @intCast(@ctz(left));
+            if (p.seen[index] == stamp(t.builds[index])) mask |= @as(u32, 1) << index;
+        }
+        return mask;
+    }
+
+    fn inherit(t: *const Textures, next: *Picture, old: ?Picture) void {
+        if (t.listener == null) return;
+        const p = old orelse return;
+        next.references = t.referenced(&p);
+        next.seen = p.seen;
+    }
+
     fn notify(
         t: *const Textures,
         key: []const u8,
@@ -190,6 +208,8 @@ pub const Textures = struct {
             .key = key,
             .version = p.version,
             .size = .{ p.width, p.height },
+            .references = t.referenced(p),
+            .source = t,
         });
     }
 
@@ -217,6 +237,7 @@ pub const Textures = struct {
     pub fn picture(t: *Textures, key: []const u8, scene: u5) ?Picture {
         const p = t.pictures.getPtr(key) orelse return null;
         p.seen[scene] = stamp(t.builds[scene]);
+        p.references |= @as(u32, 1) << scene;
         t.slots[p.texture].seen[scene] = t.builds[scene];
         t.slots[p.texture].used = t.frame;
         p.used = t.frame;
@@ -334,7 +355,11 @@ pub const Textures = struct {
         const entry = t.pictures.getEntry(key) orelse return null;
         const owned = entry.key_ptr.*;
         if (t.limits != null) {
-            entry.value_ptr.seen[t.building] = stamp(t.builds[t.building]);
+            const current = stamp(t.builds[t.building]);
+            if (entry.value_ptr.seen[t.building] != current) {
+                entry.value_ptr.references &= ~(@as(u32, 1) << t.building);
+                entry.value_ptr.seen[t.building] = current;
+            }
             t.hold(entry.value_ptr.texture, t.building);
         }
         const at = for (t.uploads.items, 0..) |u, index| {
@@ -410,11 +435,14 @@ pub const Textures = struct {
     }
 
     pub fn holdPicture(t: *Textures, texture: u8, layer: u16, scene: u5) void {
-        if (t.limits == null) return;
+        if (t.limits == null and t.listener == null) return;
         t.hold(texture, scene);
         var all = t.pictures.valueIterator();
         while (all.next()) |p| {
-            if (p.texture == texture and p.layer == layer) p.seen[scene] = stamp(t.builds[scene]);
+            if (p.texture != texture or p.layer != layer) continue;
+            p.seen[scene] = stamp(t.builds[scene]);
+            p.references |= @as(u32, 1) << scene;
+            break;
         }
     }
 
@@ -622,8 +650,8 @@ pub const Textures = struct {
     pub fn store(t: *Textures, key: []const u8, pixels: zui.Pixels, compressed: bool) !void {
         var kept = false;
         defer if (pixels.owner) |owner| if (!kept) owner.free(@constCast(pixels.bytes));
-        const was: ?Picture = if (t.limits != null) t.pictures.get(key) else null;
-        t.drop(key);
+        const previous = t.remove(key);
+        const was = if (t.limits != null or t.listener != null) previous else null;
         if (pixels.width == 0 or pixels.height == 0 or pixels.levels > 32) return;
         const area = @as(u64, pixels.width) * pixels.height;
         if (area > std.math.maxInt(u32) / 4) return;
@@ -697,9 +725,9 @@ pub const Textures = struct {
         if (size[0] == 0 or size[1] == 0) return null;
         const class = t.classOf(.bc7, true, at);
         if (levels == 0 or levels > chunk(class).levels) return null;
-        t.drop(key);
+        const previous = t.remove(key);
         if (!t.roomy(class)) if (t.oldest(class, pinned_rank)) |left| t.drop(left);
-        return t.enter(key, class, size, levels, null);
+        return t.enter(key, class, size, levels, if (t.listener != null) previous else null);
     }
 
     fn classOf(t: *const Textures, format: zui.Format, mips: bool, size: usize) u8 {
@@ -740,6 +768,7 @@ pub const Textures = struct {
                 to.* = @max(to.*, lately(build, past) orelse 0);
             }
         }
+        t.inherit(&entry, was);
         entry.seen[t.building] = stamp(t.builds[t.building]);
         t.hold(place.texture, t.building);
         try t.pictures.put(t.gpa, owned, entry);
@@ -843,7 +872,7 @@ pub const Textures = struct {
         const owned = try t.gpa.dupe(u8, key);
         errdefer t.gpa.free(owned);
         if (!t.pictures.contains(key)) try t.pictures.ensureUnusedCapacity(t.gpa, 1);
-        t.drop(key);
+        const previous = t.remove(key);
         const layers: u16 = if (opts.streaming and opts.double_buffered) 2 else 1;
         const slot = &t.slots[idx];
         slot.class = surface_class;
@@ -865,6 +894,7 @@ pub const Textures = struct {
             .tex_h = pixels.height,
             .levels = 1,
         });
+        if (t.listener != null) t.inherit(t.pictures.getPtr(owned).?, previous);
         return owned;
     }
 
@@ -875,7 +905,7 @@ pub const Textures = struct {
         const owned = try t.gpa.dupe(u8, key);
         errdefer t.gpa.free(owned);
         if (!t.pictures.contains(key)) try t.pictures.ensureUnusedCapacity(t.gpa, 1);
-        t.drop(key);
+        const previous = t.remove(key);
         t.slots[idx].class = external_class;
         t.slots[idx].layers = 1;
         t.slots[idx].count = 1;
@@ -897,13 +927,18 @@ pub const Textures = struct {
             .levels = 1,
             .version = t.nextVersion(),
         });
+        if (t.listener != null) t.inherit(t.pictures.getPtr(owned).?, previous);
         t.published +%= 1;
         t.publish(owned);
         return idx;
     }
 
     pub fn drop(t: *Textures, key: []const u8) void {
-        const entry = t.pictures.fetchRemove(key) orelse return;
+        _ = t.remove(key);
+    }
+
+    fn remove(t: *Textures, key: []const u8) ?Picture {
+        const entry = t.pictures.fetchRemove(key) orelse return null;
         const class = t.slots[entry.value.texture].class;
         if (class == surface_class or class == external_class) {
             t.clear(entry.value.texture);
@@ -912,6 +947,7 @@ pub const Textures = struct {
         }
         t.notify(entry.key, &entry.value, .dropped);
         t.gpa.free(entry.key);
+        return entry.value;
     }
 
     pub fn trim(t: *Textures, limit_bytes: u64) void {

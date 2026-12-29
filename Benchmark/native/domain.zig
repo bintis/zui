@@ -12,6 +12,7 @@ const color = [4]u8;
 const black = zui.Color{ 0, 0, 0, 1 };
 const live = @hasDecl(zui.Atlas, "setPictureListener") and @hasDecl(zui, "PictureEvent");
 const event_type = if (live) zui.PictureEvent else void;
+const targeted = live and @hasDecl(event_type, "scenes");
 const versioned = @hasDecl(zui.Atlas, "pictureInfo");
 const status = @hasDecl(cv_type, "status");
 const prepare = @hasDecl(cv_type, "prepare");
@@ -23,6 +24,8 @@ const Listener = struct {
     last: u64 = 0,
     drops: u32 = 0,
     repeated: u32 = 0,
+    windows: ?[3]*cv_type = null,
+    mismatch: bool = false,
 
     fn notify(context: *anyopaque, value: event_type) void {
         if (!live) return;
@@ -31,6 +34,12 @@ const Listener = struct {
         switch (value.kind) {
             .ready => {
                 if (value.version <= self.last) self.repeated += 1;
+                if (targeted) if (self.windows) |windows| {
+                    const expected: u4 = if (self.notified == 0) 0 else 2;
+                    if (value.scenes(windows[0]) != expected) self.mismatch = true;
+                    if (value.scenes(windows[1]) != expected) self.mismatch = true;
+                    if (value.scenes(windows[2]) != 0) self.mismatch = true;
+                };
                 self.notified += 1;
                 self.last = value.version;
             },
@@ -205,6 +214,8 @@ pub fn run(probe: anytype, cfg: anytype) !void {
     defer std.heap.c_allocator.free(peer.snapshot);
     _ = try peer.host.canvas.tapped();
     try ready(&peer);
+    listener.windows = .{ cv, peer.host.canvas, blank };
+    defer listener.windows = null;
     var previous: u64 = 0;
     const count = @max(cfg.frames, 18);
     for (0..count) |idx| {
@@ -224,6 +235,9 @@ pub fn run(probe: anytype, cfg: anytype) !void {
         const quiet = blank.frame(ns + 10_000_000 * (idx + 1), black);
         if (quiet.drawn or quiet.more) return error.UnrelatedChange;
     }
+    if (listener.mismatch) return error.UnrelatedNotification;
+    if (targeted) try out.send("scenes,{d},2,2,0", .{count - 1});
+    listener.windows = null;
     second.close();
     open = false;
     try finish(probe, &listener, count, previous);
