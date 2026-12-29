@@ -233,6 +233,7 @@ pub const sample = @import("motion.zig").sample;
 pub const Canvas = @import("canvas.zig").Canvas;
 pub const Atlas = @import("atlas.zig").Atlas;
 pub const HostHeap = @import("gpu/device.zig").HostHeap;
+pub const Trace = @import("gpu/device.zig").Trace;
 pub const pipeline_cache = @import("gpu/pipeline_cache.zig");
 
 test {

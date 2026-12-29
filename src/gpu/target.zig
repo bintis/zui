@@ -262,6 +262,9 @@ const Slot = struct {
     vacant: vk.VkFence = null,
     asked: bool = false,
     vacancy: [2]bool = .{ true, true },
+    image: ?u32 = null,
+    waits: bool = false,
+    taken: u64 = 0,
     behind: bool = false,
     staging: Buffer = .{},
     lent: usize = 0,
@@ -948,8 +951,8 @@ pub const Target = struct {
 
     fn take(self: *Target, slot: *Slot) !bool {
         const device = self.device;
-        const reset = try self.signaled(&slot.vacant, &slot.asked, 0);
-        const vacant = if (reset) slot.vacant else null;
+        const watched = gpu.Trace.on and try self.signaled(&slot.vacant, &slot.asked, 0);
+        const vacant = if (watched) slot.vacant else null;
         var index: u32 = 0;
         const acquire = device.d.vkAcquireNextImageKHR;
         const ready = slot.acquired;
@@ -965,8 +968,8 @@ pub const Target = struct {
         self.current, self.filled = .{ index, false };
         self.await_image = slot.acquired;
         slot.image_ns = self.frames[index].presented_ns;
-        slot.asked = true;
-        slot.vacancy[0] = self.signaled(&slot.vacant, &slot.asked, 0) catch false;
+        slot.asked = slot.asked or watched;
+        if (watched) slot.vacancy[0] = self.signaled(&slot.vacant, &slot.asked, 0) catch false;
         self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
         return true;
     }
@@ -1207,9 +1210,9 @@ pub const Target = struct {
             .pSignalSemaphores = signal,
         };
         slot.fed = slot.staging.used;
-        slot.vacancy[1] = self.signaled(&slot.vacant, &slot.asked, 0) catch false;
         const other = &self.slots[(self.slot + 1) % self.slots.len];
         slot.behind = !(self.idle(other, 0) catch false);
+        if (gpu.Trace.on) self.watch(slot);
         self.laps.end(.draw);
         slot.sent_ns = clock();
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
@@ -1217,6 +1220,12 @@ pub const Target = struct {
         self.await_image = null;
         self.filled = self.filled or shown;
         slot.pending = true;
+    }
+
+    fn watch(self: *Target, slot: *Slot) void {
+        slot.vacancy[1] = self.signaled(&slot.vacant, &slot.asked, 0) catch false;
+        slot.image, slot.waits = .{ self.current, self.await_image != null };
+        slot.taken = gpu.Trace.taken.swap(0, .monotonic) >> 10;
     }
 
     fn collect(self: *Target, index: usize) void {
@@ -1238,11 +1247,14 @@ pub const Target = struct {
         if (ended_us <= behind_us and ended_us - began_us <= late_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
             "{d} px, {d} KiB in, its image presented before at {d} ns, shown as {d} rects, " ++
-            "its image free at the acquire {} and at the send {}, sent behind an own job {}";
+            "sent behind an own job {}";
         const kib = slot.fed >> 10;
-        const work = .{ slot.passes, slot.texels, kib, slot.image_ns, slot.rects };
-        const held = .{ slot.vacancy[0], slot.vacancy[1], slot.behind };
-        log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work ++ held);
+        const work = .{ slot.passes, slot.texels, kib, slot.image_ns, slot.rects, slot.behind };
+        log.info(line, .{ slot.sent_ns, began_us, ended_us } ++ work);
+        if (!gpu.Trace.on) return;
+        const more = "its image {?d}: free at the acquire {} and at the send {}, the submit waits " ++
+            "for it {}, {d} KiB of GPU memory taken since the send before";
+        log.info(more, .{ slot.image, slot.vacancy[0], slot.vacancy[1], slot.waits, slot.taken });
     }
 
     pub fn elapsed(self: *Target) u64 {

@@ -153,6 +153,11 @@ pub const HostHeap = struct {
     }
 };
 
+pub const Trace = struct {
+    pub var on = false;
+    pub var taken: std.atomic.Value(u64) = .init(0);
+};
+
 const Scope = vk.VkSystemAllocationScope;
 const narrow = @alignOf(std.c.max_align_t);
 const host_calls: vk.VkAllocationCallbacks = .{
@@ -518,6 +523,7 @@ pub const Device = struct {
         const from_ns = clock();
         try check(self.d.vkAllocateMemory(self.handle, &info, null, &memory));
         const took_us = (clock() - from_ns) / std.time.ns_per_us;
+        if (Trace.on) _ = Trace.taken.fetchAdd(needs.size, .monotonic);
         const line = "gpu memory of {d} KiB taken at {d} ns in {d} us";
         log.info(line, .{ needs.size >> 10, from_ns, took_us });
         return memory;
