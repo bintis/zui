@@ -153,6 +153,7 @@ pub const Canvas = struct {
     glass: glass.Stores = .{},
     world: ?zui.World = null,
     pub const vulkan = worlds.vulkan;
+    pub const showWorld = worlds.show;
 
     pub fn open(gpa: Allocator, surface: zui.Surface, size: zui.Size) zui.Error!*Canvas {
         const atlas = try Atlas.openOwned(gpa, surface.display);

@@ -357,6 +357,7 @@ pub const Target = struct {
     blended: bool = false,
     mailbox: bool = false,
     images: u32 = 0,
+    spare: u32 = 0,
     modal: bool = false,
     lean: bool = true,
     now_ns: u64 = 0,
@@ -1072,6 +1073,7 @@ pub const Target = struct {
             if (answer == vk.VK_SUCCESS) least = surface_limits.surfaceCapabilities.minImageCount;
         }
         var wanted = @max(self.images, least);
+        if (mode == mailbox) wanted += self.spare;
         if (limits.maxImageCount != 0) wanted = @min(wanted, limits.maxImageCount);
         const chosen = vk.VkSwapchainPresentModesCreateInfoKHR{
             .sType = vk.VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR,
@@ -1511,6 +1513,7 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
         var extent: vk.VkExtent2D = .{ .width = 0, .height = 0 };
         var created: usize = 0;
         var request: [2]u32 = .{ 0, 0 };
+        var mode: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_FIFO_KHR;
         fn capabilities(
             _: vk.VkPhysicalDevice,
             _: vk.VkSurfaceKHR,
@@ -1523,9 +1526,10 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
             _: vk.VkPhysicalDevice,
             _: vk.VkSurfaceKHR,
             count: [*c]u32,
-            _: [*c]vk.VkPresentModeKHR,
+            out: [*c]vk.VkPresentModeKHR,
         ) callconv(.c) vk.VkResult {
             count.* = 1;
+            out.* = mode;
             return vk.VK_SUCCESS;
         }
         fn fewest(
@@ -1569,8 +1573,12 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
     try std.testing.expectError(error.VulkanFailed, target.rebuild());
     try std.testing.expectEqual([2]u32{ 4, vk.VK_PRESENT_MODE_FIFO_KHR }, Fake.request);
     target.modal = true;
+    target.spare = 1;
     try std.testing.expectError(error.VulkanFailed, target.rebuild());
     try std.testing.expectEqual([2]u32{ 2, vk.VK_PRESENT_MODE_FIFO_KHR }, Fake.request);
+    Fake.mode = vk.VK_PRESENT_MODE_MAILBOX_KHR;
+    try std.testing.expectError(error.VulkanFailed, target.rebuild());
+    try std.testing.expectEqual([2]u32{ 5, vk.VK_PRESENT_MODE_MAILBOX_KHR }, Fake.request);
     target.images = 9;
     try std.testing.expectError(error.VulkanFailed, target.rebuild());
     try std.testing.expectEqual(5, Fake.request[0]);
@@ -1582,7 +1590,7 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
     try std.testing.expectEqual(vk.VkExtent2D{ .width = 700, .height = 600 }, Fake.extent);
     Fake.limits.currentExtent = .{ .width = 0, .height = 0 };
     try std.testing.expectEqual(false, try target.rebuild());
-    try std.testing.expectEqual(6, Fake.created);
+    try std.testing.expectEqual(7, Fake.created);
 }
 
 test "the image of the next frame is taken one time after a present and its wait goes to its slot" {

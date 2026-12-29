@@ -22,6 +22,14 @@ pub fn vulkan(c: *const Canvas) zui.Vulkan {
     };
 }
 
+pub fn show(c: *Canvas, world: ?zui.World) void {
+    c.world = world;
+    const t = c.target;
+    const spare: u32 = if (world == null) 0 else t.slots.len;
+    t.stale = t.stale or t.spare != spare;
+    t.spare = spare;
+}
+
 pub fn under(c: *Canvas, world: zui.World) !void {
     const t = c.target;
     const buffer = try t.commands();
@@ -39,6 +47,20 @@ var staged: ?zui.Stage = null;
 
 fn stagedWorld(_: *anyopaque, given: zui.Stage) void {
     staged = given;
+}
+
+test "a shown world asks one more swapchain image for each slot of the target" {
+    var target: targets.Target = .{ .device = undefined, .width = 8, .height = 6, .stale = false };
+    var c: Canvas = undefined;
+    c.target = &target;
+    const world: zui.World = .{ .context = &target, .draw = &stagedWorld };
+    for ([_]?zui.World{ world, world, null }, [_]bool{ true, false, true }) |given, stale| {
+        target.stale = false;
+        show(&c, given);
+        try std.testing.expectEqual(stale, target.stale);
+        try std.testing.expectEqual(if (given == null) 0 else target.slots.len, target.spare);
+    }
+    try std.testing.expect(c.world == null);
 }
 
 test "a world draws on the canvas image in the slot of the frame" {
