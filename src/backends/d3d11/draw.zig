@@ -101,6 +101,12 @@ pub fn draw(self: *Draw, c: *Canvas, shown: *zui.Frame) !void {
         for (0..c.scenes.len) |index| {
             pass.scene = index;
             if (c.bands.active == index) {
+                for (c.bands.sides(pass.area)) |side| {
+                    if (side.area() == 0) continue;
+                    var strip = pass;
+                    strip.area = side;
+                    try self.run(c, &cmds, strip, logical(c, side), 0, shown);
+                }
                 self.show(c, &cmds, pass.area);
             } else try self.run(c, &cmds, pass, rect, null, shown);
         }

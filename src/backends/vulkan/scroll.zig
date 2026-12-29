@@ -76,7 +76,17 @@ pub fn update(c: *Canvas, shown: *zui.Frame) !void {
     if (plan.reused() > 0) t.session.metrics.cache_hits += 1;
 }
 
-pub fn show(c: *Canvas, pass: canvas.Pass) !void {
+pub fn show(c: *Canvas, pass: canvas.Pass, shown: *zui.Frame) !void {
+    const d = &c.target.device.d;
+    const s = &c.scenes[pass.scene];
+    for (c.bands.sides(targets.boxOf(pass.area))) |side| {
+        if (side.area() == 0) continue;
+        var strip = pass;
+        strip.area = targets.regionOf(side);
+        d.vkCmdSetScissor(pass.buffer, 0, 1, &strip.area);
+        try c.run(strip, s, logical(side, c.size.scale), 0, shown);
+    }
+    d.vkCmdSetScissor(pass.buffer, 0, 1, &pass.area);
     const split = c.bands.plan.map(targets.boxOf(pass.area));
     if (split.count == 0) return;
     var copies: [2]vk.VkImageCopy = undefined;

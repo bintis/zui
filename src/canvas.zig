@@ -993,7 +993,7 @@ pub const Canvas = struct {
                     .area = area,
                 };
                 if (c.bands.active == index) {
-                    try scrolling.show(c, pass);
+                    try scrolling.show(c, pass, shown);
                 } else try c.run(pass, s, rect, null, shown);
             }
             t.drawn();

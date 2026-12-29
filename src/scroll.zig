@@ -35,6 +35,7 @@ const Hint = struct {
     changed: [edits_limit]Region = undefined,
     count: usize = 0,
     phased: bool = false,
+    band: bool = false,
 };
 
 pub const Piece = struct {
@@ -166,6 +167,7 @@ pub const State = struct {
             .build = s.textures.builds[s.index],
             .offset = @intFromFloat(offset),
             .phased = phased(s, scale),
+            .band = !screen_space,
         };
         if ((box.x | box.w) & (box.y | box.h) & 1 != 0) return;
         if (hint.phased and !screen_space and ((box.x | box.y | box.h) & 1 != 0)) return;
@@ -177,6 +179,17 @@ pub const State = struct {
         self.next = hint;
     }
 
+    pub fn sides(self: *const State, area: Region) [2]Region {
+        const box = self.last.?.key.viewport;
+        const band = self.plan.viewport;
+        var left = box;
+        var right = box;
+        left.w = band.x - box.x;
+        right.x = band.x + band.w;
+        right.w = box.x + box.w - right.x;
+        return .{ left.overlap(area), right.overlap(area) };
+    }
+
     pub fn begin(self: *State, c: anytype) bool {
         const last = self.last;
         self.invalidate();
@@ -186,12 +199,17 @@ pub const State = struct {
         if (s.textures.builds[s.index] != hint.build) return false;
         if (c.size.scale != hint.key.scale) return false;
         if (s.owned.items.len > 0 or s.going.items.len > 0) return false;
-        const view = hint.key.viewport;
+        var view = hint.key.viewport;
         if (view.x + view.w > c.size.width or view.y + view.h > c.size.height) return false;
+        if (hint.band) {
+            const items = s.now.instances.items[1..];
+            view = interior(items, view, hint.key.scale) orelse return false;
+        }
         hint.key.generation = c.target.session.generation;
         hint.key.published = s.textures.published;
         const p = if (last) |old| block: {
             if (!std.meta.eql(old.key, hint.key)) break :block Plan.initial(view);
+            if (!std.meta.eql(self.plan.viewport, view)) break :block Plan.initial(view);
             if (old.build == hint.build and old.offset == hint.offset) {
                 break :block Plan.step(view, self.plan.top, 0, hint.changed[0..hint.count]);
             }
@@ -210,6 +228,45 @@ pub const State = struct {
         return true;
     }
 };
+
+fn interior(items: []const model.Instance, outer: Region, scale: f32) ?Region {
+    const rim = 2;
+    const start = outer.x + rim;
+    const end = outer.x + outer.w - rim;
+    if (start >= end) return null;
+    var low = end;
+    var high = start;
+    var first = end;
+    var last = start;
+    for (items) |o| {
+        for (o.rect) |v| if (!pixel(v * scale)) return null;
+        if (o.edge_width > 0 or o.flags & model.flag_faded != 0) return null;
+        for (o.radii) |r| if (r > 0) return null;
+        const x: i32 = @intFromFloat(o.rect[0] * scale);
+        const w: i32 = @intFromFloat(o.rect[2] * scale);
+        if (x + w <= start or x >= end) continue;
+        if (o.kind != .mask and (x | w) & 1 != 0) {
+            low = @min(low, (x - rim) & ~@as(i32, 1));
+            high = @max(high, (x + w + rim + 1) & ~@as(i32, 1));
+        } else {
+            first = @min(first, @max(x, start));
+            last = @max(last, @min(x + w, end));
+        }
+    }
+    var result = outer;
+    if (first >= last) return null;
+    if (low - first >= last - high) {
+        if (low <= first) return null;
+        result.x = start;
+        result.w = low - start;
+    } else {
+        if (last <= high) return null;
+        result.x = high;
+        result.w = end - high;
+    }
+    if (result.area() < min_pixels) return null;
+    return result;
+}
 
 fn pixel(value: f32) bool {
     return @abs(value) < areas.pixel_limit and @floor(value) == value;
@@ -386,6 +443,9 @@ test "cache checks recorded content even when edits or resource invalidations ar
         bands.request(&c, q, false);
         if (tick == 4) b.textures.published += 1;
         try std.testing.expect(bands.begin(&c));
+        const sides = bands.sides(Region{ .x = 31, .y = 64, .w = 131, .h = 16 });
+        try std.testing.expectEqual(Region{ .x = 32, .y = 64, .w = 2, .h = 16 }, sides[0]);
+        try std.testing.expectEqual(Region{ .x = 158, .y = 64, .w = 2, .h = 16 }, sides[1]);
         const reused = bands.plan.reused();
         if (tick == 1 or tick == 3 or tick == 5) {
             try std.testing.expect(reused > 14000);
@@ -394,4 +454,34 @@ test "cache checks recorded content even when edits or resource invalidations ar
     q.offset_y = 42.25;
     bands.request(&c, q, false);
     try std.testing.expect(!bands.begin(&c));
+}
+
+test "GPU bands exclude both clip edges and unstable box corners" {
+    const t = std.testing;
+    const outer = Region{ .x = 64, .y = 40, .w = 320, .h = 192 };
+    const stripe = model.Instance{
+        .kind = .box,
+        .rect = .{ 68, 41, 8, 30 },
+        .fill = 0xff818282,
+        .tone = @splat(128),
+        .opacity = 1,
+        .transform = 0,
+        .clip = 0,
+    };
+    var edge = stripe;
+    edge.rect = .{ 194, 83, 17, 8 };
+    const left = interior(&.{ stripe, edge }, outer, 1).?;
+    try t.expectEqual(Region{ .x = 66, .y = 40, .w = 126, .h = 192 }, left);
+    var opposite = stripe;
+    opposite.rect[0] = 300;
+    const right = interior(&.{ edge, opposite }, outer, 1).?;
+    try t.expectEqual(Region{ .x = 214, .y = 40, .w = 168, .h = 192 }, right);
+    try t.expect(interior(&.{ edge, stripe }, outer, 1.5) == null);
+    try t.expect(interior(&.{edge}, outer, 1) == null);
+    edge.rect = .{ 64, 83, 319, 8 };
+    try t.expect(interior(&.{ edge, stripe }, outer, 1) == null);
+    var aligned = stripe;
+    aligned.rect = .{ 80, 48, 8, 32 };
+    const middle = interior(&.{aligned}, outer, 1.25).?;
+    try t.expectEqual(@as(i32, 316), middle.w);
 }
