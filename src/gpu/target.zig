@@ -6,6 +6,7 @@ const linux = std.os.linux;
 const log = std.log.scoped(.zui);
 const vk = @import("vulkan");
 const zui = @import("../root.zig");
+const common = @import("../frame.zig");
 const gpu = @import("device.zig");
 const system = @import("window_system.zig");
 const exporting = @import("export.zig");
@@ -359,6 +360,8 @@ pub const Target = struct {
     rendering: bool = false,
     blended: bool = false,
     mailbox: bool = false,
+    actual_mailbox: bool = false,
+    session: common.Session = .{},
     images: u32 = 0,
     modal: bool = false,
     lean: bool = true,
@@ -417,6 +420,8 @@ pub const Target = struct {
         try check(system.createSurface(s, self.device.instance, display, window, &self.surface));
         self.stale = true;
         self.whole = true;
+        self.session.detached = false;
+        self.session.busy = false;
     }
 
     pub fn detach(self: *Target) void {
@@ -431,6 +436,8 @@ pub const Target = struct {
         self.surface = null;
         self.current = null;
         self.stale = true;
+        self.session.detached = true;
+        self.session.busy = false;
     }
 
     pub fn openExport(
@@ -847,6 +854,21 @@ pub const Target = struct {
         image.layout = layout;
     }
 
+    pub fn prepare(self: *Target) !void {
+        if (self.device.lost()) return error.DeviceLost;
+        if (self.exports.len > 0) {
+            self.session.busy = false;
+            return;
+        }
+        if (self.surface == null) return error.SurfaceLost;
+        if (self.stale and !try self.rebuild()) return error.Busy;
+        if (!self.recording) {
+            const next = (self.slot + 1) % self.slots.len;
+            if (!try self.idle(&self.slots[next], 0)) return error.Busy;
+        }
+        self.session.busy = false;
+    }
+
     pub fn begin(self: *Target) !bool {
         if (self.exports.len > 0) return self.claim();
         if (self.surface == null) return false;
@@ -873,7 +895,11 @@ pub const Target = struct {
                 self.stale = true;
                 continue;
             }
-            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT) return false;
+            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT) {
+                self.session.busy = true;
+                return false;
+            }
+            if (result == vk.VK_ERROR_SURFACE_LOST_KHR) self.session.detached = true;
             const fine = result == vk.VK_SUCCESS or result == vk.VK_SUBOPTIMAL_KHR;
             if (!fine) {
                 _ = gpu.failedOnce("vkAcquireNextImageKHR", result);
@@ -936,7 +962,12 @@ pub const Target = struct {
         const d = &device.d;
         var limits: vk.VkSurfaceCapabilitiesKHR = undefined;
         const capabilities = device.i.vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
-        try check(capabilities(device.physical, self.surface, &limits));
+        const result = capabilities(device.physical, self.surface, &limits);
+        if (result == vk.VK_ERROR_SURFACE_LOST_KHR) {
+            self.session.detached = true;
+            return error.SurfaceLost;
+        }
+        try check(result);
         const fixed = limits.currentExtent.width != std.math.maxInt(u32);
         const low = limits.minImageExtent;
         const high = limits.maxImageExtent;
@@ -1033,6 +1064,8 @@ pub const Target = struct {
         for (finished) |*semaphore| {
             try check(d.vkCreateSemaphore(device.handle, &semaphore_info, null, semaphore));
         }
+        self.actual_mailbox = mode == mailbox;
+        self.session.generation +%= 1;
         self.stale = false;
         return true;
     }
@@ -1211,6 +1244,8 @@ pub const Target = struct {
         const target = image.handle;
         const d = &self.device.d;
         d.vkCmdCopyImage(buffer, canvas, source_layout, target, write_layout, 1, &copy);
+        const area = @as(u64, copy.extent.width) * copy.extent.height;
+        self.session.metrics.copied_pixels += area;
         try self.move(image, vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
 
@@ -1251,6 +1286,9 @@ pub const Target = struct {
             .pSwapchains = &self.swapchain,
             .pImageIndices = &index,
         };
+        const hint = if (device.present_regions) count else 0;
+        const boxes: []const zui.Box = @ptrCast(self.damage[0..hint]);
+        self.session.metrics.present_pixels = common.pixels(boxes, self.width, self.height);
         const result = device.d.vkQueuePresentKHR(device.queue, &info);
         if (shot) |taken| {
             taken.ns = clock();

@@ -19,7 +19,9 @@ const Image = targets.Image;
 const Scene = model.Scene;
 const Atlas = @import("atlas.zig").Atlas;
 
-const epoch_limit_ns = 1000 * std.time.ns_per_s;
+const common = @import("frame.zig");
+const queries = @import("backends/vulkan/status.zig");
+const epoch_limit_ns = common.epoch_limit_ns;
 pub const layer_parts = 4;
 pub const glass_parts = layer_parts + 1;
 const quiet_share = 4;
@@ -152,6 +154,19 @@ pub const Canvas = struct {
     exported: [2]zui.Buffer = undefined,
     glass: glass.Stores = .{},
 
+    const Access = @import("frame.zig").Access(Canvas);
+    pub const picture = Access.picture;
+    pub const pictureSize = Access.pictureSize;
+    pub const glyphPage = Access.glyphPage;
+    pub const glyphUpdate = Access.glyphUpdate;
+    pub const glyphDrop = Access.glyphDrop;
+    pub const setVisible = Access.setVisible;
+    pub const setOptimizations = Access.setOptimizations;
+    pub const prepare = queries.prepare;
+    pub const status = queries.status;
+    pub const capabilities = queries.capabilities;
+    pub const diagnostics = queries.diagnostics;
+
     pub fn open(gpa: Allocator, surface: zui.Surface, size: zui.Size) zui.Error!*Canvas {
         const atlas = try Atlas.openOwned(gpa, surface.display);
         errdefer atlas.close();
@@ -281,6 +296,7 @@ pub const Canvas = struct {
     }
 
     pub fn resize(c: *Canvas, size: zui.Size) void {
+        if (c.target.session.paused(c.size)) c.target.whole = true;
         c.size = size;
         c.target.resize(size.width, size.height);
         for (&c.scenes) |*s| s.scale = size.scale;
@@ -309,29 +325,7 @@ pub const Canvas = struct {
     }
 
     pub fn damageAll(c: *Canvas) void {
-        const t = c.target;
-        const scale = c.size.scale;
-        for (&c.scenes) |*s| {
-            t.whole = t.whole or s.whole;
-            for (s.damage.items) |rect| c.damage(rect);
-            s.damage.clearRetainingCapacity();
-            s.whole = false;
-        }
-        var grew = !t.whole and t.damaged > 0;
-        while (grew) {
-            grew = false;
-            for (&c.scenes) |*s| for (s.now.nodes.items, 0..) |*n, at| {
-                if (!n.hasBackdrop()) continue;
-                const pad: f32 = if (n.effect != model.none) pad: {
-                    const e = &s.now.effects.items[n.effect];
-                    if (!e.reads()) continue;
-                    break :pad @floatFromInt(e.padPixels(scale));
-                } else @ceil(n.backdrop_blur * scale);
-                const rect = c.edge(s.clipped(@intCast(at))).rect;
-                if (rect.w <= 0 or rect.h <= 0) continue;
-                if (t.complete(c.deviceBox(model.widen(rect, pad / scale)))) grew = true;
-            };
-        }
+        common.gather(c);
     }
 
     pub fn deviceBox(c: *const Canvas, r: zui.Rect) [4]i32 {
@@ -549,31 +543,26 @@ pub const Canvas = struct {
     }
 
     pub fn frame(c: *Canvas, now_ns: u64, background: zui.Color) zui.Frame {
-        c.target.now_ns = now_ns;
-        c.target.laps.start();
+        const t = c.target;
+        t.session.metrics = .{};
+        if (t.session.paused(c.size) or t.session.detached or t.device.lost()) return common.idle;
+        t.session.busy = false;
+        t.now_ns = now_ns;
+        t.laps.start();
         c.atlas.collect();
-        c.atlas.textures.start();
         defer c.atlas.textures.running = false;
-        c.atlas.textures.frame += 1;
-        var active = false;
-        for (&c.scenes) |*s| active = s.advance(now_ns) or active;
-        if (now_ns -% c.epoch_ns > epoch_limit_ns) {
-            c.epoch_ns = now_ns;
-            for (&c.scenes) |*s| s.moved = true;
-        }
+        const active = common.sample(c, now_ns);
         c.glass.used = 0;
         c.glass.planned = false;
-        const seconds: f64 = @floatFromInt(now_ns -% c.epoch_ns);
-        c.now = @floatCast(seconds / std.time.ns_per_s);
         const loaded = c.still() or !std.meta.isError(c.upload());
         c.damageAll();
         c.target.laps.end(.upload);
         var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
         shown.drawn = c.show(loaded, background, &shown);
-        const unread = c.target.unread > 0;
-        shown.more = active or c.atlas.textures.pending() or c.target.changed() or unread;
-        for (&c.scenes) |*s| shown.step_ns = @min(shown.step_ns, s.step_ns);
-        shown.clear = c.target.blended;
+        common.finish(c, &shown, active);
+        queries.record(c, shown);
+        if (t.device.lost() or t.session.detached) shown.more = false;
+        if (!shown.drawn and shown.more and t.changed() and !t.stale) t.session.busy = true;
         shown.buffer = c.target.shown;
         shown.fence = c.target.fence;
         c.target.shown = null;

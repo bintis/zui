@@ -1839,3 +1839,43 @@ test "a frost pane copies its box, blurs on both axes and a sheet adds no pass" 
     try std.testing.expectEqualStrings("d", try b.run());
     try std.testing.expectEqual([4]f32{ 100, 20, 100, 40 }, records[16].layer_box);
 }
+
+test "a paused canvas queues work and makes no GPU calls until visible" {
+    var b: Bed = undefined;
+    try Loads.open(&b);
+    defer Loads.close(&b);
+    b.device.generation = 81;
+    const c = &b.c;
+    const start = c.status();
+    try std.testing.expectEqual(.ready, start.state);
+    try std.testing.expectEqual(81, start.device_generation);
+    c.setVisible(false);
+    c.damage(.{ .x = 7, .y = 5, .w = 30, .h = 18 });
+    const rgba = [_]u8{ 12, 13, 14, 255 };
+    try c.picture("a", .{ .format = .rgba8, .width = 1, .height = 1, .bytes = &rgba });
+    try std.testing.expectEqual([2]u32{ 1, 1 }, c.pictureSize("a").?);
+    const waiting_state = c.prepare();
+    try std.testing.expectEqual(.paused, waiting_state.state);
+    try std.testing.expect(waiting_state.display and waiting_state.upload);
+    const paused = c.frame(300, @splat(0));
+    try std.testing.expect(!paused.drawn and !paused.more);
+    try std.testing.expectEqual(0, b.atlas.textures.frame);
+    c.setVisible(true);
+    try std.testing.expectEqual(.ready, c.prepare().state);
+    try std.testing.expect(b.target.whole);
+    try std.testing.expectEqual(0, c.status().submitted);
+    try std.testing.expectEqual(0, c.diagnostics().copied_pixels);
+    c.dropPicture("a");
+    const gray = c.glyphPage(false).?;
+    c.glyphUpdate(gray, 19, 32, 2, 1, &.{ 7, 35 }, 2);
+    c.glyphDrop(gray);
+    c.resize(.{ .width = 0, .height = 100, .scale = 1 });
+    try std.testing.expectEqual(.paused, c.status().state);
+    try std.testing.expect(!c.frame(400, @splat(0)).more);
+    c.resize(.{ .width = 400, .height = 100, .scale = 1 });
+    try std.testing.expect(b.target.whole);
+    b.target.session.detached = true;
+    try std.testing.expectEqual(.detached, c.status().state);
+    try std.testing.expect(!c.frame(500, @splat(0)).more);
+    try std.testing.expectEqual(0, c.status().submitted);
+}

@@ -228,10 +228,27 @@ pub const Device = struct {
     host: ?*const vk.VkAllocationCallbacks = null,
     cache_key: pipeline_cache.Key = .{},
 
+    generation: u64 = 0,
     var shared: ?*Device = null;
+    var failed: ?*Device = null;
+    var generation_id: u64 = 0;
+
+    pub fn lost(self: *const Device) bool {
+        return failed == self;
+    }
+
+    fn track(result: vk.VkResult) void {
+        if (result != vk.VK_ERROR_DEVICE_LOST) return;
+        const device = shared orelse return;
+        if (device.lost()) return;
+        generation_id +%= 1;
+        device.generation = generation_id;
+        failed = device;
+    }
 
     pub fn acquire(display: *system.Connection) !*Device {
         if (shared) |device| {
+            if (device.lost()) return error.DeviceLost;
             device.users += 1;
             return device;
         }
@@ -245,6 +262,8 @@ pub const Device = struct {
             try open(device, display);
         };
         device.users = 1;
+        generation_id +%= 1;
+        device.generation = generation_id;
         shared = device;
         return device;
     }
@@ -253,6 +272,7 @@ pub const Device = struct {
         self.users -= 1;
         if (self.users != 0) return;
         shared = null;
+        failed = null;
         _ = self.d.vkDeviceWaitIdle(self.handle);
         if (self.pipelines) |pipelines| pipelines.destroy();
         self.d.vkDestroyDevice(self.handle, self.host);
@@ -538,11 +558,13 @@ pub fn cpuNs() u64 {
 
 pub fn check(result: vk.VkResult) !void {
     if (result == vk.VK_SUCCESS) return;
+    Device.track(result);
     log.warn("vulkan call failed: VkResult {d}", .{result});
     return error.VulkanFailed;
 }
 
 pub fn failedOnce(comptime step: []const u8, failure: anytype) bool {
+    if (@TypeOf(failure) == vk.VkResult) Device.track(failure);
     const Seen = struct {
         var kinds: [8]@TypeOf(failure) = undefined;
         var count: usize = 0;
@@ -559,6 +581,7 @@ pub fn failedOnce(comptime step: []const u8, failure: anytype) bool {
 
 pub fn checked(comptime call: []const u8, result: vk.VkResult) !void {
     if (result == vk.VK_SUCCESS) return;
+    Device.track(result);
     const Last = struct {
         var seen: vk.VkResult = vk.VK_SUCCESS;
     };
