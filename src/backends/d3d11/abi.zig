@@ -69,6 +69,12 @@ pub fn query(obj: Ref, iid: *const Guid) Ref {
     return out;
 }
 
+pub fn acquired(status: i32) Error!void {
+    if (status == 258) return error.Busy;
+    try check(status);
+    if (status != 0) return error.Unavailable;
+}
+
 pub fn check(hr: i32) Error!void {
     if (hr >= 0) return;
     const code: u32 = @bitCast(hr);
@@ -255,4 +261,12 @@ test "the COM structures match their Windows SDK storage sizes" {
     try equal(24, @sizeOf(Viewport));
     try std.testing.expectError(error.Busy, check(@bitCast(@as(u32, 0x887a000a))));
     try std.testing.expectError(error.DeviceLost, check(@bitCast(@as(u32, 0x887a0005))));
+}
+
+test "keyed mutex requires explicit success even for nonnegative wait status" {
+    try acquired(0);
+    try std.testing.expectError(error.Busy, acquired(258));
+    try std.testing.expectError(error.Unavailable, acquired(128));
+    try std.testing.expectError(error.Unavailable, acquired(1));
+    try std.testing.expectError(error.DeviceLost, acquired(@bitCast(@as(u32, 0x887a0005))));
 }

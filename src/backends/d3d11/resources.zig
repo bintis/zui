@@ -163,26 +163,27 @@ pub const Image = struct {
         if (actual.width != desc.width or actual.height != desc.height) return error.Unavailable;
         if (actual.format != format or actual.layers != 1 or actual.samples != 1)
             return error.Unavailable;
+        const keyed = actual.misc & 0x100 != 0;
+        if (!keyed and (!shared.dedicated or shared.keys != null)) return error.Unavailable;
         var result = try create(d, .{
             .width = desc.width,
             .height = desc.height,
             .format = format,
         }, true);
         errdefer result.free(d);
-        const keyed = actual.misc & 0x100 != 0;
         const mutex = if (keyed) api.query(source, &api.Guid.mutex) else null;
         defer drop(mutex);
         if (keyed) {
             const lock = mutex orelse return error.Unavailable;
             const Acquire = fn (Ref, u64, u32) callconv(.winapi) i32;
-            const status = call(lock, 8, Acquire)(lock, 0, 0);
-            if (status == 258) return error.Busy;
-            if (status != 0) return error.Unavailable;
+            const key = if (shared.keys) |keys| keys.acquire else 0;
+            try api.acquired(call(lock, 8, Acquire)(lock, key, 0));
         }
         d.copy(result.handle, 0, 0, source, .of(0, 0, desc.width, desc.height));
         if (mutex) |lock| {
             const Release = fn (Ref, u64) callconv(.winapi) i32;
-            try check(call(lock, 9, Release)(lock, 0));
+            const key = if (shared.keys) |keys| keys.release else 0;
+            try check(call(lock, 9, Release)(lock, key));
         }
         d.flush();
         try d.verify();

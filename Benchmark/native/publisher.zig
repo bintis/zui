@@ -3,6 +3,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const Ref = *anyopaque;
+const trial = @import("external.zig");
 const Guid = extern struct {
     a: u32,
     b: u16,
@@ -127,12 +128,8 @@ pub fn testTexture(probe: anytype, nt: bool) !void {
     const Create = fn (Ref, *const Tile, *const Initial, *Ref) callconv(.winapi) i32;
     const create = method(p.device, 5, Create);
     const desc = Tile{ .misc = if (nt) 0x900 else 2 };
-    const area = zui.Rect{ .x = 32, .y = 20, .w = 48, .h = 32 };
-    const a = [4]u8{ 49, 119, 240, 255 };
-    const b = [4]u8{ 227, 71, 106, 255 };
-    const clock = std.Io.Clock.awake;
     for (0..4) |i| {
-        const value = if (i % 2 == 0) a else b;
+        const value = if (i % 2 == 0) trial.first else trial.second;
         const pixels: [32 * 48][4]u8 = @splat(value);
         const initial = Initial{ .address = &pixels };
         var texture: Ref = undefined;
@@ -151,27 +148,111 @@ pub fn testTexture(probe: anytype, nt: bool) !void {
         };
         try cv.importExternal("feed", external);
         defer cv.dropPicture("feed");
-        const s = cv.scene(0);
-        s.begin();
-        s.item(1, .{ .picture = .{ .key = "feed", .rect = area } });
-        s.end();
-        cv.damage(area);
-        const begin = clock.now(io).toNanoseconds();
-        while (true) {
-            const frame = cv.frame(1_000_000_000 + 16_666_667 * i, .{ 0, 0, 0, 1 });
-            if (frame.drawn) break;
-            if (!frame.more or clock.now(io).toNanoseconds() - begin > 5_000_000_000) {
-                return error.NotShown;
-            }
-            try probe.host.pump();
+        const Dxgi = @FieldType(zui.ExternalHandle, "dxgi_shared");
+        if (@import("options").native_renderer and @hasField(Dxgi, "keys") and !nt) {
+            var invalid = external;
+            invalid.handle.dxgi_shared.keys = &.{ .acquire = 0, .release = 1 };
+            try trial.rejected(cv, invalid, error.Unavailable);
+            invalid = external;
+            invalid.handle.dxgi_shared.dedicated = false;
+            try trial.rejected(cv, invalid, error.Unavailable);
+        }
+        try trial.show(probe, @intFromBool(nt), i, value);
+    }
+}
+
+const Mutex = struct {
+    object: Ref,
+
+    fn from(texture: Ref) !Mutex {
+        const id = Guid{
+            .a = 0x9d8e1289,
+            .b = 0xd7b3,
+            .c = 0x465f,
+            .data = .{ 0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d },
+        };
+        const Query = fn (Ref, *const Guid, *Ref) callconv(.winapi) i32;
+        var lock: Ref = undefined;
+        if (method(texture, 0, Query)(texture, &id, &lock) < 0) return error.NoMutex;
+        return .{ .object = lock };
+    }
+
+    fn take(self: Mutex, key: u64, io: std.Io) !void {
+        const Acquire = fn (Ref, u64, u32) callconv(.winapi) i32;
+        const acquire = method(self.object, 8, Acquire);
+        const clock = std.Io.Clock.awake;
+        const limit = clock.now(io).toNanoseconds() + 5_000_000_000;
+        while (clock.now(io).toNanoseconds() < limit) {
+            const result = acquire(self.object, key, 0);
+            if (result == 0) return;
+            if (result != 258) return error.BrokenMutex;
             try std.Io.sleep(io, .fromMilliseconds(1), .awake);
         }
-        const hash = try probe.read(.fixed, @intCast(i), 0);
-        const x = (36 * probe.host.size.width + 56) * 4;
-        const actual = probe.snapshot[x..][0..4].*;
-        try probe.out.send("external,{d},{d},{x},{x},{x}", .{
-            @intFromBool(nt), i, hash, @as(u32, @bitCast(value)), @as(u32, @bitCast(actual)),
-        });
-        if (!std.meta.eql(value, actual)) return error.WrongPixel;
+        return error.MutexTimeout;
     }
+
+    fn send(self: Mutex, key: u64) !void {
+        const Release = fn (Ref, u64) callconv(.winapi) i32;
+        if (method(self.object, 9, Release)(self.object, key) != 0) return error.Release;
+    }
+};
+
+fn change(p: Publisher, texture: Ref, color: [4]u8, io: std.Io) !void {
+    const Write = fn (Ref, Ref, u32, ?Ref, *const anyopaque, u32, u32) callconv(.winapi) void;
+    const bytes: [32 * 48][4]u8 = @splat(color);
+    method(p.context, 48, Write)(p.context, texture, 0, null, &bytes, 48 * 4, 0);
+    try p.finish(io);
+}
+
+pub fn keyed(probe: anytype) !void {
+    const request = @FieldType(zui.ExternalHandle, "dxgi_shared");
+    if (@import("builtin").os.tag != .windows or !@import("options").native_renderer or
+        !@hasField(request, "keys")) return error.RequiresD3D11;
+    const p = try Publisher.open();
+    defer p.close();
+    const cv = probe.host.canvas;
+    const io = probe.out.io;
+    if (try cv.tapped() != null) return error.StaleTap;
+    const desc = Tile{ .misc = 0x900 };
+    const Make = fn (Ref, *const Tile, ?*const Initial, *Ref) callconv(.winapi) i32;
+    var texture: Ref = undefined;
+    if (method(p.device, 5, Make)(p.device, &desc, null, &texture) < 0) return error.Source;
+    defer drop(texture);
+    const handle = try share(texture, true);
+    defer _ = CloseHandle(handle);
+    const lock = try Mutex.from(texture);
+    defer drop(lock.object);
+    const external = zui.ExternalTexture{
+        .width = desc.width,
+        .height = desc.height,
+        .handle = .{ .dxgi_shared = .{
+            .handle = @intFromPtr(handle),
+            .keys = &.{ .acquire = 19, .release = 23 },
+        } },
+    };
+    defer cv.dropPicture("feed");
+    var prior: u64 = 0;
+    for (0..8) |i| {
+        try lock.take(0, io);
+        const rgba = if (i % 2 == 0) trial.first else trial.second;
+        try change(p, texture, rgba, io);
+        try trial.rejected(cv, external, error.Busy);
+        try lock.send(19);
+        try cv.importExternal("feed", external);
+        const info = cv.atlas.pictureInfo("feed") orelse return error.MissingTexture;
+        if (!info.ready or info.version <= prior) return error.OldTexture;
+        prior = info.version;
+        try lock.take(23, io);
+        try change(p, texture, .{ 31, 5, 42, 255 }, io);
+        try lock.send(0);
+        var invalid = external;
+        invalid.width += 1;
+        try trial.rejected(cv, invalid, error.Unavailable);
+        invalid = external;
+        invalid.format = .rgba8;
+        try trial.rejected(cv, invalid, error.Unavailable);
+        try trial.rejected(cv, external, error.Busy);
+        try trial.show(probe, 2, i, rgba);
+    }
+    try probe.out.send("keyed,8,16,16,{d}", .{prior});
 }

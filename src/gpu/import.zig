@@ -113,7 +113,7 @@ fn importWin32(
     w: @FieldType(surface.ExternalHandle, "dxgi_shared"),
 ) !targets.Image {
     if (builtin.os.tag != .windows) return error.Unsupported;
-    if (w.handle == 0 or !device.import_win32) return error.Unsupported;
+    if (w.keys != null or w.handle == 0 or !device.import_win32) return error.Unsupported;
     const handle_type: u32 = if (w.nt_handle)
         vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT
     else

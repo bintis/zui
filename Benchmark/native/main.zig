@@ -44,6 +44,7 @@ const Mode = enum {
     dmabuf,
     dxgi,
     kmt,
+    keyed,
     board,
     board_full,
     transfer,
@@ -409,9 +410,9 @@ fn run(out: Output, cfg: Config) !void {
     const reading = cfg.mode == .verify or cfg.mode == .reference;
     const reuse = cfg.mode == .reuse or cfg.mode == .reuse_full;
     const compare = reading or board or trial or reuse or cfg.mode == .stages;
-    const shared = cfg.mode == .dxgi or cfg.mode == .kmt;
+    const shared = cfg.mode == .dxgi or cfg.mode == .kmt or cfg.mode == .keyed;
     const inspect = cfg.mode == .shared or cfg.mode == .transfer or cfg.mode == .exhaustion;
-    if (options.read_window and !compare) return error.NotAReadbackMode;
+    if (options.read_window and !compare and !shared) return error.NotAReadbackMode;
     const proof = if (options.read_window) try Proof.open(host.canvas, out.io, out.path);
     defer if (options.read_window) proof.close();
     const draws = cfg.mode == .domain or cfg.mode == .burst or cfg.mode == .pressure;
@@ -447,6 +448,7 @@ fn run(out: Output, cfg: Config) !void {
         .shared => return audit.openWindows(&probe, cfg),
         .pressure => return audit.pressure(&probe),
         .dmabuf => return audit.exportBuffers(&probe),
+        .keyed => return @import("publisher.zig").keyed(&probe),
         .dxgi, .kmt => return @import("publisher.zig").testTexture(&probe, cfg.mode == .dxgi),
         .reopen => {
             const frame = try probe.record(.mixed, 0, true);

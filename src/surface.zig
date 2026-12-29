@@ -25,6 +25,7 @@ pub const ExternalHandle = union(enum) {
         handle: usize,
         nt_handle: bool = true,
         dedicated: bool = true,
+        keys: ?*const struct { acquire: u64, release: u64 } = null,
     },
     metal_iosurface: struct {
         iosurface: *anyopaque,

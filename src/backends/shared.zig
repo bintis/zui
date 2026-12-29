@@ -83,7 +83,10 @@ pub fn Shared(comptime Impl: type) type {
 
         pub fn importExternal(a: *Atlas, key: []const u8, desc: zui.ExternalTexture) !void {
             if (!features.active.external_import or a.device.lost) return error.Unavailable;
-            var input = try Image.external(a.device, desc);
+            var input = Image.external(a.device, desc) catch |err| {
+                if (err == error.DeviceLost) a.device.lost = true;
+                return err;
+            };
             errdefer input.free(a.device);
             const idx = try a.textures.attachExternal(key, desc.width, desc.height) orelse
                 return error.Unavailable;
