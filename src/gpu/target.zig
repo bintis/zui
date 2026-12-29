@@ -1246,7 +1246,9 @@ pub const Target = struct {
     }
 
     pub fn elapsed(self: *Target) u64 {
-        for (0..self.slots.len) |index| self.collect(index);
+        for (&self.slots, 0..) |*slot, index| {
+            if (slot.timed and self.idle(slot, 0) catch false) self.collect(index);
+        }
         const sum = self.gpu_ns;
         self.gpu_ns = 0;
         return sum;
@@ -1617,6 +1619,56 @@ test "the image of the next frame is taken one time after a present and its wait
     target.slots[1].pending = true;
     target.takeNext();
     try std.testing.expectEqual(2, Fake.taken);
+}
+
+test "the GPU time of a job is read one time, after the job ended" {
+    const Fake = struct {
+        var ended: vk.VkResult = vk.VK_TIMEOUT;
+        var reads: u32 = 0;
+
+        fn wait(
+            _: vk.VkDevice,
+            _: u32,
+            _: [*c]const vk.VkFence,
+            _: vk.VkBool32,
+            _: u64,
+        ) callconv(.c) vk.VkResult {
+            return ended;
+        }
+        fn reset(_: vk.VkDevice, _: u32, _: [*c]const vk.VkFence) callconv(.c) vk.VkResult {
+            return vk.VK_SUCCESS;
+        }
+        fn results(
+            _: vk.VkDevice,
+            _: vk.VkQueryPool,
+            _: u32,
+            _: u32,
+            _: usize,
+            out: ?*anyopaque,
+            _: vk.VkDeviceSize,
+            _: vk.VkQueryResultFlags,
+        ) callconv(.c) vk.VkResult {
+            const stamps: *[2]u64 = @ptrCast(@alignCast(out.?));
+            stamps.* = .{ 5, 12 };
+            reads += 1;
+            return vk.VK_SUCCESS;
+        }
+    };
+    var device: gpu.Device = undefined;
+    device.tick = 1;
+    device.zero = .{ 0, 0 };
+    device.d.vkWaitForFences = &Fake.wait;
+    device.d.vkResetFences = &Fake.reset;
+    device.d.vkGetQueryPoolResults = &Fake.results;
+    var target: Target = .{ .device = &device, .width = 8, .height = 8 };
+    target.slots[1].pending = true;
+    target.slots[1].timed = true;
+    try std.testing.expectEqual(0, target.elapsed());
+    try std.testing.expectEqual(0, Fake.reads);
+    Fake.ended = vk.VK_SUCCESS;
+    try std.testing.expectEqual(7, target.elapsed());
+    try std.testing.expectEqual(0, target.elapsed());
+    try std.testing.expectEqual(1, Fake.reads);
 }
 
 test "a staging buffer goes 2 s after its last use, a large one 2 s after its last large use" {
