@@ -204,6 +204,10 @@ pub fn Access(comptime Canvas: type) type {
             c.atlas.glyphDrop(page);
         }
 
+        pub fn scroll(c: *Canvas, input: zui.Scroll) void {
+            c.bands.request(c, input);
+        }
+
         pub fn setOptimizations(c: *Canvas, options: Optimizations) void {
             c.target.session.options = options;
         }

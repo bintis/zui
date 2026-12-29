@@ -357,6 +357,7 @@ pub const Target = struct {
     history: presentation.History = .{},
     await_image: vk.VkSemaphore = null,
     canvas: Image = .{},
+    band_image: Image = .{},
     slots: [2]Slot = .{ .{}, .{} },
     slot: usize = 0,
     timer: vk.VkQueryPool = null,
@@ -532,6 +533,7 @@ pub const Target = struct {
         self.overrun.buffer.destroy(device);
         d.vkDestroyQueryPool(device.handle, self.timer, null);
         if (self.exports.len == 0) self.canvas.destroy(device);
+        self.band_image.destroy(device);
         for (self.blocks.items) |*block| {
             device.freeMemory(block.memory);
             block.parts.deinit(allocator);
@@ -900,7 +902,8 @@ pub const Target = struct {
         try self.abandon();
         if (self.canvas.width != self.width or self.canvas.height != self.height) {
             try self.hold(1);
-            const usage = attachment | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            const read = vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            const usage = attachment | read | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
             const shape: Shape = .{ .width = self.width, .height = self.height };
             const made = try Image.create(self.device, shape, gpu.color_format, usage);
             self.retire(.{ .image = self.canvas });

@@ -169,6 +169,7 @@ pub const Textures = struct {
     homes: [16]Home = @splat(.{}),
     building: u5 = 0,
     serial: u64 = 0,
+    published: u64 = 0,
     listener: ?resources.Listener = null,
 
     fn nextVersion(t: *Textures) u64 {
@@ -345,6 +346,7 @@ pub const Textures = struct {
     }
 
     pub fn sent(t: *Textures, u: Upload) void {
+        t.published +%= 1;
         const class = t.slots[u.texture].class;
         if (!isBucketPicture(class) or !chunk(class).block) t.uploaded += u.bytes.len;
         (u.heap orelse t.heap(u.key != null)).free(u.bytes);
@@ -895,6 +897,7 @@ pub const Textures = struct {
             .levels = 1,
             .version = t.nextVersion(),
         });
+        t.published +%= 1;
         t.publish(owned);
         return idx;
     }

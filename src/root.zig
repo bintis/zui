@@ -227,6 +227,7 @@ pub const Status = frame.Status;
 pub const Capabilities = frame.Capabilities;
 pub const Diagnostics = frame.Diagnostics;
 pub const Optimizations = frame.Optimizations;
+pub const Scroll = @import("scroll.zig").Request;
 pub const Fallback = frame.Fallback;
 pub const Canvas = backend.renderer.Canvas;
 pub const Atlas = backend.renderer.Atlas;
@@ -245,6 +246,7 @@ test {
     _ = @import("scene_test.zig");
     _ = @import("frame_view.zig");
     _ = @import("ring.zig");
+    _ = @import("scroll.zig");
     _ = resources;
     _ = frame;
     _ = @import("textures.zig");

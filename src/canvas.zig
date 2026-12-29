@@ -21,6 +21,7 @@ const Atlas = @import("atlas.zig").Atlas;
 
 const common = @import("frame.zig");
 const queries = @import("backends/vulkan/status.zig");
+const scrolling = @import("backends/vulkan/scroll.zig");
 const epoch_limit_ns = common.epoch_limit_ns;
 pub const layer_parts = 4;
 pub const glass_parts = layer_parts + 1;
@@ -153,8 +154,10 @@ pub const Canvas = struct {
     owns: bool = false,
     exported: [2]zui.Buffer = undefined,
     glass: glass.Stores = .{},
+    bands: @import("scroll.zig").State = .{},
 
     const Access = @import("frame.zig").Access(Canvas);
+    pub const scroll = Access.scroll;
     pub const picture = Access.picture;
     pub const pictureSize = Access.pictureSize;
     pub const glyphPage = Access.glyphPage;
@@ -276,6 +279,7 @@ pub const Canvas = struct {
         for (c.layers.items) |layer| c.drop(layer);
         sheets.clean(c);
         glass.freeStores(c);
+        scrolling.clear(c);
         if (c.set != null) t.destroy(.{ .main_set = c.set });
         for (&c.transforms, &c.motions) |*transforms, *motions| {
             transforms.deinit(c.gpa);
@@ -401,6 +405,7 @@ pub const Canvas = struct {
         const t = c.target;
         if (t.recording or t.changed() or t.exports.len > 0) return false;
         if (!t.trim(targets.staging_keep)) return true;
+        if (c.bands.active == null) scrolling.clear(c);
         if (c.spares) c.spare(tex.rest_share);
         var done: u64 = 0;
         for (&c.scenes) |*s| for (s.now.nodes.items, 0..) |*n, at| {
@@ -477,6 +482,7 @@ pub const Canvas = struct {
         for (c.layers.items) |layer| c.drop(layer);
         sheets.clean(c);
         glass.freeStores(c);
+        scrolling.clear(c);
         c.layers.clearAndFree(c.gpa);
         const whole = for (c.scenes) |s| {
             if (!s.diff) break false;
@@ -514,7 +520,7 @@ pub const Canvas = struct {
         for (c.layers.items) |layer| m.layers += layer.held();
         for (c.sheets.items) |sheet| m.layers += sheet.spare();
         for (t.blocks.items) |block| m.layers += block.spare();
-        m.layers += c.backdrop.held() + c.glass.held();
+        m.layers += c.backdrop.held() + c.glass.held() + t.band_image.footprint;
         m.records += c.glass.buffer.footprint;
         for (c.stores) |store| m.records += store.buffer.footprint;
         for (t.slots) |slot| m.staging += slot.staging.footprint;
@@ -1038,6 +1044,7 @@ pub const Canvas = struct {
         try sheets.furnish(c);
         t.laps.end(.made);
         try c.paintLayers(rects, shown);
+        try scrolling.update(c, shown);
         t.laps.end(.layers);
         const clear = cleared(t.blended, background);
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
@@ -1052,7 +1059,9 @@ pub const Canvas = struct {
                     .target = &t.canvas,
                     .area = area,
                 };
-                try c.run(pass, s, rect, null, shown);
+                if (c.bands.active == index) {
+                    try scrolling.show(c, pass);
+                } else try c.run(pass, s, rect, null, shown);
             }
             t.drawn();
         }
