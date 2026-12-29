@@ -99,7 +99,9 @@ pub fn Shared(comptime Impl: type) type {
             desc: zui.ExternalTexture,
             keys: ?zui.DxgiKeys,
         ) !void {
-            if (!features.active.external_import or a.device.lost) return error.Unavailable;
+            if (!features.active.external_import) return error.Unsupported;
+            if (desc.width == 0 or desc.height == 0) return error.InvalidDimensions;
+            if (a.device.lost) return error.Unavailable;
             var input = Image.external(a.device, desc, keys) catch |err| {
                 if (err == error.DeviceLost) a.device.lost = true;
                 return err;

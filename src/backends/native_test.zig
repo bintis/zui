@@ -31,6 +31,10 @@ pub const Image = struct {
     bytes: u64 = 0,
     pixel: u8 = 0,
 
+    pub fn external(_: *Device, _: zui.ExternalTexture, _: ?zui.DxgiKeys) error{DeviceLost}!Image {
+        return error.DeviceLost;
+    }
+
     pub fn free(im: *Image, _: *Device) void {
         im.* = .{};
     }
@@ -285,6 +289,35 @@ test "ready events identify only current references across windows and seat reus
     c.dropPicture(key);
     try equal([3]u4{ 8, 0, 0 }, watch.removed);
     try expect(@sizeOf(tex.Picture) <= 112);
+}
+
+test "invalid external dimensions never reach the driver or replace a live picture" {
+    const c = try Canvas.open(mem, win, size);
+    defer c.close();
+    const key = "current";
+    try c.picture(key, .{
+        .format = .rgba8,
+        .width = 1,
+        .height = 1,
+        .bytes = &.{ 36, 23, 17, 255 },
+    });
+    const before = c.atlas.pictureSize(key);
+    try expect(before != null);
+    var desc = zui.ExternalTexture{
+        .width = 0,
+        .height = 1,
+        .handle = .{ .dma_buf = .{ .fd = -1, .stride = 4 } },
+    };
+    const failure = if (zui.features.active.external_import)
+        error.InvalidDimensions
+    else
+        error.Unsupported;
+    try std.testing.expectError(failure, c.importExternal(key, desc));
+    desc.width = 1;
+    desc.height = 0;
+    try std.testing.expectError(failure, c.atlas.importExternal(key, desc));
+    try equal(before, c.atlas.pictureSize(key));
+    try expect(!c.atlas.device.lost);
 }
 
 test "readback allocates by peak unread depth and preserves outstanding shots" {

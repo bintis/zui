@@ -174,12 +174,11 @@ pub const Image = struct {
 
     pub fn external(d: *Device, desc: zui.ExternalTexture, keys: ?zui.DxgiKeys) !Image {
         if (keys != null) return error.Unsupported;
-        if (!api.native or !zui.features.active.external_import) return error.Unavailable;
-        if (desc.width == 0 or desc.height == 0) return error.Unavailable;
+        if (!api.native) return error.Unavailable;
         if (@max(desc.width, desc.height) > d.max_image_dim) return error.Unavailable;
         const shared = switch (desc.handle) {
             .metal_iosurface => |value| value,
-            else => return error.Unavailable,
+            else => return error.Unsupported,
         };
         if (shared.metal_texture != null) return error.MetalTextureUnsupported;
         const io = shared.iosurface;

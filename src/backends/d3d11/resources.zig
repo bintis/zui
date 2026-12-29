@@ -9,7 +9,6 @@ const check = api.check;
 const drop = api.drop;
 const Device = @import("device.zig");
 const tex = @import("../../textures.zig");
-const features = @import("../../features.zig");
 
 pub const Image = struct {
     handle: Ref = null,
@@ -142,15 +141,14 @@ pub const Image = struct {
         d: *Device,
         desc: zui.ExternalTexture,
         handoff: ?zui.DxgiKeys,
-    ) api.Error!Image {
-        if (!features.active.external_import) return error.Unavailable;
-        if (desc.width == 0 or desc.height == 0) return error.Unavailable;
+    ) !Image {
         if (@max(desc.width, desc.height) > d.max_image_dim) return error.Unavailable;
         const shared = switch (desc.handle) {
             .dxgi_shared => |v| v,
-            else => return error.Unavailable,
+            else => return error.Unsupported,
         };
-        if (shared.handle == 0 or shared.handle == std.math.maxInt(usize)) return error.Unavailable;
+        if (shared.handle == 0) return error.Unsupported;
+        if (shared.handle == std.math.maxInt(usize)) return error.Unavailable;
         const device1 = if (shared.nt_handle) api.query(d.gpu, &api.Guid.device1) else null;
         defer drop(device1);
         if (shared.nt_handle and device1 == null) return error.Unavailable;

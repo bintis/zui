@@ -114,7 +114,11 @@ pub fn run(host: anytype, out: anytype) !void {
             .height = 1,
             .handle = .{ .dma_buf = .{ .fd = -1, .stride = 4 } },
         };
-        if (cv.importExternal("failed", bad)) |_| return error.BadInput else |_| {}
+        if (cv.importExternal("failed", bad)) |_| {
+            return error.BadInput;
+        } else |failure| {
+            if (failure != error.Unsupported) return failure;
+        }
         if (cv.atlas.pictureSize("failed") != null) return error.VisibleImport;
     } else {
         try out.send("unverified,importExternal", .{});

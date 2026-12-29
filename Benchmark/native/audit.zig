@@ -93,6 +93,11 @@ pub fn pressure(probe: anytype) !void {
         return error.BadExternalAccepted;
     } else |err| {
         try probe.out.send("invalid,{s}", .{@errorName(err)});
+        const required = if (zui.features.active.external_import)
+            error.InvalidDimensions
+        else
+            error.Unsupported;
+        if (err != required) return err;
     }
     try expectSize(atlas.pictureSize("changing"), 131, 27);
     cv.dropPicture("changing");
