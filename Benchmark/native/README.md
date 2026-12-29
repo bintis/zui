@@ -56,6 +56,14 @@ layer counts and surface residency. Join by scene, round and tick within a run. 
 duration in the CA present column gives no timing information about GPU completion or display.
 Keep both trace and output inspection disabled for timing runs.
 
+On revisions with public diagnostics, phase durations and work counters include each attempt
+through acceptance of a frame. The final attempt supplies the presentation area, layer occupancy
+and fallback. Vulkan staged bytes count the requested payload of each successful reservation
+including borrowed space and buffers replaced during recording. Alignment gaps are excluded.
+On the original renderer, the host can only inspect the selected slot after the last call.
+Warmup can switch slots and a borrowed range can belong to a different slot. Archive those
+readings separately and check per-reservation events before attributing a change to the renderer.
+
 The public `gpuTime()` sums completed queries since the last call. It can return zero or combine
 several submissions. To inspect individual frames separately use `-Dgpu-samples=true` on Vulkan or
 D3D11 and run `gpu` with a moving scene, seconds and input rate. This reads prior timestamp pairs

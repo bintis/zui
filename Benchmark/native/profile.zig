@@ -64,9 +64,33 @@ pub fn start() Point {
     if (enabled) return current;
 }
 
-pub fn stop(cv: *zui.Canvas, before: Point, area: u32) Row {
-    if (enabled) return Trace.record(cv, before, area);
-}
+pub const Attempts = struct {
+    const available = measured and (enabled or @import("builtin").is_test);
+    const Prior = if (available) ?zui.Diagnostics else void;
+    prior: Prior = if (available) null else {},
+
+    pub fn retry(self: *Attempts, cv: *zui.Canvas) void {
+        if (measured and enabled) self.prior = self.total(cv.diagnostics());
+    }
+
+    fn total(self: *const Attempts, final: zui.Diagnostics) zui.Diagnostics {
+        const first = self.prior orelse return final;
+        var d = final;
+        for (&d.phases, first.phases) |*time, extra| time.* += extra;
+        const amounts = .{
+            "uploaded_bytes", "staged_bytes", "raster_pixels", "copied_pixels",
+            "blur_passes",    "cache_hits",   "text_rasters",  "new_surfaces",
+            "rebuilt_layers",
+        };
+        inline for (amounts) |name| @field(d, name) += @field(first, name);
+        d.surface_peak = @max(d.surface_peak, first.surface_peak);
+        return d;
+    }
+
+    pub fn stop(self: *const Attempts, cv: *zui.Canvas, before: Point, area: u32) Row {
+        if (enabled) return Trace.record(cv, before, area, self);
+    }
+};
 
 fn write(file: Io.File, io: Io, comptime fmt: []const u8, args: anytype) !void {
     var buf: [1536]u8 = undefined;
@@ -91,7 +115,7 @@ pub fn open(io: Io, path: []const u8) !?Io.File {
     return try table(io, path, "detail", heading);
 }
 
-const measured = @hasDecl(zui.Canvas, "diagnostics");
+const measured = @hasDecl(zui, "Diagnostics");
 
 pub fn renderer(io: Io, path: []const u8) !?Io.File {
     if (!enabled or !measured) return null;
@@ -150,12 +174,12 @@ const Trace = struct {
     blurred: i64,
     reused: i64,
 
-    fn record(cv: *zui.Canvas, before: Counter, area: u32) Trace {
+    fn record(cv: *zui.Canvas, before: Counter, area: u32, attempts: *const Attempts) Trace {
         var delta = current;
         delta.calls -= before.calls;
         delta.grown -= before.grown;
         if (measured) {
-            const d = cv.diagnostics();
+            const d = attempts.total(cv.diagnostics());
             return .{
                 .memory = delta,
                 .work = Work.collect(cv, d),
@@ -212,4 +236,41 @@ test "count allocations and releases independently from render timing" {
     try std.testing.expect(current.calls >= 2);
     tracked.free(more);
     try std.testing.expectEqual(0, current.live);
+}
+
+test "count work on retries and keep the accepted presentation" {
+    if (!measured) return error.SkipZigTest;
+    var attempts: Attempts = .{};
+    attempts.prior = .{
+        .phases = @splat(2),
+        .uploaded_bytes = 61440,
+        .staged_bytes = 61440,
+        .new_surfaces = 1,
+        .surface_peak = 900,
+        .active_layers = 5,
+        .fallback = .failed,
+    };
+    attempts.prior = attempts.total(.{ .phases = @splat(3) });
+    const d = attempts.total(.{
+        .phases = @splat(7),
+        .staged_bytes = 64,
+        .raster_pixels = 400,
+        .redrawn_pixels = 400,
+        .changed_pixels = 400,
+        .copied_pixels = 500,
+        .present_pixels = 400,
+        .surface_peak = 700,
+        .active_layers = 2,
+        .presented = true,
+    });
+    try std.testing.expectEqual(61440, d.uploaded_bytes);
+    try std.testing.expectEqual(61504, d.staged_bytes);
+    try std.testing.expectEqual(1, d.new_surfaces);
+    try std.testing.expectEqual(900, d.surface_peak);
+    try std.testing.expectEqual(2, d.active_layers);
+    try std.testing.expectEqual(500, d.copied_pixels);
+    try std.testing.expectEqual(400, d.changed_pixels);
+    try std.testing.expectEqual(400, d.present_pixels);
+    try std.testing.expect(d.presented and d.fallback == .none);
+    for (d.phases) |value| try std.testing.expectEqual(12, value);
 }

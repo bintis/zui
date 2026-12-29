@@ -336,6 +336,8 @@ pub const HostHeap = struct {
   `PictureListener` 接收上下文和 `PictureEvent`。取消监听时传入 null。
 - `diagnostics().presented` 表示提交成功。矩形合并、整面补拷与系统合成会影响像素数。
   `Diagnostics` 中的绘制、变化、复制与呈现面积分别计算。需要单列回退原因与未取得的时间。
+  计数按最近一次 `frame` 调用返回。Vulkan 的 `staged_bytes` 按提交的命令记录中每次成功暂存申请的长度
+  累加，包括借用和扩容前的空间，排除对齐空隙。同一输入重试时，宿主逐次累计工作量。
 - D3D11 使用 `Present1`，在透明窗口使用 DirectComposition。CA 在父层下更新保留子树，
   需要时在 IOSurface 上按块栅格化。普通整块位移可以复用已栅格化的文字。
   分数缩放、颜色、字形页修订和实际生效的裁剪会参与复用判断。

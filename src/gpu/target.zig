@@ -700,6 +700,7 @@ pub const Target = struct {
         slot.image_ns = 0;
         slot.passes = 0;
         slot.texels = 0;
+        slot.fed = 0;
         slot.rects = 0;
         try checked("vkResetCommandPool", d.vkResetCommandPool(self.device.handle, slot.pool, 0));
         const info = vk.VkCommandBufferBeginInfo{
@@ -826,6 +827,11 @@ pub const Target = struct {
         const slot = &self.slots[self.slot];
         slot.touched = self.now_ns;
         if (buffer.used > staging_keep) slot.crowded = self.now_ns;
+        return self.stagedSpan(buffer, offset, bytes);
+    }
+
+    fn stagedSpan(self: *Target, buffer: *const Buffer, offset: usize, len: usize) Span {
+        self.slots[self.slot].fed += len;
         return .{ .buffer = buffer.handle, .offset = offset, .bytes = buffer.bytes + offset };
     }
 
@@ -835,7 +841,7 @@ pub const Target = struct {
         const offset = std.mem.alignForwardAnyAlign(usize, other.lent, step);
         if (offset + bytes > buffer.size or !try self.idle(other, 0)) return null;
         other.lent = offset + bytes;
-        return .{ .buffer = buffer.handle, .offset = offset, .bytes = buffer.bytes + offset };
+        return self.stagedSpan(buffer, offset, bytes);
     }
 
     pub fn barrier(
@@ -1182,7 +1188,6 @@ pub const Target = struct {
             .signalSemaphoreCount = @intFromBool(signal != null),
             .pSignalSemaphores = signal,
         };
-        slot.fed = slot.staging.used;
         self.session.metrics.staged_bytes += slot.fed;
         self.session.metrics.raster_pixels += slot.texels;
         self.laps.end(.draw);
@@ -1617,6 +1622,8 @@ test "a full staging buffer takes the room of the other slot while that slot is 
     try std.testing.expectEqual(@as([*]u8, &rooms[1]), second.bytes);
     try std.testing.expectEqual(48, third.offset);
     try std.testing.expectEqual(64, target.slots[1].lent);
+    try std.testing.expectEqual(112, target.slots[0].fed);
+    try std.testing.expectEqual(0, target.slots[1].fed);
 }
 
 test "a target of an owned canvas keeps its staging up to 4 MiB and the rest while used" {

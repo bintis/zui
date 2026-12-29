@@ -181,6 +181,7 @@ const Probe = struct {
         var before = ready;
         var elapsed: u64 = 0;
         var retries: u32 = 0;
+        var attempts: profile.Attempts = .{};
         while (true) {
             const frame = cv.frame(input.now_ns, input.background);
             const done = clock(io);
@@ -197,7 +198,7 @@ const Probe = struct {
                     .end = done,
                     .gpu = cv.gpuTime(),
                     .areas = area,
-                    .trace = profile.stop(cv, old, area),
+                    .trace = attempts.stop(cv, old, area),
                     .rectangles = frame.rects.len,
                     .instances = frame.instances,
                     .draws = frame.draws,
@@ -212,6 +213,7 @@ const Probe = struct {
                 });
                 return error.NoFrame;
             }
+            attempts.retry(cv);
             retries += 1;
             try self.host.pump();
             try Io.sleep(io, .fromMicroseconds(250), .awake);
