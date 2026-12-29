@@ -114,18 +114,12 @@ pub const weights = blk: {
     break :blk values;
 };
 
-fn pick(src: Plane, uv: Point) V {
-    const size = Point{ real(src.width), real(src.height) };
-    const texel = @round(uv * size * pair(256)) + pair(0.25);
-    return src.linear(texel / pair(256) - pair(0.5));
-}
-
 fn filter(src: Plane, uv: Point, step: Point, most: Point) V {
-    if (step[0] + step[1] <= 0) return pick(src, uv);
+    if (step[0] + step[1] <= 0) return src.sample(uv);
     var sum = pixels.zero;
     for (weights, 0..) |w, i| {
         const at = uv + step * pair(real(i) - 12);
-        sum += pick(src, @min(most, at)) * all(w);
+        sum += src.sample(@min(most, at)) * all(w);
     }
     return sum;
 }
@@ -195,7 +189,7 @@ pub fn compose(
             const uv = @abs(p) * Point{ spot[2], spot[3] };
             const local = p - origin;
             var amount = raster.ramp(local, size, params.edge_width) * alpha;
-            if (corner > 0) amount *= map.coverage(local, raster.parity(x, y), 1, 0);
+            if (corner > 0) amount *= map.coverage(local, pass.direction(x, y), 1, 0);
             if (amount <= 0) continue;
             const v = filter(source, uv, .{ blur[0], blur[1] }, .{ blur[2], blur[3] });
             const value = pixels.tone(v, tone[0], tone[1]) * all(amount);

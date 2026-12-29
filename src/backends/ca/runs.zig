@@ -175,6 +175,16 @@ fn relative(view: View, group: u16, rect: [4]f32, box: Region, scale: f32) [6]f3
     return m;
 }
 
+fn enclosed(view: View, clip: model.ClipRecord, rect: zui.Rect, scale: f32) bool {
+    const m = view.world(clip.transform);
+    if (m[0] != 1 or m[1] != 0 or m[2] != 0 or m[3] != 1) return false;
+    const edge = model.widen(rect, @max(0, clip.radius) + 2 / scale);
+    const x = clip.rect[0] + m[4];
+    const y = clip.rect[1] + m[5];
+    return edge.x > x and edge.y > y and
+        edge.x + edge.w < x + clip.rect[2] and edge.y + edge.h < y + clip.rect[3];
+}
+
 pub fn version(c: anytype, run: Run, tile: Region) u64 {
     const view = c.scenes[run.key.scene].view();
     const scale = c.size.scale;
@@ -185,7 +195,11 @@ pub fn version(c: anytype, run: Run, tile: Region) u64 {
         if (raster.blank(o) or raster.shade(view, o) <= 0) continue;
         const rect = raster.boxOf(view, o, scale);
         if (!Region.edges(c.deviceBox(rect)).meets(tile)) continue;
-        if (!position_checked and (o.kind != .mask or o.clip != model.none)) {
+        if (o.kind == .mask) {
+            const m = view.world(o.transform);
+            const start = Point{ real(tile.x), real(tile.y) };
+            if (raster.Glyph.placed(m, o.rect, scale, 1, start)) |glyph| feed(&hash, glyph);
+        } else if (!position_checked) {
             feed(&hash, .{ tile.x & 1, tile.y & 1 });
             position_checked = true;
         }
@@ -206,9 +220,14 @@ pub fn version(c: anytype, run: Run, tile: Region) u64 {
         for (0..4) |_| {
             if (clip == model.none) break;
             const r = view.clips[clip];
+            clip = r.parent;
+            if (o.kind == .mask and enclosed(view, r, rect, scale)) continue;
+            if (!position_checked) {
+                feed(&hash, .{ tile.x & 1, tile.y & 1 });
+                position_checked = true;
+            }
             const pos = relative(view, r.transform, r.rect, tile, scale);
             feed(&hash, .{ pos, r.rect[2], r.rect[3], r.radius });
-            clip = r.parent;
         }
     }
     return hash.final();

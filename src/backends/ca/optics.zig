@@ -330,8 +330,6 @@ pub fn draw(
     if (cut.area() == 0) return;
     const lens = Lens.init(g, layer, src);
     const unit = pass.down / pass.scale;
-    const px: usize = @intFromFloat(@mod(@floor(pass.origin[0] / pass.down), 2));
-    const py: usize = @intFromFloat(@mod(@floor(pass.origin[1] / pass.down), 2));
     const x1: usize = @intCast(cut.x + cut.w);
     const y1: usize = @intCast(cut.y + cut.h);
     for (@as(usize, @intCast(cut.y))..y1) |y| {
@@ -339,7 +337,7 @@ pub fn draw(
             const at = Point{ real(x) + 0.5, real(y) + 0.5 };
             const device = @as(Point, pass.origin) + at * pair(pass.down);
             const p = device / pair(pass.scale);
-            const side = raster.parity(x + px, y + py) * pair(unit);
+            const side = pass.direction(x, y) * pair(unit);
             const value = evaluate(&lens, p, side);
             if (value.veil > 0) pass.target.over(x, y, .{ 0, 0, 0, value.veil }, false);
             pass.target.over(x, y, value.color, keep);

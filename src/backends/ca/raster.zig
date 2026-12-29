@@ -24,6 +24,7 @@ pub const Pass = struct {
     area: zui.Region,
     scale: f32,
     down: f32 = 1,
+    phase: [2]u1,
 
     pub fn init(target: Plane, x: i32, y: i32, scale: f32) Pass {
         return .{
@@ -32,7 +33,26 @@ pub const Pass = struct {
             .view = .{ real(target.width), real(target.height) },
             .area = target.bounds(),
             .scale = scale,
+            .phase = .{ @intCast(x & 1), @intCast(y & 1) },
         };
+    }
+
+    pub fn direction(pass: Pass, x: usize, y: usize) Point {
+        return parity(pass.phase[0] + x, pass.phase[1] + y);
+    }
+
+    fn placed(pass: Pass, r: zui.Region) zui.Region {
+        var rect = r;
+        rect.x -= @intFromFloat(pass.origin[0]);
+        rect.y -= @intFromFloat(pass.origin[1]);
+        return rect;
+    }
+
+    fn soft(pass: Pass, r: zui.Region) bool {
+        var rect = r;
+        rect.x ^= pass.phase[0];
+        rect.y ^= pass.phase[1];
+        return softCorners(rect);
     }
 
     pub fn logical(pass: Pass) zui.Rect {
@@ -240,9 +260,30 @@ pub fn blank(o: Instance) bool {
     return o.kind != .box or o.edge_width <= 0 or o.edge_color >> 24 == 0;
 }
 
-pub fn parity(x: usize, y: usize) Point {
+fn parity(x: usize, y: usize) Point {
     return .{ if (x % 2 == 0) 1 else -1, if (y % 2 == 0) 1 else -1 };
 }
+
+pub const Glyph = struct {
+    start: [2]f32,
+    offset: [2]f32,
+
+    pub fn placed(m: [6]f32, rect: [4]f32, scale: f32, down: f32, origin: Point) ?Glyph {
+        if (m[1] != 0 or m[2] != 0 or m[0] == 0 or m[3] == 0) return null;
+        const step = Point{ m[0], m[3] };
+        const move = Point{ m[4], m[5] };
+        const reach = @reduce(.Min, @abs(step)) * scale;
+        const pad = pair(1 / @max(0.0001, reach));
+        const pos = Point{ rect[0], rect[1] };
+        const lo = pos - pad;
+        const factor = pair(256 * scale / down);
+        const from = @round((lo * step + move) * factor) / pair(256);
+        return .{
+            .start = origin / pair(down) - from,
+            .offset = lo - pos,
+        };
+    }
+};
 
 const Brush = struct {
     o: Instance,
@@ -261,6 +302,7 @@ const Brush = struct {
     span: Point = pair(0),
     level: f32 = 0,
     down: f32 = 1,
+    varying: Point = pair(0),
 
     fn init(pass: Pass, view: View, o: Instance, images: []const Image) ?Brush {
         const world = view.world(o.transform);
@@ -283,11 +325,12 @@ const Brush = struct {
             const transform = view.world(clip.transform);
             index = clip.parent;
             if (clip.radius == 0 and pass.down == 1) {
-                if (aligned(transform, clip.rect, pass.scale)) |cut| {
-                    const x = cut.x - @as(i32, @intFromFloat(pass.origin[0]));
-                    const y = cut.y - @as(i32, @intFromFloat(pass.origin[1]));
-                    b.cut = b.cut.overlap(.{ .x = x, .y = y, .w = cut.w, .h = cut.h });
-                    continue;
+                if (grid(transform, clip.rect, pass.scale)) |cut| {
+                    const rect = pass.placed(cut);
+                    if (!pass.soft(rect)) {
+                        b.cut = b.cut.overlap(rect);
+                        continue;
+                    }
                 }
             }
             b.clips[b.count] = Map.init(pass, transform, clip.rect, all(clip.radius)) orelse
@@ -296,6 +339,12 @@ const Brush = struct {
         }
         if (o.kind == .mask or o.kind == .picture) {
             if (o.texture >= images.len) return null;
+            if (o.kind == .mask) {
+                if (Glyph.placed(world, o.rect, pass.scale, pass.down, pass.origin)) |glyph| {
+                    b.map.start = glyph.start;
+                    b.varying = glyph.offset;
+                }
+            }
             const image = &images[o.texture];
             b.texture = image;
             const src = @as(V, @floatFromInt(@as(@Vector(4, u16), o.source))) / all(65535);
@@ -372,10 +421,11 @@ const Brush = struct {
                 break :shadow b.fill * all(spread);
             },
             .mask => mask: {
-                if (@reduce(.Or, p < pair(0)) or @reduce(.Or, p > b.map.size)) return pixels.zero;
-                const texel = b.sample(p);
+                const q = p + b.varying;
+                if (@reduce(.Or, q < pair(0)) or @reduce(.Or, q > b.map.size)) return pixels.zero;
+                const texel = b.sample(q);
                 if (o.flags & model.flag_colored != 0) break :mask texel * all(b.fill[3]);
-                break :mask b.paint(p) * all(texel[0]);
+                break :mask b.paint(q) * all(texel[0]);
             },
             .picture => b.sample(p) * all(b.map.coverage(p, side, 1, 0)),
         };
@@ -384,13 +434,11 @@ const Brush = struct {
 };
 
 fn fill(pass: Pass, brush: *const Brush, area: zui.Region, r: zui.Region) bool {
-    const dx: i32 = @intFromFloat(pass.origin[0]);
-    const dy: i32 = @intFromFloat(pass.origin[1]);
-    const rect = zui.Region{ .x = r.x - dx, .y = r.y - dy, .w = r.w, .h = r.h };
+    const rect = pass.placed(r);
     const box = rect.overlap(area);
     if (box.area() == 0) return true;
     const color = solid(brush.view, brush.o);
-    if (!softCorners(r)) {
+    if (!pass.soft(rect)) {
         pass.target.clear(box, color);
         return true;
     }
@@ -402,7 +450,7 @@ fn fill(pass: Pass, brush: *const Brush, area: zui.Region, r: zui.Region) bool {
         pass.target.clear(.{ .x = x + 1, .y = v, .w = box.w - 2, .h = 1 }, color);
         for ([_]i32{ x, x + box.w - 1 }) |u| {
             const at = Point{ real(u) + 0.5, real(v) + 0.5 };
-            const side = parity(@intCast((dx + u) & 1), @intCast((dy + v) & 1));
+            const side = pass.direction(@intCast(u), @intCast(v));
             pass.target.over(@intCast(u), @intCast(v), brush.color(at, side), false);
         }
     }
@@ -416,8 +464,6 @@ pub fn draw(
     images: []const Image,
     shown: *zui.Frame,
 ) void {
-    const px: usize = @intFromFloat(@mod(@floor(pass.origin[0] / pass.down), 2));
-    const py: usize = @intFromFloat(@mod(@floor(pass.origin[1] / pass.down), 2));
     shown.draws +|= 1;
     for (instances) |o| {
         if (blank(o) or o.rect[2] <= 0 or o.rect[3] <= 0) continue;
@@ -439,7 +485,7 @@ pub fn draw(
         for (y0..y1) |y| {
             for (x0..x1) |x| {
                 const at = Point{ real(x) + 0.5, real(y) + 0.5 };
-                const rgba = brush.color(at, parity(px + x, py + y));
+                const rgba = brush.color(at, pass.direction(x, y));
                 pass.target.over(x, y, rgba, false);
             }
         }
@@ -566,7 +612,13 @@ test "opaque fills match shaded corner coverage with odd clips and cropped raste
     var shown = @import("../../frame.zig").idle;
     for (0..4) |offset| {
         const r = zui.Rect{ .x = real(offset), .y = 3, .w = 13, .h = 9 };
-        for (0..2) |clip| {
+        for (0..6) |mode| {
+            const clip = mode % 2;
+            const phase: [2]u1 = switch (mode / 2) {
+                0 => .{ 1, 1 },
+                1 => .{ 0, 0 },
+                else => .{ 0, 1 },
+            };
             for ([_]Plane{ p, q }, 0..) |plane, i| {
                 plane.clear(plane.bounds(), .{ 0, 0, 1, 1 });
                 s.begin();
@@ -579,9 +631,15 @@ test "opaque fills match shaded corner coverage with odd clips and cropped raste
                 s.item(12, .{ .box = .{ .rect = r, .fill = paint } });
                 s.end();
                 const v = s.view();
-                draw(.init(plane, 1, 1, 1), v, v.instances, &.{}, &shown);
+                var pass = Pass.init(plane, 1, 1, 1);
+                pass.phase = phase;
+                draw(pass, v, v.instances, &.{}, &shown);
             }
             try t.expectEqualSlices(u8, q.data, p.data);
+            if (clip == 0 and offset == 2) {
+                const red: u8 = if (mode == 4) 191 else 255;
+                try t.expectEqual(red, pixels.bytes(p.read(1, 2))[0]);
+            }
         }
     }
 }

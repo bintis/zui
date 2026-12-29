@@ -455,3 +455,29 @@ test "the second blur pass preserves sheet content only for small isolated group
         try t.expectEqual(2, c.diagnostics().blur_passes);
     }
 }
+
+test "clipped text reuses interior integer translations and updates at the clip edge" {
+    const c = try open(144, 48);
+    defer c.close();
+    const page = c.glyphPage(false) orelse return error.NoPage;
+    defer c.glyphDrop(page);
+    const white: [24]u8 = @splat(255);
+    c.glyphUpdate(page, 0, 0, 4, 6, &white, 4);
+    const q = zui.Quad{ .dest = .{ .w = 4, .h = 6 }, .source = .{ .w = 4, .h = 6 } };
+    const clip = zui.Rect{ .x = 12, .y = 2, .w = 104, .h = 42 };
+    try t.expectEqual(null, try c.tapped());
+    const sequence = [_]u32{ 42, 43, 54, 77, 11, 9, 66, 55 };
+    for (sequence, 0..) |x, i| {
+        const s = c.scene(0);
+        s.begin();
+        s.push(23, .{ .clip = .{ .rect = clip, .radius = 7 } });
+        s.push(24, .{ .transform = .{ 1, 0, 0, 1, real(x), 16 } });
+        s.item(25, .{ .glyphs = .{ .page = page, .color = red, .quads = &.{q} } });
+        s.end();
+        try draw(c, i + 1);
+        const reused = i > 0 and x > 24 and sequence[i - 1] > 24;
+        try t.expectEqual(@intFromBool(!reused), c.diagnostics().text_rasters);
+        try check(c, x, 18, if (x < 12) clear else red);
+        try check(c, x + 3, 18, red);
+    }
+}

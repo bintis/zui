@@ -149,10 +149,16 @@ pub const Plane = struct {
     }
 
     pub fn sample(p: Plane, uv: Point) V {
-        return p.linear(uv * Point{ real(p.width), real(p.height) } - pair(0.5));
+        const size = Point{ real(p.width), real(p.height) };
+        const texel = @round(uv * size * pair(256)) / pair(256);
+        return p.interpolate(texel - pair(0.5), true);
     }
 
     pub fn linear(p: Plane, at: Point) V {
+        return p.interpolate(at, false);
+    }
+
+    fn interpolate(p: Plane, at: Point, comptime fixed: bool) V {
         if (p.width == 0 or p.height == 0) return zero;
         const pos = @min(@max(at, pair(0)), Point{ real(p.width - 1), real(p.height - 1) });
         const x: usize = @intFromFloat(pos[0]);
@@ -160,10 +166,17 @@ pub const Plane = struct {
         const next = @min(x + 1, p.width - 1);
         const row = @min(y + 1, p.height - 1);
         const fx = pos[0] - real(x);
-        const high = mix(p.read(x, y), p.read(next, y), fx);
-        if (pos[1] == real(y)) return high;
-        const low = mix(p.read(x, row), p.read(next, row), fx);
-        return mix(high, low, pos[1] - real(y));
+        const fy = pos[1] - real(y);
+        const a = p.read(x, y);
+        const b = p.read(next, y);
+        if (fy == 0) return mix(a, b, fx);
+        const c = p.read(x, row);
+        if (fx == 0) return mix(a, c, fy);
+        const d = p.read(next, row);
+        if (!fixed) return mix(mix(a, b, fx), mix(c, d, fx), fy);
+        const xy = @round(fx * fy * 256) / 256;
+        const high = a * all(1 - fx - fy + xy) + b * all(fx - xy);
+        return high + c * all(fy - xy) + d * all(xy);
     }
 };
 
@@ -183,4 +196,19 @@ test "premultiplied BGRA storage, clipped copies and interpolation preserve row 
     const v = p.linear(.{ 0.5, 1 });
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), v[0], 0.002);
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), v[2], 0.002);
+}
+
+test "bilinear weights on the subtexel grid preserve constant texels and diagonal coverage" {
+    const t = std.testing;
+    var raw = [_]u8{ 0, 0, 0, 255 };
+    const p = Plane{ .data = &raw, .width = 2, .height = 2, .pitch = 2, .format = .r8 };
+    const at = Point{ 85.0 / 256.0, 86.0 / 256.0 };
+    const uv = (at + pair(0.5)) * pair(0.5);
+    try t.expectEqual(29.0 / 256.0, p.sample(uv)[0]);
+    try t.expectEqual(28, bytes(p.linear(at))[0]);
+    @memset(&raw, 255);
+    for (0..257) |i| {
+        const x = real(i) / 512;
+        try t.expectEqual(1, p.sample(.{ 0.25 + x, 0.75 - x })[0]);
+    }
 }

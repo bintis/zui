@@ -181,6 +181,7 @@ fn group(
     const sub = Pass{
         .target = p,
         .origin = fit.box[0..2].*,
+        .phase = .{ 0, @intFromBool(layer.sheet_blend) },
         .view = .{ real(size[0]), real(size[1]) },
         .scale = pass.scale,
         .down = real(fit.down),
