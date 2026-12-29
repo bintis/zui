@@ -7,8 +7,8 @@ const model = @import("scene.zig");
 const vector = @import("path.zig");
 const features = @import("features.zig");
 const surf = @import("surface.zig");
-const vk = @import("vulkan");
-const pipes = @import("gpu/pipelines.zig");
+pub const arrays = 64;
+pub const Storage = enum { r8, rgba8, bc7 };
 const Allocator = std.mem.Allocator;
 
 pub const glyphs: u8 = 0;
@@ -35,7 +35,7 @@ const max_path_chunks = 16;
 const classes = pictures + std.enums.values(zui.Format).len * 2 * sides.len;
 
 const Chunk = struct {
-    format: vk.VkFormat,
+    format: Storage,
     side: u32,
     levels: u32,
     layers: u16,
@@ -44,7 +44,7 @@ const Chunk = struct {
 
 pub fn chunk(class: u8) Chunk {
     if (class < pictures) {
-        const formats = [2]vk.VkFormat{ vk.VK_FORMAT_R8_UNORM, vk.VK_FORMAT_R8G8B8A8_UNORM };
+        const formats = [2]Storage{ .r8, .rgba8 };
         const format = formats[@intFromBool(class == color_glyphs)];
         return .{ .format = format, .side = zui.glyph_side, .levels = 1, .layers = 4 };
     }
@@ -55,7 +55,7 @@ pub fn chunk(class: u8) Chunk {
     const kind = (class - pictures) / sides.len;
     const block = kind >= 2;
     const levels: u32 = if (kind % 2 == 1) 1 else if (block) steps - 1 else steps + 1;
-    const formats = [2]vk.VkFormat{ vk.VK_FORMAT_R8G8B8A8_UNORM, vk.VK_FORMAT_BC7_UNORM_BLOCK };
+    const formats = [2]Storage{ .rgba8, .bc7 };
     const format = formats[@intFromBool(block)];
     return .{ .format = format, .side = side, .levels = levels, .layers = layers, .block = block };
 }
@@ -156,8 +156,8 @@ pub const Textures = struct {
     aged: [scene_ids]u64 = @splat(0),
     uploaded: u64 = 0,
     running: bool = false,
-    slots: [pipes.arrays]Slots = @splat(.{}),
-    surfaces: [pipes.arrays]surf.SlotInfo = @splat(.{}),
+    slots: [arrays]Slots = @splat(.{}),
+    surfaces: [arrays]surf.SlotInfo = @splat(.{}),
     pictures: std.StringHashMapUnmanaged(Picture) = .empty,
     paths: std.AutoHashMapUnmanaged(u64, Spot) = .empty,
     shelf: Shelf = .{},
@@ -320,7 +320,7 @@ pub const Textures = struct {
 
     pub fn glyph(t: *const Textures, id: u32) ?Place {
         const place = placeOf(id);
-        if (place.texture >= pipes.arrays) return null;
+        if (place.texture >= arrays) return null;
         const slots = t.slots[place.texture];
         const class = if (id & colored_page != 0) color_glyphs else glyphs;
         if (slots.class != class or place.layer >= slots.count) return null;
@@ -857,7 +857,7 @@ pub const Textures = struct {
     fn shrink(t: *Textures, group: ?bool) ?u64 {
         var chosen: ?usize = null;
         var least: u64 = std.math.maxInt(u64);
-        var ranks: [pipes.arrays]u64 = @splat(0);
+        var ranks: [arrays]u64 = @splat(0);
         var all = t.pictures.valueIterator();
         while (all.next()) |p| ranks[p.texture] = @max(ranks[p.texture], t.rank(p));
         for (t.slots, ranks, 0..) |slots, kept, index| {

@@ -2,14 +2,25 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 
+const Backend = enum { auto, vulkan, d3d11, ca };
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const backend = b.option(Backend, "backend", "Desktop rendering backend") orelse .auto;
+    const os = target.result.os.tag;
+    if (backend == .d3d11 and os != .windows) @panic("-Dbackend=d3d11 requires Windows");
+    if (backend == .ca and os != .macos) @panic("-Dbackend=ca requires macOS");
+    if (backend == .d3d11 or backend == .ca) @panic("Native window support is under construction");
+    const cpu = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
+    link(b, cpu, target, optimize, .auto, true);
+    const contract = b.step("test-contract", "Run the scene and resource tests without Vulkan");
+    contract.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cpu })).step);
     const zui = b.addModule("zui", .{ .root_source_file = b.path("src/root.zig") });
-    link(b, zui, target, optimize);
+    link(b, zui, target, optimize, backend, false);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = zui }));
     const minimal = b.createModule(.{ .root_source_file = b.path("src/minimal_check.zig") });
-    link(b, minimal, target, optimize);
+    link(b, minimal, target, optimize, backend, false);
     const min_exe = b.addExecutable(.{ .name = "zui-minimal-check", .root_module = minimal });
     const min_run = b.addRunArtifact(min_exe);
     const test_step = b.step("test", "Run the unit tests");
@@ -17,11 +28,12 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&min_run.step);
     const windows = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
     const gnu = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
-    link(b, windows, gnu, optimize);
+    link(b, windows, gnu, optimize, .vulkan, false);
     const check_windows = b.step("check-windows", "Compile zui for x86_64-windows-gnu");
     check_windows.dependOn(&b.addTest(.{ .root_module = windows }).step);
     const macos = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
-    link(b, macos, b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }), optimize);
+    const apple = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+    link(b, macos, apple, optimize, .vulkan, false);
     const check_macos = b.step("check-macos", "Compile zui for aarch64-macos");
     check_macos.dependOn(&b.addTest(.{ .root_module = macos }).step);
     const mobile = [_]struct { []const u8, []const u8, []const u8 }{
@@ -39,7 +51,7 @@ pub fn build(b: *std.Build) void {
         };
         const query = std.Target.Query.parse(.{ .arch_os_abi = entry[1] }) catch unreachable;
         const module = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
-        link(b, module, b.resolveTargetQuery(query), optimize);
+        link(b, module, b.resolveTargetQuery(query), optimize, .vulkan, false);
         const compile = b.addTest(.{ .root_module = module });
         compile.setLibCFile(.{ .cwd_relative = libc });
         step.dependOn(&compile.step);
@@ -54,19 +66,27 @@ fn link(
     zui: *std.Build.Module,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.Optimize,
+    backend: Backend,
+    logic: bool,
 ) void {
     zui.resolved_target = target;
     zui.optimize = optimize;
     zui.link_libc = true;
-    const vulkan = b.addTranslateC(.{
-        .root_source_file = b.path("src/gpu/vulkan.h"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
+    const opts = b.addOptions();
+    opts.addOption(bool, "logic", logic);
+    opts.addOption([]const u8, "renderer", @tagName(backend));
+    zui.addOptions("backend_options.zig", opts);
     const env = &b.graph.environ_map;
-    if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
-    zui.addImport("vulkan", vulkan.createModule());
+    if (!logic and (backend == .auto or backend == .vulkan)) {
+        const vulkan = b.addTranslateC(.{
+            .root_source_file = b.path("src/gpu/vulkan.h"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
+        zui.addImport("vulkan", vulkan.createModule());
+    }
     const desktop_linux = target.result.os.tag == .linux and !target.result.abi.isAndroid();
     if (desktop_linux) return zui.linkSystemLibrary("freetype", .{});
     const root = env.get("ZUI_FREETYPE") orelse return;

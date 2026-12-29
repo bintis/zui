@@ -26,7 +26,8 @@ const quiet_share = 4;
 const busy_share = 8;
 const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
 const store_step = 256 / 32;
-const pixel_limit = 1 << 20;
+const coverage_mod = @import("damage.zig");
+const pixel_limit = coverage_mod.pixel_limit;
 const grain = 0.99 / 255.0;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
@@ -128,6 +129,7 @@ pub const Canvas = struct {
     target: *targets.Target,
     pipelines: *pipes.Pipelines,
     size: zui.Size,
+    coverage: coverage_mod.View = undefined,
     atlas: *Atlas,
     seat: u3 = 0,
     version: u64 = 0,
@@ -228,10 +230,11 @@ pub const Canvas = struct {
             .seat = seat,
             .spares = opt.spare,
         };
+        c.coverage = .bind(target, &c.size);
         for (&c.scenes, 0..) |*s, at| {
             s.* = Scene.init(gpa, &atlas.textures, @intCast(@as(u5, c.seat) * c.scenes.len + at));
             s.scale = size.scale;
-            s.home = c;
+            s.home = &c.coverage;
         }
         errdefer c.release();
         for (std.enums.values(Record)) |table| {
@@ -328,11 +331,7 @@ pub const Canvas = struct {
     }
 
     pub fn deviceBox(c: *const Canvas, r: zui.Rect) [4]i32 {
-        const s = c.size.scale;
-        return .{
-            pixel(@floor(r.x * s)),        pixel(@floor(r.y * s)),
-            pixel(@ceil((r.x + r.w) * s)), pixel(@ceil((r.y + r.h) * s)),
-        };
+        return coverage_mod.deviceBox(r, c.size.scale);
     }
 
     pub fn pictureFullRes(
@@ -983,7 +982,7 @@ pub const Canvas = struct {
             shape.levels = @min(k.levels, 2);
             const span = try t.reserve(64, 16);
             try t.hold(1);
-            var image = try Image.create(t.device, shape, k.format, usage);
+            var image = try Image.create(t.device, shape, targets.formatOf(k.format), usage);
             defer t.retire(.{ .image = image });
             try t.move(&image, write_layout);
             if (!k.block) try c.wipe(&image, 0);
@@ -1541,10 +1540,6 @@ pub fn layered(scenes: []const Scene) usize {
     return count;
 }
 
-fn pixel(value: f32) i32 {
-    return @intFromFloat(std.math.clamp(value, -pixel_limit, pixel_limit));
-}
-
 test "pooled layer size leaves limit texel, paint pass, and composite scissor invariant" {
     const Mock = struct {
         var vp: vk.VkViewport = undefined;
@@ -1682,10 +1677,11 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         .size = .{ .width = 3840, .height = 2160, .scale = 2 },
         .atlas = &atlas,
     };
+    c.coverage = .bind(&target, &c.size);
     for (&c.scenes, 0..) |*s, at| {
         s.* = Scene.init(gpa, &atlas.textures, @intCast(at));
         s.scale = 2;
-        s.home = &c;
+        s.home = &c.coverage;
     }
     defer {
         for (&c.scenes) |*s| s.deinit();

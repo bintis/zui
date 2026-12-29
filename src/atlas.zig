@@ -244,7 +244,7 @@ pub const Atlas = struct {
             .levels = k.levels,
             .array = true,
         };
-        a.arrays[index] = try Image.create(a.device, shape, k.format, usage);
+        a.arrays[index] = try Image.create(a.device, shape, targets.formatOf(k.format), usage);
         a.held[index] = class;
     }
 

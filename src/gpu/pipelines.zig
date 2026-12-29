@@ -12,7 +12,7 @@ const allocator = std.heap.c_allocator;
 const log = std.log.scoped(.zui);
 
 pub const stores = 5;
-pub const arrays = 64;
+pub const arrays = @import("../textures.zig").arrays;
 pub const stages = vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT;
 
 const set_limit = 256;
