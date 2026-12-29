@@ -362,7 +362,7 @@ pub const Scene = struct {
                 .from = from,
                 .to = to,
                 .runs = runs,
-                .area = join(before, entry.bounds),
+                .area = s.placedBox(entry.group, before) orelse .{},
                 .track = .{
                     .curve = e.ease.curve,
                     .start_ns = s.now_ns,
@@ -376,6 +376,7 @@ pub const Scene = struct {
             ring.place(s, e.slot, initial);
             const bounds = s.reach(initial.kind, asRect(initial.rect), initial.soft, world);
             s.position(e.item, bounds);
+            s.expose(e.item);
         }
         std.mem.swap(std.ArrayList(Going), &s.going, &s.passing);
     }
@@ -388,22 +389,25 @@ pub const Scene = struct {
             const chunk = &s.now.chunks.items[index >> 6];
             chunk.bounds = chunk.bounds.join(bounds);
         }
+    }
+
+    fn placedBox(s: *const Scene, group: u16, bounds: Rect) ?Rect {
+        const n = s.now.node(group);
+        return s.shown(s.now.nodes.items, group, n.delta, n.mask, bounds);
+    }
+
+    fn expose(s: *Scene, item_index: u32) void {
+        const e = s.now.items.items[item_index];
         if (e.group == none) return;
         const nodes = s.now.nodes.items;
-        const owner = &nodes[e.group];
-        owner.own = join(owner.own, bounds);
-        var local = bounds;
-        var visible = boundsOf(owner.delta, bounds);
+        var visible = boundsOf(nodes[e.group].delta, e.bounds);
         var group = e.group;
         while (group != none) : (group = nodes[group].parent) {
             const n = &nodes[group];
-            n.bounds = join(n.bounds, local);
-            if (n.blur > 0) {
-                local = widen(local, 2 * n.blur + 2);
-                visible = widen(visible, 2 * n.blur + 2);
-            }
+            if (n.layered()) break;
             if (n.mask) |clip| visible = visible.overlap(clip);
-            if (visible.w > 0 and visible.h > 0) n.live = join(n.live, visible);
+            if (visible.w <= 0 or visible.h <= 0) break;
+            n.live = join(n.live, visible);
         }
     }
 
@@ -611,7 +615,6 @@ pub const Scene = struct {
                 if (r) |box| s.mark(box);
             }
         }
-        if (shifted) s.refresh();
         var kept: usize = 0;
         for (s.owned.items) |o| {
             if (o.track.still(o.property)) continue;
@@ -631,17 +634,23 @@ pub const Scene = struct {
             const owner = s.now.node(group);
             const next = s.reach(o.kind, asRect(o.rect), o.soft, owner.world);
             s.position(item_index, next);
-            const changed = one.area.join(next);
-            one.area = next;
             if (s.diff) {
-                const visible = s.shown(nodes, group, owner.delta, owner.mask, changed);
-                if (visible) |box| s.mark(box);
+                const visible = s.placedBox(group, next);
+                const previous: ?Rect = if (one.area.w > 0) one.area else null;
+                const changed = if (visible) |v| join(previous, v) else previous;
+                if (changed) |box| s.mark(box);
+                one.area = visible orelse .{};
             }
-            if (one.track.at(now_ns).done) continue;
+            if (one.track.at(now_ns).done) {
+                shifted = shifted or group != none;
+                continue;
+            }
             s.going.items[moving] = one;
             moving += 1;
         }
         s.going.shrinkRetainingCapacity(moving);
+        if (shifted) s.refresh();
+        for (s.going.items) |held| s.expose(s.now.eased.items[held.order].item);
         s.dropLeft(now_ns);
         return moving > 0 or active or (timed and (!s.diff or s.whole or s.damage.items.len > 0));
     }
