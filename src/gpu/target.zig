@@ -290,6 +290,14 @@ pub const Shot = struct {
     ns: u64 = 0,
 };
 
+pub const Course = struct {
+    jobs: u32 = 0,
+    began_us: i64 = 0,
+    ended_us: i64 = 0,
+    seen_us: i64 = 0,
+    behind: u32 = 0,
+};
+
 const Laps = struct {
     const Phase = enum { upload, commands, acquire, draw, made, layers, submit, present, after };
     const phases = std.enums.values(Phase).len;
@@ -352,6 +360,7 @@ pub const Target = struct {
     slot: usize = 0,
     timer: vk.VkQueryPool = null,
     gpu_ns: u64 = 0,
+    course: Course = .{},
     recording: bool = false,
     rendering: bool = false,
     blended: bool = false,
@@ -1246,6 +1255,12 @@ pub const Target = struct {
         if (self.device.zero[1] == 0) return;
         const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
+        const course = &self.course;
+        course.jobs += 1;
+        course.began_us += began_us;
+        course.ended_us += ended_us;
+        course.seen_us += @intCast((clock() -| slot.sent_ns) / std.time.ns_per_us);
+        course.behind += @intFromBool(slot.behind);
         if (ended_us <= behind_us and ended_us - began_us <= late_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
             "{d} px, {d} KiB in, its image presented before at {d} ns, shown as {d} rects, " ++
