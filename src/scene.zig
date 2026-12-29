@@ -125,12 +125,22 @@ pub const Build = struct {
         }
     }
 
+    pub fn coverage(b: *const Build, n: *const Node, r: Rect, scale: f32) Rect {
+        if (n.effect == none or b.effects.items[n.effect] == .glass) return r;
+        return widen(r, 1 / scale);
+    }
+
     pub fn node(b: *const Build, group: u16) *const Node {
         return if (group == none) &root else &b.nodes.items[group];
     }
 };
 
-const Owned = struct { tag: Tag, property: zui.Property, track: motion.Track };
+const Owned = struct {
+    tag: Tag,
+    property: zui.Property,
+    track: motion.Track,
+    settled: bool = false,
+};
 
 const Tail = struct { node: u16, instance: u32, item: u32, gradient: u32, clip: u32 };
 const Start = struct { tag: Tag, motion: zui.Motion };
@@ -340,7 +350,10 @@ pub const Scene = struct {
             at -= 1;
             const n = &nodes[at];
             if (n.hasBackdrop()) {
-                if (n.area) |a| n.bounds = join(n.bounds, boundsOf(n.world, a));
+                if (n.area) |a| {
+                    const box = s.now.coverage(n, boundsOf(n.world, a), s.scale);
+                    n.bounds = join(n.bounds, box);
+                }
             }
             if (n.parent == none) continue;
             const b = widen(n.bounds orelse continue, if (n.blur > 0) 2 * n.blur + 2 else 0);
@@ -616,6 +629,7 @@ pub const Scene = struct {
         var active = false;
         var live = s.moved or s.loose;
         for (s.owned.items) |*o| {
+            o.settled = false;
             live = live or !o.track.rested();
             const state = o.track.at(now_ns);
             const due = if (state.done) std.math.maxInt(u64) else o.track.dueNs(now_ns);
@@ -623,6 +637,7 @@ pub const Scene = struct {
             if (due != 0) s.step_ns = @min(s.step_ns, due);
             if (!state.done or o.track.rested()) continue;
             o.track.settle();
+            o.settled = true;
             s.moved = true;
         }
         const timed = s.step_ns != std.math.maxInt(u64);
@@ -638,18 +653,20 @@ pub const Scene = struct {
             const hue = n.hue;
             const old_mask = n.mask;
             s.locate(n);
+            var final = false;
             for (own) |o| {
+                final = final or o.settled;
                 s.step_ns = @min(s.step_ns, o.track.stepNs(o.property, n.mask, n.box(), s.scale));
             }
             const same = std.meta.eql(.{ delta, shade, hue }, .{ n.delta, n.shade, n.hue });
             n.shifted = !same or !std.meta.eql(old_mask, n.mask);
             shifted = shifted or n.shifted;
-            if (same or own.len == 0) continue;
+            if ((same and !final) or own.len == 0) continue;
             const bounds = n.bounds orelse continue;
             const Span = struct { m: [6]f32, k: ?Rect };
             for ([2]Span{ .{ .m = delta, .k = old_mask }, .{ .m = n.delta, .k = n.mask } }) |sp| {
                 const r = s.shown(nodes, @intCast(at), sp.m, sp.k, bounds);
-                if (r) |box| s.mark(box);
+                if (r) |box| s.mark(s.now.coverage(n, box, s.scale));
             }
         }
         var kept: usize = 0;
@@ -721,7 +738,10 @@ pub const Scene = struct {
                 const back_hit = n.hasBackdrop() and n.depth == depth - @intFromBool(!lay);
                 if (back_hit) {
                     try s.flush(out, &run);
-                    const box = if (s.clipped(@intCast(next))) |k| k.rect else null;
+                    const box = if (s.clipped(@intCast(next))) |k|
+                        s.now.coverage(&n, k.rect, s.scale)
+                    else
+                        null;
                     if (box == null or box.?.meets(area)) {
                         try out.append(s.gpa, .{ .backdrop = @intCast(next) });
                     }
@@ -869,7 +889,10 @@ pub const Scene = struct {
             i -= 1;
             const n = &nodes[i];
             if (n.layered() or n.hasBackdrop()) {
-                const box = if (s.clipped(@intCast(i))) |k| k.rect else all;
+                const box = if (s.clipped(@intCast(i))) |k|
+                    s.now.coverage(n, k.rect, s.scale)
+                else
+                    all;
                 n.live = if (n.layered()) box else join(n.live, box);
             } else if (n.mask) |m| {
                 if (n.live) |l| {

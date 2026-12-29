@@ -155,8 +155,8 @@ const Walk = struct {
 
     fn gatherPane(w: *Walk, build: *const Build, pane: ?Entry) void {
         const e = pane orelse return;
-        const mask = build.nodes.items[e.group].mask;
-        if (mask) |m| w.s.gather(m) else w.s.whole = true;
+        const n = build.node(e.group);
+        if (n.mask) |m| w.s.gather(build.coverage(n, m, w.s.scale)) else w.s.whole = true;
     }
 };
 

@@ -621,3 +621,55 @@ test "dropLeft shrinks sent without zeroing retained pages or setting fresh" {
     try testing.expect(!s.fresh);
     try testing.expectEqualSlices(u64, &.{0x55}, s.sent.items);
 }
+
+test "a rounded wave invalidates the last sample outside the mathematical clip" {
+    if (!zui.features.active.theme_wave) return error.SkipZigTest;
+    var b: Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    const view: Rect = .{ .x = 215, .y = 206, .w = 160, .h = 110 };
+    for (0..2) |i| {
+        s.damage.clearRetainingCapacity();
+        s.begin();
+        const wave: zui.ThemeWave = .{ .radius = @floatFromInt(40 + i), .radii = @splat(9) };
+        s.push(57, .{ .clip = .{ .rect = view }, .theme_wave = &wave });
+        s.pop();
+        s.end();
+    }
+    const edge = Rect{ .x = 217, .y = 316, .w = 1, .h = 1 };
+    var hit = false;
+    for (s.damage.items) |r| hit = hit or r.meets(edge);
+    try testing.expect(hit);
+    var list: std.ArrayList(Step) = .empty;
+    defer list.deinit(s.gpa);
+    try s.steps(edge, null, &list);
+    try testing.expectEqual(1, list.items.len);
+    try testing.expectEqual(0, list.items[0].backdrop);
+}
+
+test "the final GPU sample is invalidated even if the CPU transform already rounded to rest" {
+    var b: Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    s.begin();
+    s.push(101, .{ .transform = .{ 1, 0, 0, 1, 4, 3 } });
+    s.item(102, square(4, 1));
+    s.pop();
+    s.end();
+    try s.animate(101, .{
+        .property = .translation,
+        .from = .{ 0, 0 },
+        .to = .{ 120, 0 },
+        .duration_ms = 1000,
+        .curve = .{ .cubic = .{ 0.25, 0.25, 0.75, 0.75 } },
+    }, 0);
+    _ = s.advance(std.time.ns_per_s - 1);
+    s.damage.clearRetainingCapacity();
+    try testing.expect(!s.advance(std.time.ns_per_s + ms));
+    try testing.expect(s.damage.items.len > 0);
+    s.damage.clearRetainingCapacity();
+    try testing.expect(!s.advance(std.time.ns_per_s + 2 * ms));
+    try testing.expectEqual(0, s.damage.items.len);
+}

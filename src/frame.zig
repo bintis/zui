@@ -163,7 +163,8 @@ pub fn gather(c: anytype) void {
             const pad: f32 = if (n.effect != model.none) pad: {
                 const e = &s.now.effects.items[n.effect];
                 if (!e.reads()) continue;
-                break :pad @floatFromInt(e.padPixels(scale));
+                const reach = e.padPixels(scale);
+                break :pad @floatFromInt(if (e.* == .glass) reach else @max(reach, 1));
             } else @ceil(n.backdrop_blur * scale);
             const rect = c.edge(s.clipped(@intCast(at))).rect;
             if (rect.w <= 0 or rect.h <= 0) continue;
