@@ -52,7 +52,17 @@ pub fn Queue(comptime Stage: type) type {
             const reused = &q.slots[q.next].stage;
             q.swap = false;
             if (reused.fits(t.width, t.height)) return;
-            q.swap = t.unread == q.slots.len;
+            const available = q.slots.len - t.unread;
+            if (available > 1) {
+                for (1..available) |i| {
+                    const old = &q.slots[(q.next + i) % q.slots.len].stage;
+                    if (old.fits(t.width, t.height)) {
+                        std.mem.swap(Stage, old, reused);
+                        return;
+                    }
+                }
+            }
+            q.swap = available == 0;
             const into = if (q.swap) &q.scratch else reused;
             if (!into.fits(t.width, t.height)) try into.prepare(t.gpa, t.device, t.width, t.height);
         }
@@ -92,6 +102,7 @@ pub fn Queue(comptime Stage: type) type {
             const out = q.pixels[0..s.bytes];
             if (!try s.stage.read(t.device, s.boxes(), out)) return null;
             t.unread -= 1;
+            if (t.unread == 0) q.next = head;
             return .{ .ns = s.ns, .rects = s.boxes(), .pixels = out };
         }
     };

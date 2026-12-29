@@ -63,6 +63,7 @@ pub const Stage = struct {
 
     pub fn record(st: *Stage, _: *Device, im: *const Image, _: []const zui.Box) void {
         st.value = im.pixel;
+        st.ready = false;
     }
 
     pub fn read(st: *Stage, _: *Device, _: []const zui.Box, out: []u8) !bool {
@@ -284,4 +285,38 @@ test "ready events identify only current references across windows and seat reus
     c.dropPicture(key);
     try equal([3]u4{ 8, 0, 0 }, watch.removed);
     try expect(@sizeOf(tex.Picture) <= 112);
+}
+
+test "readback allocates by peak unread depth and preserves outstanding shots" {
+    const c = try Canvas.open(mem, win, size);
+    defer c.close();
+    const bytes = 24 * 12 * 4;
+    try equal(null, try c.tapped());
+    for (1..17) |i| {
+        c.target.driver.color = @intCast(i);
+        c.damage(partial);
+        try expect(c.frame(i, black).drawn);
+        try read(c, @intCast(i), if (i == 1) bytes else 24);
+        try equal(2 * bytes, c.memory().taps);
+        try equal(0, c.status().unread);
+    }
+    for (17..34) |i| {
+        c.target.driver.color = @intCast(i);
+        c.damage(partial);
+        try expect(c.frame(i, black).drawn);
+        if (i == 17) continue;
+        try equal(2, c.status().unread);
+        try read(c, @intCast(i - 1), 24);
+        try equal(3 * bytes, c.memory().taps);
+    }
+    for (34..37) |i| {
+        c.target.driver.color = @intCast(i);
+        c.damage(partial);
+        try expect(c.frame(i, black).drawn);
+    }
+    try equal(3, c.status().unread);
+    try equal(4 * bytes, c.memory().taps);
+    try read(c, 34, 24);
+    try read(c, 35, 24);
+    try read(c, 36, bytes);
 }
