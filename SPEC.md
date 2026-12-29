@@ -5,9 +5,63 @@
 
 ## 1. 范围（P0）
 
-- 平台：Linux Wayland、Windows（`VK_KHR_win32_surface`）、macOS 和 iOS（MoltenVK，`VK_EXT_metal_surface`）、Android（`libvulkan.so`，`VK_KHR_android_surface`）。所有平台用同一个 Vulkan 后端。平台差异只在 `src/gpu/window_system.zig`。
-- 内容：Vulkan 设备、实例渲染、纹理数组、路径栅格化、离屏层（边缘渐隐）、`Scene`、组动效、命中测试。
-- 不在 P0：窗口和输入（调用方负责）、文字整形（调用方把字形放进 glyph 页）、BC7 上传路径之外的图片格式、项目动效（只有组动效）。
+- 支持 Linux Wayland、Windows、macOS、iOS 和 Android。
+- 内容包括实例渲染、纹理、路径栅格化、离屏层、保留式场景、动效与命中测试。
+- 窗口系统、输入、文本整形、应用控件与图片解码由调用方提供。
+
+### 1.1 桌面目标和兼容期
+
+同一二进制只编入一个绘制和提交实现。应用负责窗口、事件、文字整形和图片解码。
+ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`、`Size`、`Atlas`、
+`Canvas` 和 `Scene` 调用。兼容基准是提交 `4f666315e51d7fc9084e352791dd5f5316f89d9d`。
+
+| 目标 | 实现 | Surface.display | Surface.window |
+| --- | --- | --- | --- |
+| Linux 桌面 | Vulkan | wl_display | wl_surface |
+| Windows | Vulkan 对照或 D3D11、DXGI | HINSTANCE | HWND |
+| macOS | Core Animation | 宿主视图 | 父 CALayer |
+| macOS Vulkan 对照和 iOS | MoltenVK | 宿主对象 | CAMetalLayer |
+| Android | Vulkan | 宿主对象 | ANativeWindow |
+
+- 构建选项为 `-Dbackend=auto|vulkan|d3d11|ca`。兼容期 auto 保持原版的 Vulkan 选择。
+  iOS 和 Android 只使用现有路径。D3D11 仅适用于 Windows。CA 仅适用于 macOS。
+  选项与目标不相容时构建失败。原生目标不加载 Vulkan，不需要 Vulkan 头和着色器。
+- 每个窗口只有一个提交方。窗口及其连接、视图或父层由调用方保持到 detach 或 close。
+  CA 的层操作在主线程上完成。库只修改自己添加的子树。D3D11 以窗口样式和实际合成能力
+  区分普通与预乘透明窗口。父层材质和窗口输入保留给应用。
+- 原有调用与特性是最低要求。未通过本机功能、逐帧画面、内存和所有可配对性能指标的
+  实现保持实验状态。缺显示、平台或必需指标时继续提供原路径。不能放宽门槛或跳过特性。
+  运行时不可在同一窗口另启第二个后端。切换使用独立构建和旧版本包。
+
+### 1.2 帧与所有权
+
+- 一个线程。输入时间是调用方单调时钟的纳秒值。每次 frame 只采样一次动效。
+  帧视图借用当次节点、实例、批次和资源代次。持久层只保存自有内容或受控的资源引用。
+  每个实例 64 字节。帧执行不阻塞等待重试。宿主根据返回状态决定下次唤醒。
+- `prepare` 尝试准备目标，`status` 只读。状态包含 ready、stale、busy、paused、
+  detached 和 lost。隐藏、零宽或零高时保留变化并停止提交。重新显示、重绑和重建后
+  首帧完整刷新。设备丢失使所有共享画布失效。宿主按原始来源重建共享资源和外部输入。
+- `capabilities` 报告实际后端、呈现模式、透明、取帧、压缩、导入、管线缓存和 GPU 计时。
+  无稳定的异步时间戳时，`gpuTime` 返回 0。CPU 提交时间与显示时间另记。
+  `diagnostics` 给出阶段、上传、栅格化、复制、呈现区域和复用计数。
+- `Frame.drawn` 只在输出成功交付时成立。此时空的 `rects` 表示整帧。
+  `rects` 记录本次重画范围。输出变化还包含上次成功提交后积累的未交付部分。
+  每个目标缓冲另记欠补区域。复制区域合并欠补区与本次变化。提示按后端规则计算。
+  只有提交成功才能推进历史。失败时保留变化、撤销未发布的取帧，必要时整面刷新。
+- `hit` 在逻辑坐标中按显示顺序逆序查询，遵守组变换、圆角与裁剪。返回场景、项目和组标识。
+  `scroll` 只提供复用提示。比例、内容、依赖或裁剪不符时走普通重绘。背景复用必须验证
+  输入顺序、区域、缩放和效果依赖。`setOptimizations` 分开控制局部补拷、滚动和背景复用。
+- `Atlas` 最多供八个画布共享，生命周期长于全部关联画布。每个画布独立保存四个场景、
+  目标历史和读回队列。`limits` 与 `setLimits` 管理预算。`pictureInfo` 给出尺寸、就绪和版本。
+  连发替换只发布最新版本。`setPictureListener` 在可用和移除时同步通知，键只在回调中借用。
+  回调不得重入修改该共享域。调用方移交的像素按原契约释放一次。
+- 外部资源由生产者保证交付前完成写入。接口不提供安全同步的输入须拒绝。
+  原生资源按各自的 GPU 完成或合成器释放信号回收。首次或中断后的取帧完整，
+  按序返回预乘 BGRA8，最多保留三帧。Linux 的导出缓冲与同步文件独立于窗口交换链。
+  非 Linux 目标不提供此导出能力。
+
+下列有关 Vulkan 对象、命令和交换链的实现细节适用于 Vulkan 构建。
+桌面原生实现遵守上述共同语义，按各自系统的 API 管理资源。
 
 ## 2. 目录
 
@@ -201,7 +255,7 @@ pub const HostHeap = struct {
 
 `Canvas`：
 
-- `open` 打开设备和 swap chain。每个进程一个设备。`Unavailable`：没有 Vulkan 或 surface 不能用。
+- 在 Vulkan 构建中，`open` 打开设备和 swap chain。每个进程一个设备。`Unavailable`：没有 Vulkan 或 surface 不能用。
 - `detach` 删除 swap chain 和 surface，保留设备、图片和场景。窗口消失时调用（Android 进入后台）。之后 `frame` 不画，`drawn = false`。
 - `attach` 在新窗口上做新 surface。下一帧重建 swap chain 并整面重画。`Unavailable`：surface 不能用。
 - surface 支持 identity 变换时，swap chain 用 identity；不支持时用 surface 的当前变换。Android 上 `VK_SUBOPTIMAL_KHR` 不重建 swap chain。
