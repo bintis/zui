@@ -16,6 +16,8 @@ pub const View = struct {
     index: u8,
     nodes: []const model.Node,
     items: []const model.Entry,
+    item_tags: []const zui.Tag,
+    old_tags: []const zui.Tag,
     instances: []const model.Instance,
     gradients: []const model.GradientRecord,
     clips: []const model.ClipRecord,
@@ -31,6 +33,8 @@ pub const View = struct {
             .index = s.index % @import("textures.zig").canvas_scenes,
             .nodes = s.now.nodes.items,
             .items = s.now.items.items,
+            .item_tags = s.now.item_tags.items,
+            .old_tags = s.before.item_tags.items,
             .instances = s.now.instances.items,
             .gradients = s.now.gradients.items,
             .clips = s.now.clips.items,
@@ -82,11 +86,12 @@ pub const View = struct {
     }
 
     pub fn hit(view: View, point: Point) ?Hit {
-        var at = view.items.len;
+        var at = view.item_tags.len;
         while (at > 0) {
             at -= 1;
             const item = &view.items[at];
-            if (item.tag == 0) continue;
+            const tag = view.item_tags[at];
+            if (tag == 0) continue;
             const group = view.groupAt(item.group, point) orelse continue;
             const p = view.local(item.group, point) orelse continue;
             const end = item.first + item.count;
@@ -95,7 +100,7 @@ pub const View = struct {
                 if (slot.opacity <= 0) continue;
                 const radii: @Vector(4, f32) = @floatCast(@as(@Vector(4, f16), slot.radii));
                 if (!inside(slot.rect, radii, p)) continue;
-                return .{ .scene = view.index, .tag = item.tag, .group = group };
+                return .{ .scene = view.index, .tag = tag, .group = group };
             }
         }
         return null;
@@ -140,7 +145,7 @@ pub fn pick(size: zui.Size, scenes: []const model.Scene, point: Point) ?Hit {
 
 test "a borrowed frame keeps 64-byte slots and exact item identities" {
     try std.testing.expectEqual(64, @sizeOf(model.Instance));
-    try std.testing.expect(@sizeOf(model.Entry) <= 36);
+    try std.testing.expectEqual(32, @sizeOf(model.Entry));
     var work: zui.Replay = undefined;
     try work.open(std.testing.allocator);
     defer work.close();
@@ -152,12 +157,12 @@ test "a borrowed frame keeps 64-byte slots and exact item identities" {
         scene.pop();
         scene.end();
         const borrowed = scene.view();
-        try std.testing.expectEqual(tag, borrowed.items[0].tag);
+        try std.testing.expectEqual(tag, borrowed.item_tags[0]);
         try std.testing.expectEqual(12, borrowed.key(0).?);
         try std.testing.expectEqual(tag, scene.hit(.{ 9, 5 }).?.tag);
         try std.testing.expect(borrowed.instances.ptr == scene.now.instances.items.ptr);
     }
-    try std.testing.expectEqual(8675309, scene.view().old_items[0].tag);
+    try std.testing.expectEqual(8675309, scene.view().old_tags[0]);
     scene.begin();
     for (0..2) |_| {
         scene.push(9, .{});
@@ -217,7 +222,7 @@ test "logical hit follows a moving rounded clip and scene stacking" {
     try t.expectEqual(expected, pick(size, &scenes, center).?);
 }
 
-test "item round corners, clipped exits and transparent groups do not mask lower hits" {
+test "item round corners and transparent groups do not mask lower hits" {
     var work: zui.Replay = undefined;
     try work.open(std.testing.allocator);
     defer work.close();

@@ -81,14 +81,7 @@ pub const MotionRecord = extern struct {
 };
 pub const Step = union(enum) { draw: struct { first: u32, count: u32 }, layer: u16, backdrop: u16 };
 
-pub const Entry = struct {
-    bounds: Rect,
-    hash: u64 align(4),
-    first: u32,
-    count: u16,
-    group: u16,
-    tag: Tag = 0,
-};
+pub const Entry = struct { bounds: Rect, hash: u64, first: u32, count: u16, group: u16 };
 
 const Eased = struct { tag: Tag, slot: u32, item: u32, ease: zui.Ease, to: Instance = undefined };
 
@@ -117,6 +110,7 @@ pub const Build = struct {
     instances: std.ArrayList(Instance) = .empty,
     gradients: std.ArrayList(GradientRecord) = .empty,
     tags: std.ArrayList(Tag) = .empty,
+    item_tags: std.ArrayList(Tag) = .empty,
     eased: std.ArrayList(Eased) = .empty,
     chunks: std.ArrayList(Chunk) = .empty,
     effects: std.ArrayList(glass_mod.Effect) = .empty,
@@ -244,7 +238,7 @@ pub const Scene = struct {
     }
 
     fn reserve(s: *Scene) void {
-        const lists = .{ "items", "instances", "nodes", "tags", "clips", "chunks" };
+        const lists = .{ "items", "instances", "nodes", "tags", "item_tags", "clips", "chunks" };
         inline for (lists) |name| {
             const dest = &@field(s.now, name);
             const count = @field(s.before, name).items.len;
@@ -264,9 +258,27 @@ pub const Scene = struct {
     }
 
     pub fn item(s: *Scene, tag: Tag, value: zui.Item) void {
+        const first = s.now.items.items.len;
         s.add(tag, value) catch {
             s.failed = true;
+            return;
         };
+        const end_index = s.now.items.items.len;
+        if (tag == 0 or first == end_index) return;
+        const list = &s.now.item_tags;
+        if (first == list.items.len and first + 1 == end_index) {
+            list.append(s.gpa, tag) catch {
+                s.failed = true;
+            };
+        } else {
+            const used = list.items.len;
+            list.resize(s.gpa, end_index) catch {
+                s.failed = true;
+                return;
+            };
+            @memset(list.items[used..first], 0);
+            @memset(list.items[first..], tag);
+        }
     }
 
     pub fn push(s: *Scene, tag: Tag, group: zui.Group) void {
@@ -1162,7 +1174,6 @@ pub const Scene = struct {
                 try s.now.items.append(s.gpa, .{
                     .bounds = s.reach(.box, b.rect, 0, owner.world),
                     .hash = hash,
-                    .tag = tag,
                     .group = group,
                     .first = @intCast(first),
                     .count = try ring.split(s, first, owner.depth),
@@ -1194,7 +1205,6 @@ pub const Scene = struct {
                 try s.now.items.append(s.gpa, .{
                     .bounds = s.reach(.shadow, rect, soft_h, owner.world),
                     .hash = hash,
-                    .tag = tag,
                     .first = @intCast(first),
                     .count = 1,
                     .group = group,
@@ -1255,7 +1265,6 @@ pub const Scene = struct {
                     s.now.items.appendAssumeCapacity(.{
                         .bounds = wide,
                         .hash = hash +% part,
-                        .tag = tag,
                         .first = @intCast(first + off),
                         .count = @intCast(count),
                         .group = group,
@@ -1287,7 +1296,6 @@ pub const Scene = struct {
         }
         try s.now.items.append(s.gpa, .{
             .bounds = box.?,
-            .tag = tag,
             .hash = hash,
             .first = @intCast(first),
             .count = @intCast(added.len),
