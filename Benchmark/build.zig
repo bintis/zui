@@ -64,11 +64,15 @@ fn scanProtocol(b: *Build, p: Protocol, kind: []const u8, suffix: []const u8) Bu
     return run.addOutputFileArg(b.fmt("{s}{s}", .{ p.name, suffix }));
 }
 
-fn zuiPath(b: *Build, sub: []const u8) Build.LazyPath {
-    if (b.graph.environ_map.get("ZUI_ROOT")) |root| {
-        if (root.len > 0) return .{ .cwd_relative = b.pathJoin(&.{ root, sub }) };
-    }
-    return b.path(b.fmt("../{s}", .{sub}));
+fn overrideRoot(b: *Build) ?[]const u8 {
+    const override = b.graph.environ_map.get("ZUI_ROOT") orelse return null;
+    if (override.len == 0) return null;
+    const cwd = std.Io.Dir.cwd();
+    const io = b.graph.io;
+    const up = b.root.joinString(b.allocator, "..") catch @panic("oom");
+    const repo = cwd.realPathFileAlloc(io, up, b.allocator) catch return override;
+    const requested = cwd.realPathFileAlloc(io, override, b.allocator) catch return override;
+    return if (std.mem.eql(u8, repo, requested)) null else requested;
 }
 
 fn buildZuiModule(
@@ -76,14 +80,18 @@ fn buildZuiModule(
     target: Build.ResolvedTarget,
     optimize: std.builtin.Optimize,
 ) *Build.Module {
+    const root = overrideRoot(b) orelse {
+        const zui = b.dependency("zui", .{ .target = target, .optimize = optimize });
+        return zui.module("zui");
+    };
     const zui_mod = b.createModule(.{
-        .root_source_file = zuiPath(b, "src/root.zig"),
+        .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ root, "src/root.zig" }) },
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
     const vk_c = b.addTranslateC(.{
-        .root_source_file = zuiPath(b, "src/gpu/vulkan.h"),
+        .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ root, "src/gpu/vulkan.h" }) },
         .target = target,
         .optimize = optimize,
         .link_libc = true,
@@ -92,7 +100,6 @@ fn buildZuiModule(
         if (inc.len > 0) vk_c.addIncludePath(.{ .cwd_relative = inc });
     }
     zui_mod.addImport("vulkan", vk_c.createModule());
-    addPkgConfig(b, null, zui_mod, &.{"freetype2"});
     return zui_mod;
 }
 
@@ -101,6 +108,7 @@ pub fn build(b: *Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const zui_mod = buildZuiModule(b, target, optimize);
+    addPkgConfig(b, null, zui_mod, &.{"freetype2"});
     const tc = b.addTranslateC(.{
         .root_source_file = b.path("src/c.h"),
         .target = target,
