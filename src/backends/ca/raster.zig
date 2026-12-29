@@ -264,9 +264,18 @@ fn parity(x: usize, y: usize) Point {
     return .{ if (x % 2 == 0) 1 else -1, if (y % 2 == 0) 1 else -1 };
 }
 
+fn coloredGlyph(texel: V, opacity: f32) V {
+    if (texel[3] < 1 or opacity != 1) return texel * all(opacity);
+    const fixed = @round(texel * all(255 * 256));
+    const rgba = @floor((fixed + all(127)) / all(256));
+    return rgba * all(1.0 / 255.0);
+}
+
 pub const Glyph = struct {
     start: [2]f32,
     offset: [2]f32,
+    opposite: [2]f32,
+    end: [2]f32,
 
     pub fn placed(m: [6]f32, rect: [4]f32, scale: f32, down: f32, origin: Point) ?Glyph {
         if (m[1] != 0 or m[2] != 0 or m[0] == 0 or m[3] == 0) return null;
@@ -276,11 +285,15 @@ pub const Glyph = struct {
         const pad = pair(1 / @max(0.0001, reach));
         const pos = Point{ rect[0], rect[1] };
         const lo = pos - pad;
+        const extent = Point{ rect[2], rect[3] } + pad * pair(2);
+        const hi = lo + extent;
         const factor = pair(256 * scale / down);
         const from = @round((lo * step + move) * factor) / pair(256);
         return .{
             .start = origin / pair(down) - from,
             .offset = lo - pos,
+            .opposite = origin / pair(down) - @round((hi * step + move) * factor) / pair(256),
+            .end = hi - pos,
         };
     }
 };
@@ -302,7 +315,7 @@ const Brush = struct {
     span: Point = pair(0),
     level: f32 = 0,
     down: f32 = 1,
-    varying: Point = pair(0),
+    glyph: ?Glyph = null,
 
     fn init(pass: Pass, view: View, o: Instance, images: []const Image) ?Brush {
         const world = view.world(o.transform);
@@ -342,7 +355,7 @@ const Brush = struct {
             if (o.kind == .mask) {
                 if (Glyph.placed(world, o.rect, pass.scale, pass.down, pass.origin)) |glyph| {
                     b.map.start = glyph.start;
-                    b.varying = glyph.offset;
+                    b.glyph = glyph;
                 }
             }
             const image = &images[o.texture];
@@ -363,6 +376,19 @@ const Brush = struct {
     fn paint(b: *const Brush, p: Point) V {
         if (b.o.flags & model.flag_gradient == 0) return b.fill;
         return gradient(&b.view.gradients[b.o.fill], p, b.map.size);
+    }
+
+    fn maskPosition(b: *const Brush, at: Point, p: Point) Point {
+        const g = b.glyph orelse return p;
+        const q = p + @as(Point, g.offset);
+        if (@reduce(.And, q >= pair(0))) return q;
+        const span = b.map.start - @as(Point, g.opposite);
+        if (@reduce(.Or, span == pair(0))) return q;
+        const first = at + b.map.start;
+        if (@reduce(.Add, first / span) <= 1) return q;
+        const last = at + @as(Point, g.opposite);
+        const delta = b.map.x * pair(last[0]) + b.map.y * pair(last[1]);
+        return delta + @as(Point, g.end);
     }
 
     fn sample(b: *const Brush, p: Point) V {
@@ -421,10 +447,10 @@ const Brush = struct {
                 break :shadow b.fill * all(spread);
             },
             .mask => mask: {
-                const q = p + b.varying;
+                const q = b.maskPosition(at, p);
                 if (@reduce(.Or, q < pair(0)) or @reduce(.Or, q > b.map.size)) return pixels.zero;
                 const texel = b.sample(q);
-                if (o.flags & model.flag_colored != 0) break :mask texel * all(b.fill[3]);
+                if (o.flags & model.flag_colored != 0) break :mask coloredGlyph(texel, b.fill[3]);
                 break :mask b.paint(q) * all(texel[0]);
             },
             .picture => b.sample(p) * all(b.map.coverage(p, side, 1, 0)),
@@ -642,4 +668,56 @@ test "opaque fills match shaded corner coverage with odd clips and cropped raste
             }
         }
     }
+}
+
+test "an expanded glyph retains the fractional top edge across a tile boundary" {
+    const t = std.testing;
+    var work: zui.Replay = undefined;
+    try work.open(t.allocator);
+    defer work.close();
+    work.scene.begin();
+    work.scene.end();
+    const view = View.borrow(&work.scene);
+    var source = try Plane.alloc(t.allocator, 1, 1, .r8);
+    defer source.free(t.allocator);
+    source.clear(source.bounds(), all(1));
+    const mono = Image{
+        .width = 1,
+        .height = 1,
+        .layers = 1,
+        .levels = 1,
+        .planes = (&source)[0..1],
+    };
+    const quad = Instance{
+        .rect = .{ 300, 10, 128, 32 },
+        .fill = 0xffffffff,
+        .kind = .mask,
+        .transform = model.none,
+        .clip = model.none,
+        .opacity = 1,
+        .tone = .{ 128, 128 },
+        .source = .{ 0, 0, 65535, 65535 },
+    };
+    var shown = @import("../../frame.zig").idle;
+    var tile = try Plane.alloc(t.allocator, 8, 3, .bgra);
+    defer tile.free(t.allocator);
+    for ([_]i32{ 529, 532 }) |origin| {
+        tile.clear(tile.bounds(), pixels.zero);
+        const pass = Pass.init(tile, origin, 11, 1.25);
+        draw(pass, view, &.{quad}, &.{mono}, &shown);
+        const x: usize = @intCast(532 - origin);
+        try t.expectEqual(pixels.zero, tile.read(x, 0));
+        try t.expectEqual(all(1), tile.read(x, 1));
+        try t.expectEqual(all(1), tile.read(x + 2, 1));
+        try t.expectEqual(pixels.zero, tile.read(x + 3, 1));
+    }
+}
+
+test "solid colored glyph ties use the lower byte and translucent samples retain precision" {
+    const t = std.testing;
+    const ink = V{ 0.5, 0.25, 1, 1 };
+    try t.expectEqual(pixels.Pixel{ 127, 64, 255, 255 }, pixels.bytes(coloredGlyph(ink, 1)));
+    const faint = ink * all(0.5);
+    try t.expectEqual(faint, coloredGlyph(ink, 0.5));
+    try t.expectEqual(faint, coloredGlyph(faint, 1));
 }
