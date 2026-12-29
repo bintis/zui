@@ -146,6 +146,24 @@ pub const Atlas = struct {
         return .{ .size = size, .at = at, .upload = x.uploads.items[at] };
     }
 
+    pub fn bindStream(a: *Atlas, at: usize) bool {
+        const t = &a.textures;
+        if (t.listener != null or t.uploads.items.len != 1) return false;
+        const u = &t.uploads.items[at];
+        if (u.stream != .copied or a.held[u.texture] != tex.surface_class) return false;
+        const image = &a.arrays[u.texture];
+        if (image.layers < 2 or image.layout != targets.read_layout) return false;
+        u.stream = .bound;
+        t.publish(u.key.?);
+        return true;
+    }
+
+    pub fn boundStream(a: *const Atlas) ?tex.Upload {
+        const items = a.textures.uploads.items;
+        if (items.len == 0 or items[0].stream != .bound) return null;
+        return items[0];
+    }
+
     pub fn sent(a: *Atlas, at: usize) void {
         const x = &a.textures;
         x.sent(x.uploads.orderedRemove(at));
@@ -302,4 +320,62 @@ test "two canvases keep a picture in use while either current build shows it" {
     t.builds[4] += 1;
     t.trim(0);
     try std.testing.expect(t.pictures.get("a") == null);
+}
+
+test "a busy stream keeps its bound layer and cannot publish a newer copy" {
+    const expect = std.testing.expect;
+    const gpa = std.testing.allocator;
+    var device: gpu.Device = undefined;
+    device.handle = null;
+    device.d.vkWaitForFences = &fenced;
+    var target: targets.Target = .{ .device = &device, .width = 8, .height = 8 };
+    target.slots[1] = .{ .pending = true, .fence = @ptrFromInt(4) };
+    var a = Atlas{ .gpa = gpa, .device = &device, .textures = try tex.Textures.init(gpa) };
+    defer a.textures.deinit();
+    const t = &a.textures;
+    var cv: @import("canvas.zig").Canvas = undefined;
+    cv.atlas = &a;
+    cv.target = &target;
+    const opts = surface.SurfaceOptions{ .streaming = true, .double_buffered = true };
+    var bytes = [_]u8{ 4, 2, 0, 255 };
+    const pixels = zui.Pixels{ .width = 1, .height = 1, .format = .rgba8, .bytes = &bytes };
+    try t.storeFullRes("video", pixels, opts, 4096);
+    const idx = t.pictures.get("video").?.texture;
+    try expect(!a.bindStream(0));
+    a.held[idx] = tex.surface_class;
+    a.arrays[idx] = .{ .width = 1, .height = 1, .layers = 2, .levels = 1 };
+    try expect(!a.bindStream(0));
+    a.sent(0);
+    a.arrays[idx].layout = targets.read_layout;
+    bytes[0] = 8;
+    try t.storeFullRes("video", pixels, opts, 4096);
+    try expect(cv.pictureUse("video") != null);
+    try expect(cv.pictureUse("video") != null);
+    try expect(a.pictureInfo("video").?.ready and t.pending());
+    try expect(a.boundStream().?.bytes[0] == 8);
+    const old = a.pictureInfo("video").?.version;
+    for (9..18) |i| {
+        bytes[0] = @intCast(i);
+        try t.storeFullRes("video", pixels, opts, 4096);
+    }
+    const latest = a.pictureInfo("video").?;
+    try expect(!latest.ready and latest.version > old and latest.queued_bytes == 4);
+    try expect(t.uploads.items.len == 2 and t.uploads.items[1].bytes[0] == 17);
+    signaled = 0;
+    try expect(cv.pictureUse("video") == null);
+    try expect(t.pending() and a.boundStream().?.bytes[0] == 8);
+    try expect(t.due("video").? == 1);
+    a.sent(0);
+    try expect(!a.pictureInfo("video").?.ready);
+    try expect(a.bindStream(0));
+    try expect(a.pictureInfo("video").?.ready);
+    t.drop("video");
+    try expect(a.boundStream() == null and !t.pending());
+
+    const owned = try gpa.dupe(u8, &bytes);
+    var moved = pixels;
+    moved.bytes = owned;
+    moved.owner = gpa;
+    try t.storeFullRes("video", moved, opts, 4096);
+    try expect(!a.bindStream(0));
 }

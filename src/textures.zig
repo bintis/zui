@@ -125,6 +125,7 @@ pub const Upload = struct {
     key: ?[]const u8 = null,
     shown: u64 = std.math.maxInt(u64),
     immediate: bool = false,
+    stream: enum { none, copied, bound } = .none,
     waits: bool = false,
     heap: ?Allocator = null,
 };
@@ -379,6 +380,7 @@ pub const Textures = struct {
             t.hold(entry.value_ptr.texture, t.building);
         }
         const at = for (t.uploads.items, 0..) |u, index| {
+            if (u.stream == .bound) continue;
             if (u.key != null and u.key.?.ptr == owned.ptr) break index;
         } else return null;
         const u = t.uploads.items[at];
@@ -391,6 +393,7 @@ pub const Textures = struct {
         const class = t.slots[u.texture].class;
         if (!isBucketPicture(class) or !chunk(class).block) t.uploaded += u.bytes.len;
         (u.heap orelse t.heap(u.key != null)).free(u.bytes);
+        if (u.stream == .bound) return;
         const key = u.key orelse return;
         t.publish(key);
     }
@@ -827,8 +830,13 @@ pub const Textures = struct {
         const prior = if (same and !old.?.value_ptr.ready) t.queued(idx) else null;
         if (prior == null) try t.uploads.ensureUnusedCapacity(t.gpa, 1);
         const adopt = pixels.owner != null and pixels.bytes.len == need;
-        const mem = if (adopt) pixels.owner.? else t.heap(true);
-        const reuse = if (prior) |u| !adopt and u.heap == null and u.bytes.len == need else false;
+        const copied = opts.streaming and !adopt;
+        const small = copied and need <= upload_bytes;
+        const mem = if (adopt) pixels.owner.? else t.heap(!small);
+        const reuse = if (prior) |u|
+            copied and u.stream == .copied and u.bytes.len == need
+        else
+            false;
         const bytes = if (adopt)
             @constCast(pixels.bytes)
         else if (reuse)
@@ -852,7 +860,8 @@ pub const Textures = struct {
             .height = pixels.height,
             .row = pixels.width * 4,
             .bytes = bytes,
-            .heap = if (adopt) mem else null,
+            .heap = if (adopt or copied) mem else null,
+            .stream = if (copied) .copied else .none,
             .key = owned,
             .shown = if (opts.streaming) std.math.maxInt(u64) else 0,
             .immediate = opts.streaming,
@@ -874,7 +883,9 @@ pub const Textures = struct {
     }
 
     fn queued(t: *Textures, idx: u8) ?*Upload {
-        for (t.uploads.items) |*u| if (u.texture == idx) return u;
+        for (t.uploads.items) |*u| {
+            if (u.texture == idx and u.stream != .bound) return u;
+        }
         return null;
     }
 

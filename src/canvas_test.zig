@@ -166,6 +166,7 @@ test "memory adds the bytes of each kind of allocation" {
     c.atlas = &atlas;
     c.atlas.arrays = @splat(.{});
     c.atlas.held = @splat(empty);
+    c.atlas.textures.uploads = .empty;
     c.stores = @splat(.{});
     c.layers = .empty;
     c.sheets = .empty;
@@ -189,6 +190,20 @@ test "memory adds the bytes of each kind of allocation" {
     try std.testing.expectEqual(30, m.layers);
     try std.testing.expectEqual(64 + 7, m.records);
     try std.testing.expectEqual(1 << 20, m.staging);
+    var stream: [8]u8 = @splat(0);
+    var queued = [_]tex.Upload{.{
+        .texture = 3,
+        .layer = 1,
+        .width = 2,
+        .height = 1,
+        .row = 8,
+        .bytes = &stream,
+        .stream = .bound,
+    }};
+    atlas.textures.uploads.items = &queued;
+    try std.testing.expectEqual((1 << 20) + 8, c.memory().staging);
+    queued[0].stream = .copied;
+    try std.testing.expectEqual(1 << 20, c.memory().staging);
 }
 
 test "a phone screen asks for 3 FIFO images and a desktop screen keeps mailbox" {

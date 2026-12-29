@@ -139,6 +139,7 @@ pub fn Api(comptime Atlas: type) type {
             const p = entry.value_ptr;
             var bytes: u64 = 0;
             if (!p.ready) for (a.textures.uploads.items) |*u| {
+                if (u.stream == .bound) continue;
                 if (u.key != null and u.key.?.ptr == entry.key_ptr.ptr) bytes += u.bytes.len;
             };
             return .{

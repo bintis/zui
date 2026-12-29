@@ -321,8 +321,17 @@ pub const Canvas = struct {
     }
 
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32 {
+        if (c.atlas.boundStream() != null) {
+            const p = c.atlas.textures.pictures.getPtr(key) orelse return null;
+            if (p.ready) return .{ p.width, p.height };
+            c.flushStream() catch |err| {
+                if (err != error.Busy) _ = gpu.failedOnce("Canvas.flushStream", err);
+                return null;
+            };
+        }
         const due = c.atlas.due(c.target, key) orelse return null;
         const item = due.upload orelse return due.size;
+        if (!c.target.recording and c.atlas.bindStream(due.at)) return due.size;
         c.record(item) catch |failure| {
             if (failure != error.Busy) _ = gpu.failedOnce("Canvas.record", failure);
             return null;
@@ -485,6 +494,7 @@ pub const Canvas = struct {
         m.records += c.glass.buffer.footprint;
         for (c.stores) |store| m.records += store.buffer.footprint;
         for (t.slots) |slot| m.staging += slot.staging.footprint;
+        if (c.atlas.boundStream()) |u| m.staging += u.bytes.len;
         for (t.shots) |shot| m.taps += shot.buffer.footprint;
         m.taps += t.overrun.buffer.footprint;
         return m;
@@ -565,6 +575,13 @@ pub const Canvas = struct {
         c.atlas.sync(index) catch t.clear(@intCast(index));
     }
 
+    fn flushStream(c: *Canvas) !void {
+        const command = c.atlas.boundStream() orelse return;
+        try c.atlas.own(c.target);
+        try c.record(command);
+        c.atlas.sent(0);
+    }
+
     fn upload(c: *Canvas) !void {
         c.copying = false;
         const t = &c.atlas.textures;
@@ -572,6 +589,7 @@ pub const Canvas = struct {
         const busy = c.target.changed() or for (&c.scenes) |*s| {
             if (s.whole or s.damage.items.len > 0) break true;
         } else false;
+        try c.flushStream();
         t.arrange(busy);
         for (0..pipes.arrays) |index| try c.atlas.sync(index);
         for (0..2) |phase| {
