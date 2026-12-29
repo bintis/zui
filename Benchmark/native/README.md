@@ -58,3 +58,15 @@ The independent contracts check buffer rotation, movement, version changes, swep
 pixel tolerances and submission deadlines. Keep raw failures and label incomplete observations.
 Tests using a simulator, a software driver or a virtual compositor do not establish native display
 latency. Cross-target compilation alone cannot qualify a native backend.
+
+From the repository root, use a fresh prefix to compare CA model frames with archived images.
+The desktop image rule and masks are in `contracts/samples.zig`. A model row records work and
+pixel checksums. Its absent timing fields are empty. This test does not run AppKit.
+
+```sh
+zig build test-ca -Doptimize=ReleaseFast -Dmodel-frames=34 -Dmodel-gold=ca-model
+zig run Benchmark/native/contracts/samples.zig -- desktop old-gold ca-model
+```
+
+The prefixes identify the two reference suites (`-panels` and `-pieces`). Each suite produces
+a CSV plus full BGRA and rectangle files at ticks 33 and 34 on all four scales.

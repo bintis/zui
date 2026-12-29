@@ -193,6 +193,8 @@ fn modelTests(b: *std.Build, mode: std.builtin.Optimize) void {
     const options = b.addOptions();
     options.addOption(bool, "trace", false);
     options.addOption(u32, "frames", count orelse 3);
+    const samples = b.option([]const u8, "model-gold", "Save CA reference samples at this prefix");
+    options.addOption([]const u8, "model_gold", samples orelse "");
     root.addOptions("options", options);
     root.addImport("zui", driver);
     const test_ca = b.addTest(.{ .root_module = root });

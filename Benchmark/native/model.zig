@@ -7,6 +7,7 @@ const options = @import("options");
 const Fixture = cases.Fixture;
 const Case = cases.Case;
 const t = std.testing;
+const Capture = @import("capture.zig").Capture;
 const width = 960;
 const height = 540;
 const size = zui.Size{ .width = width, .height = height, .scale = 1 };
@@ -34,7 +35,35 @@ const Host = struct {
 };
 
 const Output = struct {
-    io: std.Io,
+    io: std.Io = t.io,
+    file: ?std.Io.File = null,
+    dump: ?Capture = null,
+
+    fn open(suite: Suite, full: bool) !Output {
+        if (!full or suite == .reuse or options.model_gold.len == 0) return .{};
+        if (options.frames < 34) return error.MissingSampleTicks;
+        const panels = suite == .board;
+        const p = options.model_gold;
+        const stem = if (panels) p ++ "-panels" else p ++ "-pieces";
+        const mode = if (panels) "board_full" else "migration_full";
+        var buf: [16384]u8 = undefined;
+        const path = try std.fmt.bufPrint(&buf, "{s}.csv", .{stem});
+        const file = try std.Io.Dir.cwd().createFile(t.io, path, .{ .exclusive = true });
+        errdefer file.close(t.io);
+        const out = Output{
+            .file = file,
+            .dump = .{ .prefix = stem, .first = 33, .last = 34, .io = t.io },
+        };
+        try out.write("start,ca-model,{s},960,540,,,,4,0", .{mode});
+        return out;
+    }
+
+    fn write(out: Output, comptime fmt: []const u8, args: anytype) !void {
+        const file = out.file orelse return;
+        var buf: [512]u8 = undefined;
+        const line = try std.fmt.bufPrint(&buf, fmt ++ "\n", args);
+        try file.writeStreamingAll(out.io, line);
+    }
 
     pub fn send(_: Output, comptime fmt: []const u8, args: anytype) !void {
         if (!std.mem.startsWith(u8, fmt, "scale")) std.debug.print(fmt ++ "\n", args);
@@ -55,7 +84,21 @@ const Sample = struct {
     checksum: u64 = 0,
     clear: bool,
 
-    pub fn save(_: Sample, _: Output, _: Case, _: u32) !void {}
+    tick: u32,
+    pixels: u64,
+    rects: usize,
+    instances: u32,
+    draws: u32,
+    more: bool,
+
+    pub fn save(s: Sample, out: Output, kind: Case, round: u32) !void {
+        if (out.file == null) return;
+        const fmt = "frame,{s},{d},{d},,,,,,{d},{d},{d},{d},,{d},{d},,{x}";
+        const id = .{ @tagName(kind), round, s.tick };
+        const work = .{ s.pixels, s.rects, s.instances, s.draws };
+        const flags = .{ @intFromBool(s.more), @intFromBool(s.clear), s.checksum };
+        try out.write(fmt, id ++ work ++ flags);
+    }
 };
 
 const Probe = struct {
@@ -87,7 +130,15 @@ const Probe = struct {
         try t.expect(info.active_layers != 0);
         self.scrolled += info.scroll_pixels;
         self.hits += info.cache_hits;
-        return .{ .clear = frame.clear };
+        return .{
+            .clear = frame.clear,
+            .tick = in.tick,
+            .pixels = info.redrawn_pixels,
+            .rects = frame.rects.len,
+            .instances = frame.instances,
+            .draws = frame.draws,
+            .more = frame.more,
+        };
     }
 
     pub fn read(self: *Probe, kind: Case, tick: u32, round: u32) !u64 {
@@ -110,7 +161,9 @@ const Probe = struct {
                 return error.DamagedFrame;
             }
         }
-        _ = round;
+        if (self.out.dump) |dump| {
+            try dump.save(kind, tick, round, tap.rects, self.snapshot);
+        }
         self.count += 1;
         return hash;
     }
@@ -168,10 +221,12 @@ fn compare(suite: Suite) !void {
         const snapshot = try t.allocator.alloc(u8, width * height * 4);
         defer t.allocator.free(snapshot);
         @memset(snapshot, 0x3f);
+        const out = try Output.open(suite, full);
+        defer if (out.file) |file| file.close(out.io);
         var probe = Probe{
             .host = &host,
             .fixture = &fixture,
-            .out = .{ .io = t.io },
+            .out = out,
             .snapshot = snapshot,
             .reference = &reference,
             .full = full,
@@ -183,6 +238,7 @@ fn compare(suite: Suite) !void {
             .reuse => try @import("reuse.zig").run(&probe, cfg, full),
         }
         try t.expectEqual(reference.items.len, probe.count);
+        try out.write("done", .{});
         if (suite == .reuse and !full and options.frames > 2) {
             try t.expect(probe.scrolled > 0);
             try t.expect(probe.hits > 0);
