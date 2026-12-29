@@ -12,6 +12,15 @@ pub fn build(b: *std.Build) void {
     if (backend == .d3d11 and os != .windows) @panic("-Dbackend=d3d11 requires Windows");
     if (backend == .ca and os != .macos) @panic("-Dbackend=ca requires macOS");
     if (backend == .d3d11 or backend == .ca) @panic("Native window support is under construction");
+    const shaders = b.step("test-shaders", "Check the GLSL, SPIR-V and DXBC manifest");
+    for ([_][]const u8{ "src/dxbc_test.zig", "build-support/dxbc.zig" }) |path| {
+        const module = b.createModule(.{
+            .root_source_file = b.path(path),
+            .target = b.graph.host,
+            .optimize = optimize,
+        });
+        shaders.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    }
     const cpu = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
     link(b, cpu, target, optimize, .auto, true);
     const contract = b.step("test-contract", "Run the scene and resource tests without Vulkan");
