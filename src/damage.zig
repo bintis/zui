@@ -63,14 +63,25 @@ pub fn covered(box: zui.Region, rects: anytype) bool {
 }
 
 pub fn boxOf(value: anytype) zui.Region {
-    const r: zui.Box = @bitCast(value);
+    const r: zui.Box = if (@TypeOf(value) == zui.Box) value else .{
+        .x = value.offset.x,
+        .y = value.offset.y,
+        .w = value.extent.width,
+        .h = value.extent.height,
+    };
     return .{ .x = r.x, .y = r.y, .w = @intCast(r.w), .h = @intCast(r.h) };
 }
 
 fn regionOf(target: anytype, value: zui.Region) @TypeOf(target.damage[0]) {
     const w: u32 = @intCast(value.w);
     const h: u32 = @intCast(value.h);
-    return @bitCast(zui.Box{ .x = value.x, .y = value.y, .w = w, .h = h });
+    if (@TypeOf(target.damage[0]) == zui.Box) {
+        return .{ .x = value.x, .y = value.y, .w = w, .h = h };
+    }
+    return .{
+        .offset = .{ .x = value.x, .y = value.y },
+        .extent = .{ .width = w, .height = h },
+    };
 }
 
 pub fn complete(self: anytype, raw: [4]i32) bool {
