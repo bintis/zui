@@ -82,8 +82,26 @@ pub fn Shared(comptime Impl: type) type {
         }
 
         pub fn importExternal(a: *Atlas, key: []const u8, desc: zui.ExternalTexture) !void {
+            return a.receive(key, desc, null);
+        }
+
+        pub fn importKeyed(
+            a: *Atlas,
+            key: []const u8,
+            desc: zui.ExternalTexture,
+            keys: zui.DxgiKeys,
+        ) !void {
+            return a.receive(key, desc, keys);
+        }
+
+        fn receive(
+            a: *Atlas,
+            key: []const u8,
+            desc: zui.ExternalTexture,
+            keys: ?zui.DxgiKeys,
+        ) !void {
             if (!features.active.external_import or a.device.lost) return error.Unavailable;
-            var input = Image.external(a.device, desc) catch |err| {
+            var input = Image.external(a.device, desc, keys) catch |err| {
                 if (err == error.DeviceLost) a.device.lost = true;
                 return err;
             };

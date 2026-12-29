@@ -158,7 +158,7 @@ pub const Canvas = struct {
     pub const deviceBox = Access.deviceBox;
     pub const pictureFullRes = Access.pictureFullRes;
     pub const updateStream = Access.updateStream;
-    pub const importExternal = Access.importExternal;
+    pub const importKeyed = Access.importKeyed;
     pub const dropPicture = Access.dropPicture;
     pub const edge = Access.edge;
     const logical = Access.logical;
@@ -313,6 +313,10 @@ pub const Canvas = struct {
 
     pub fn detach(c: *Canvas) void {
         c.target.detach();
+    }
+
+    pub fn importExternal(c: *Canvas, key: []const u8, desc: zui.ExternalTexture) !void {
+        return Access.importExternal(c, key, desc);
     }
 
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32 {
@@ -1104,7 +1108,9 @@ pub const Canvas = struct {
         if (alone) t.drawn();
     }
 
-    pub const layerFit = layers_plan.layerFit;
+    pub fn layerFit(c: *const Canvas, s: *const Scene, at: u16) layers_plan.Fit {
+        return layers_plan.layerFit(c, s, at);
+    }
 
     fn layerSlot(c: *Canvas, s: *const Scene, at: u16, claim: bool) u16 {
         const room = c.layerFit(s, at);

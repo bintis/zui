@@ -207,6 +207,7 @@ pub const SurfaceOptions = surface.SurfaceOptions;
 pub const ExternalFormat = surface.ExternalFormat;
 pub const ExternalHandle = surface.ExternalHandle;
 pub const ExternalTexture = surface.ExternalTexture;
+pub const DxgiKeys = surface.DxgiKeys;
 pub const Scene = @import("scene.zig").Scene;
 pub const Sample = @import("motion.zig").Sample;
 pub const sample = @import("motion.zig").sample;

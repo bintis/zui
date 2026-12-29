@@ -6,8 +6,21 @@ pub const first = [4]u8{ 49, 119, 240, 255 };
 pub const second = [4]u8{ 227, 71, 106, 255 };
 
 pub fn rejected(cv: *zui.Canvas, external: zui.ExternalTexture, expected: anyerror) !void {
+    try refused(cv, external, false, expected);
+}
+
+pub fn refused(
+    cv: *zui.Canvas,
+    external: zui.ExternalTexture,
+    comptime keyed: bool,
+    expected: anyerror,
+) !void {
     const prior = cv.atlas.pictureInfo("feed");
-    if (cv.importExternal("feed", external)) |_| {
+    const attempt = if (keyed)
+        cv.importKeyed("feed", external, .{ .acquire = 19, .release = 23 })
+    else
+        cv.importExternal("feed", external);
+    if (attempt) |_| {
         return error.AcceptedInvalidTexture;
     } else |err| if (err != expected) return err;
     if (!std.meta.eql(cv.atlas.pictureInfo("feed"), prior)) return error.ChangedOnError;

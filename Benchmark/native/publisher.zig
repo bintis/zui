@@ -148,12 +148,9 @@ pub fn testTexture(probe: anytype, nt: bool) !void {
         };
         try cv.importExternal("feed", external);
         defer cv.dropPicture("feed");
-        const Dxgi = @FieldType(zui.ExternalHandle, "dxgi_shared");
-        if (@import("options").native_renderer and @hasField(Dxgi, "keys") and !nt) {
+        if (@import("options").native_renderer and @hasDecl(zui.Canvas, "importKeyed") and !nt) {
+            try trial.refused(cv, external, true, error.Unavailable);
             var invalid = external;
-            invalid.handle.dxgi_shared.keys = &.{ .acquire = 0, .release = 1 };
-            try trial.rejected(cv, invalid, error.Unavailable);
-            invalid = external;
             invalid.handle.dxgi_shared.dedicated = false;
             try trial.rejected(cv, invalid, error.Unavailable);
         }
@@ -205,9 +202,8 @@ fn change(p: Publisher, texture: Ref, color: [4]u8, io: std.Io) !void {
 }
 
 pub fn keyed(probe: anytype) !void {
-    const request = @FieldType(zui.ExternalHandle, "dxgi_shared");
     if (@import("builtin").os.tag != .windows or !@import("options").native_renderer or
-        !@hasField(request, "keys")) return error.RequiresD3D11;
+        !@hasDecl(zui.Canvas, "importKeyed")) return error.RequiresD3D11;
     const p = try Publisher.open();
     defer p.close();
     const cv = probe.host.canvas;
@@ -225,10 +221,7 @@ pub fn keyed(probe: anytype) !void {
     const external = zui.ExternalTexture{
         .width = desc.width,
         .height = desc.height,
-        .handle = .{ .dxgi_shared = .{
-            .handle = @intFromPtr(handle),
-            .keys = &.{ .acquire = 19, .release = 23 },
-        } },
+        .handle = .{ .dxgi_shared = .{ .handle = @intFromPtr(handle) } },
     };
     defer cv.dropPicture("feed");
     var prior: u64 = 0;
@@ -236,9 +229,9 @@ pub fn keyed(probe: anytype) !void {
         try lock.take(0, io);
         const rgba = if (i % 2 == 0) trial.first else trial.second;
         try change(p, texture, rgba, io);
-        try trial.rejected(cv, external, error.Busy);
+        try trial.refused(cv, external, true, error.Busy);
         try lock.send(19);
-        try cv.importExternal("feed", external);
+        try cv.importKeyed("feed", external, .{ .acquire = 19, .release = 23 });
         const info = cv.atlas.pictureInfo("feed") orelse return error.MissingTexture;
         if (!info.ready or info.version <= prior) return error.OldTexture;
         prior = info.version;
@@ -251,7 +244,7 @@ pub fn keyed(probe: anytype) !void {
         invalid = external;
         invalid.format = .rgba8;
         try trial.rejected(cv, invalid, error.Unavailable);
-        try trial.rejected(cv, external, error.Busy);
+        try trial.refused(cv, external, true, error.Busy);
         try trial.show(probe, 2, i, rgba);
     }
     try probe.out.send("keyed,8,16,16,{d}", .{prior});

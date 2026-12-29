@@ -239,6 +239,15 @@ pub fn Access(comptime Canvas: type) type {
             return c.atlas.importExternal(key, desc);
         }
 
+        pub fn importKeyed(
+            c: *Canvas,
+            key: []const u8,
+            desc: surf.ExternalTexture,
+            keys: surf.DxgiKeys,
+        ) !void {
+            return c.atlas.importKeyed(key, desc, keys);
+        }
+
         pub fn dropPicture(c: *Canvas, key: []const u8) void {
             c.atlas.dropPicture(key);
         }

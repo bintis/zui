@@ -25,7 +25,6 @@ pub const ExternalHandle = union(enum) {
         handle: usize,
         nt_handle: bool = true,
         dedicated: bool = true,
-        keys: ?*const struct { acquire: u64, release: u64 } = null,
     },
     metal_iosurface: struct {
         iosurface: *anyopaque,
@@ -39,6 +38,8 @@ pub const ExternalTexture = struct {
     format: ExternalFormat = .bgra8,
     handle: ExternalHandle,
 };
+
+pub const DxgiKeys = struct { acquire: u64, release: u64 };
 
 pub const SlotInfo = struct {
     width: u32 = 0,

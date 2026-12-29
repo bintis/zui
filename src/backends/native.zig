@@ -146,6 +146,7 @@ pub fn Backend(comptime Impl: type) type {
             pub const pictureFullRes = Access.pictureFullRes;
             pub const updateStream = Access.updateStream;
             pub const importExternal = Access.importExternal;
+            pub const importKeyed = Access.importKeyed;
             pub const dropPicture = Access.dropPicture;
             pub const edge = Access.edge;
             pub const logical = Access.logical;

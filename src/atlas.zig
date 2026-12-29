@@ -115,6 +115,10 @@ pub const Atlas = struct {
         a.version += 1;
     }
 
+    pub fn importKeyed(_: *Atlas, _: []const u8, _: zui.ExternalTexture, _: zui.DxgiKeys) !void {
+        return error.Unsupported;
+    }
+
     pub fn dropPicture(a: *Atlas, key: []const u8) void {
         const idx = if (a.textures.pictures.get(key)) |p| p.texture else null;
         a.textures.drop(key);

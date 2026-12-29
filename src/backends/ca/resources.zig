@@ -172,7 +172,8 @@ pub const Image = struct {
         try importRows(dest, data[0..size], api.IOSurfaceGetBytesPerRow(io));
     }
 
-    pub fn external(d: *Device, desc: zui.ExternalTexture) !Image {
+    pub fn external(d: *Device, desc: zui.ExternalTexture, keys: ?zui.DxgiKeys) !Image {
+        if (keys != null) return error.Unsupported;
         if (!api.native or !zui.features.active.external_import) return error.Unavailable;
         if (desc.width == 0 or desc.height == 0) return error.Unavailable;
         if (@max(desc.width, desc.height) > d.max_image_dim) return error.Unavailable;

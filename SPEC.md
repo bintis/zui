@@ -63,9 +63,10 @@ ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`
   按序返回预乘 BGRA8，最多保留三帧。Linux 的导出缓冲与同步文件独立于窗口交换链。
   非 Linux 目标不提供此导出能力。
 - D3D11 的 `dxgi_shared` 借用句柄，在返回前提交到自有纹理的复制。有键控互斥量的源由
-  `keys.acquire` 和 `keys.release` 指定交接键，省略时两个键为 0。ZUI 对获取只尝试一次。
+  `Canvas.importKeyed(key, desc, keys)` 接收 `DxgiKeys` 的 `acquire` 和 `release` 两个键。
+  `importExternal` 保留原描述符和布局，两个键默认为 0。ZUI 对获取只尝试一次。
   未获准时返回 Busy。调用方重新取得交接键后才可写入。无互斥量的源只允许交付完成写入后
-  不再修改的专用纹理。指定交接键而源无法同步时拒绝导入。Vulkan 不能忽略新指定的交接键。
+  不再修改的专用纹理。指定交接键而源无法同步时拒绝导入。Vulkan 与 CA 拒绝显式交接键。
 - CA 只接受调用期间有效且完成写入的 IOSurface。要求 BGRA8 或 RGBA8、单平面、尺寸和行距
   匹配。ZUI 在只读锁内复制，返回后释放借用。不能无等待加锁时返回 Busy。
   非空的 Metal 纹理参数在 CA 路径返回 MetalTextureUnsupported，原 Vulkan 导入约定不变。

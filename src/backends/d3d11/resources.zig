@@ -138,7 +138,11 @@ pub const Image = struct {
         d.generate(srv);
     }
 
-    pub fn external(d: *Device, desc: zui.ExternalTexture) api.Error!Image {
+    pub fn external(
+        d: *Device,
+        desc: zui.ExternalTexture,
+        handoff: ?zui.DxgiKeys,
+    ) api.Error!Image {
         if (!features.active.external_import) return error.Unavailable;
         if (desc.width == 0 or desc.height == 0) return error.Unavailable;
         if (@max(desc.width, desc.height) > d.max_image_dim) return error.Unavailable;
@@ -164,7 +168,7 @@ pub const Image = struct {
         if (actual.format != format or actual.layers != 1 or actual.samples != 1)
             return error.Unavailable;
         const keyed = actual.misc & 0x100 != 0;
-        if (!keyed and (!shared.dedicated or shared.keys != null)) return error.Unavailable;
+        if (!keyed and (!shared.dedicated or handoff != null)) return error.Unavailable;
         var result = try create(d, .{
             .width = desc.width,
             .height = desc.height,
@@ -176,13 +180,13 @@ pub const Image = struct {
         if (keyed) {
             const lock = mutex orelse return error.Unavailable;
             const Acquire = fn (Ref, u64, u32) callconv(.winapi) i32;
-            const key = if (shared.keys) |keys| keys.acquire else 0;
+            const key = if (handoff) |keys| keys.acquire else 0;
             try api.acquired(call(lock, 8, Acquire)(lock, key, 0));
         }
         d.copy(result.handle, 0, 0, source, .of(0, 0, desc.width, desc.height));
         if (mutex) |lock| {
             const Release = fn (Ref, u64) callconv(.winapi) i32;
-            const key = if (shared.keys) |keys| keys.release else 0;
+            const key = if (handoff) |keys| keys.release else 0;
             try check(call(lock, 9, Release)(lock, key));
         }
         d.flush();
