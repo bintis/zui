@@ -865,6 +865,8 @@ pub const Commands = struct {
     var blit: vk.VkImageBlit = undefined;
     var scissor: vk.VkRect2D = undefined;
     var firsts: [64]u32 = undefined;
+    var programs: usize = 0;
+    var offsets: usize = 0;
     var first: u32 = 0;
 
     fn note(letter: u8) void {
@@ -923,11 +925,17 @@ pub const Commands = struct {
         _: vk.VkPipelineLayout,
         _: vk.VkShaderStageFlags,
         offset: u32,
-        _: u32,
+        size: u32,
         values: ?*const anyopaque,
     ) callconv(.c) void {
-        if (offset != @offsetOf(pipes.Push, "instance_base")) return;
-        first = @as(*const u32, @ptrCast(@alignCast(values))).*;
+        if (size == @sizeOf(pipes.Push)) {
+            const data: *const pipes.Push = @ptrCast(@alignCast(values));
+            first = data.instance_base;
+            programs += 1;
+        } else if (offset == @offsetOf(pipes.Push, "instance_base")) {
+            first = @as(*const u32, @ptrCast(@alignCast(values))).*;
+            offsets += 1;
+        }
     }
     fn barrier(
         _: vk.VkCommandBuffer,
@@ -1023,6 +1031,8 @@ pub const Bed = struct {
         t.recording = true;
         t.rendering = true;
         Commands.count = 0;
+        Commands.programs = 0;
+        Commands.offsets = 0;
         b.c.glass.used = 0;
         b.c.glass.planned = false;
         const size: vk.VkExtent2D = .{ .width = t.width, .height = t.height };
@@ -1050,7 +1060,10 @@ test "each draw range pushes its first instance and draws from vertex 0 and inst
     s.begin();
     for ([3]f32{ 0, 1000, 10 }) |x| for (0..64) |_| s.item(0, model.square(x, 1));
     s.end();
+    b.c.stores[0].base[0] = 19;
     try std.testing.expectEqualStrings("dd", try b.run());
+    try std.testing.expectEqual(1, Commands.programs);
+    try std.testing.expectEqual(1, Commands.offsets);
     const base = b.c.stores[0].base[0];
     try std.testing.expectEqual([2]u32{ base, base + 128 }, Commands.firsts[0..2].*);
 }
@@ -1838,6 +1851,33 @@ test "a frost pane copies its box, blurs on both axes and a sheet adds no pass" 
     b.target.slot = 1;
     try std.testing.expectEqualStrings("d", try b.run());
     try std.testing.expectEqual([4]f32{ 100, 20, 100, 40 }, records[16].layer_box);
+    try std.testing.expectEqual(0, Commands.programs);
+
+    const s = c.scene(0);
+    value.source = .frost;
+    value.keep_alpha = false;
+    s.begin();
+    s.push(42, .{ .clip = .{ .rect = rect }, .glass = &value });
+    s.pop();
+    s.end();
+    try std.testing.expectEqualStrings("ecbdebdebd", try b.run());
+    const hits = b.target.session.metrics.cache_hits;
+    try std.testing.expectEqualStrings("d", try b.run());
+    try std.testing.expectEqual(hits + 1, b.target.session.metrics.cache_hits);
+    try std.testing.expectEqual(0, Commands.programs);
+    try std.testing.expectEqual(0, Commands.offsets);
+
+    value.source = .none;
+    s.begin();
+    s.item(40, model.square(1, 1));
+    s.push(42, .{ .clip = .{ .rect = rect }, .glass = &value });
+    s.pop();
+    s.item(43, model.square(20, 1));
+    s.end();
+    try std.testing.expectEqualStrings("ddd", try b.run());
+    try std.testing.expectEqual(2, Commands.programs);
+    try std.testing.expectEqual(0, Commands.offsets);
+    try std.testing.expectEqual(1, Commands.firsts[2]);
 }
 
 test "a paused canvas queues work and makes no GPU calls until visible" {

@@ -1200,15 +1200,21 @@ pub const Canvas = struct {
         defer c.steps.shrinkRetainingCapacity(first);
         try s.steps(area, from, &c.steps);
         if (c.steps.items.len == first) return;
-        try c.program(pass);
+        var bound = false;
         const d = &c.target.device.d;
         const base = c.stores[@backingInt(Record.instances)].base[pass.scene];
         const layout = c.pipelines.program_layout;
         for (c.steps.items[first..]) |step| switch (step) {
             .draw => |range| {
                 const at: u32 = base + range.first;
-                const offset = @offsetOf(pipes.Push, "instance_base");
-                d.vkCmdPushConstants(pass.buffer, layout, pipes.stages, offset, @sizeOf(u32), &at);
+                if (bound) {
+                    const offset = @offsetOf(pipes.Push, "instance_base");
+                    const size = @sizeOf(u32);
+                    d.vkCmdPushConstants(pass.buffer, layout, pipes.stages, offset, size, &at);
+                } else {
+                    try c.program(pass, at);
+                    bound = true;
+                }
                 d.vkCmdDraw(pass.buffer, 6, range.count, 0, 0);
                 shown.instances += range.count;
                 shown.draws += 1;
@@ -1219,12 +1225,12 @@ pub const Canvas = struct {
                 const own: ?zui.Clip = if (n.box()) |r| .{ .rect = r } else null;
                 const clip = c.edge(if (n.fade == null) s.clipped(at) else own);
                 try c.composite(pass, c.layers.items[n.image], 0, n.fade, .{ 1, 1 }, 1, clip);
-                try c.program(pass);
+                bound = false;
             },
             .backdrop => |at| {
                 if (comptime features.needs_glass_pipeline) {
                     if (try glass.drawPane(c, pass, s, at)) {
-                        try c.program(pass);
+                        bound = false;
                         continue;
                     }
                 }
@@ -1291,12 +1297,12 @@ pub const Canvas = struct {
                 } else {
                     try c.composite(pass, c.backdrop, n.backdrop_blur, null, tone, a, clip);
                 }
-                try c.program(pass);
+                bound = false;
             },
         };
     }
 
-    fn program(c: *Canvas, pass: Pass) !void {
+    fn program(c: *Canvas, pass: Pass, first: u32) !void {
         const d = &c.target.device.d;
         const p = c.pipelines;
         const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -1310,6 +1316,7 @@ pub const Canvas = struct {
             .scale = c.size.scale,
             .now = c.now,
             .bases = bases,
+            .instance_base = first,
         };
         const size = @sizeOf(pipes.Push);
         d.vkCmdPushConstants(pass.buffer, p.program_layout, pipes.stages, 0, size, &push);
