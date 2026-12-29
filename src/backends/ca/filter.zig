@@ -59,6 +59,7 @@ pub const Layer = struct {
     mips: [glass.lens_levels - 1]Plane = @splat(.{}),
     box: [4]f32,
     down: u32 = 1,
+    sheet_blend: bool = false,
 
     pub const span = shapes.span;
     pub const limit = shapes.limit;
@@ -82,8 +83,8 @@ pub const Layer = struct {
         const size = l.span();
         const sx = reach / (12 * real(size[0]));
         const sy = reach / (12 * real(size[1]));
-        sweep(c, l.image, l.soft, .{ sx, 0 }, l.limit(l.image));
-        if (both) sweep(c, l.soft, l.image, .{ 0, sy }, l.limit(l.soft));
+        sweep(c, l.image, l.soft, .{ sx, 0 }, l.limit(l.image), l.sheet_blend);
+        if (both) sweep(c, l.soft, l.image, .{ 0, sy }, l.limit(l.soft), l.sheet_blend);
     }
 };
 
@@ -136,13 +137,18 @@ fn spread(at: Point) V {
     return (n - @floor(n) - all(0.5)) * V{ 1, 1, 1, 0 } * all(0.99 / 255.0);
 }
 
-fn sweep(c: anytype, src: Plane, dst: Plane, step: Point, most: Point) void {
+fn sweep(c: anytype, src: Plane, dst: Plane, step: Point, most: Point, sheet: bool) void {
     const size = Point{ real(dst.width), real(dst.height) };
     for (0..dst.height) |y| {
         for (0..dst.width) |x| {
             const at = Point{ real(x) + 0.5, real(y) + 0.5 };
-            const value = filter(src, at / size, step, most) + spread(at);
-            dst.write(x, y, @min(all(value[3]), @max(value, pixels.zero)));
+            var value = filter(src, at / size, step, most);
+            if (sheet and step[1] > 0) {
+                dst.over(x, y, value, false);
+            } else {
+                if (!sheet) value += spread(at);
+                dst.write(x, y, @min(all(value[3]), @max(value, pixels.zero)));
+            }
         }
     }
     c.target.session.metrics.blur_passes += 1;

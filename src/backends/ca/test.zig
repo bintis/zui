@@ -431,3 +431,27 @@ test "allocation failures preserve the last submitted subtree, uploads and unrea
     }
     return error.MissingSuccess;
 }
+
+test "the second blur pass preserves sheet content only for small isolated groups" {
+    const c = try open(80, 64);
+    defer c.close();
+    try t.expectEqual(null, try c.tapped());
+    const s = c.scene(0);
+    const packs = @import("../layers.zig").packs;
+    const rect = zui.Rect{ .x = 8, .y = 8, .w = 64, .h = 48 };
+    const clip = zui.Clip{ .rect = rect };
+    for ([_]bool{ false, true }, 0..) |nested, i| {
+        s.begin();
+        s.push(1, .{ .clip = clip, .blur = 1.5 });
+        if (nested) s.push(2, .{ .clip = clip, .fade = @splat(0) });
+        s.item(3, box(rect, .{ 1, 0, 0, 0.5 }));
+        s.end();
+        try t.expectEqual(!nested, packs(s.now.nodes.items, 0, .{ 256, 256 }));
+        try t.expect(!packs(s.now.nodes.items, 0, .{ 257, 256 }));
+        try draw(c, i + 1);
+        const value = pixels.bytes(c.target.canvas.output.read(34, 32));
+        const want: u8 = if (nested) 128 else 192;
+        try t.expectEqual(pixels.Pixel{ want, 0, 0, want }, value);
+        try t.expectEqual(2, c.diagnostics().blur_passes);
+    }
+}

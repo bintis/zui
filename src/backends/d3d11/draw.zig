@@ -137,6 +137,7 @@ fn assign(self: *Draw, c: *Canvas, areas: []const zui.Rect) !u8 {
             n.image = @intCast(slot);
             layer.taken = true;
             layer.tag = n.tag;
+            layer.sheet_blend = shapes.packs(s.now.nodes.items, at, fit.need);
             layer.want = key;
             layer.box = fit.box;
             layer.down = fit.down;

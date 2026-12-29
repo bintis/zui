@@ -171,7 +171,12 @@ fn group(
     const n = &s.now.nodes.items[at];
     const fit = c.layerFit(s, at);
     const p = try self.scratch.obtain(c, fit.need[0], fit.need[1]);
-    var layer = Layer{ .image = p, .box = fit.box, .down = fit.down };
+    var layer = Layer{
+        .image = p,
+        .box = fit.box,
+        .down = fit.down,
+        .sheet_blend = shapes.packs(s.now.nodes.items, at, fit.need),
+    };
     const size = layer.span();
     const sub = Pass{
         .target = p,

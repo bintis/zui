@@ -7,8 +7,23 @@ const glass = @import("../glass.zig");
 const pixel_limit = @import("../damage.zig").pixel_limit;
 const pipes = @import("commands.zig");
 const Scene = model.Scene;
+pub const part_limit = 256 << 10;
+pub const sheet_side = 4096;
+pub const sheet_gap = 2;
 pub const Fit = struct { box: [4]f32, need: [2]u32, down: u32 };
 pub const Composition = struct { values: pipes.Filter, cut: zui.Region, whole: bool };
+
+pub fn packs(nodes: []const model.Node, at: usize, need: [2]u32) bool {
+    const bytes = @as(u64, need[0]) * need[1] * 4;
+    if (nodes[at].blur <= 0 or nodes[at].hasBackdrop()) return false;
+    if (bytes > part_limit or need[1] > sheet_side - sheet_gap - 1) return false;
+    if (need[0] > sheet_side) return false;
+    for (nodes[at + 1 ..]) |n| {
+        if (n.parent == model.none or n.parent < at) break;
+        if (n.layered() or n.hasBackdrop()) return false;
+    }
+    return true;
+}
 
 pub fn span(layer: anytype) [2]u32 {
     return .{ layer.image.width * layer.down, layer.image.height * layer.down };

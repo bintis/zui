@@ -12,10 +12,11 @@ const Layer = canvas.Layer;
 const Image = targets.Image;
 
 const most_cells = 64;
-const side_limit = 4096;
+const layer_plan = @import("backends/layers.zig");
+const side_limit = layer_plan.sheet_side;
 const pool_limit = 8 << 20;
 const sheet_parts = 4;
-const gap = 2;
+const gap = layer_plan.sheet_gap;
 
 const Want = struct { layer: u16, soft: bool, shape: targets.Shape };
 const Small = struct { layer: u16, need: [2]u32 };
@@ -80,17 +81,7 @@ pub const Sheet = struct {
     }
 };
 
-pub fn packs(nodes: []const model.Node, at: usize, need: [2]u32) bool {
-    const bytes = @as(u64, need[0]) * need[1] * 4;
-    if (nodes[at].blur <= 0 or nodes[at].hasBackdrop()) return false;
-    if (bytes > targets.part_limit or need[1] > side_limit - gap - 1) return false;
-    if (need[0] > side_limit) return false;
-    for (nodes[at + 1 ..]) |n| {
-        if (n.parent == model.none or n.parent < at) break;
-        if (n.layered() or n.hasBackdrop()) return false;
-    }
-    return true;
-}
+pub const packs = layer_plan.packs;
 
 pub const inside = @import("layer_clip.zig").inside;
 

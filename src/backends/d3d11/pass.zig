@@ -20,6 +20,7 @@ pub const Layer = struct {
     want: u64 = 0,
     tag: zui.Tag = 0,
     taken: bool = false,
+    sheet_blend: bool = false,
 
     pub const span = shapes.span;
     pub const limit = shapes.limit;
@@ -164,10 +165,13 @@ pub fn blur(
     const size = layer.span();
     const wide: f32 = @floatFromInt(size[0]);
     const high: f32 = @floatFromInt(size[1]);
-    sweep(c, cmds, &layer.image, &layer.soft, .{ reach / 12 / wide, 0 }, layer.limit(layer.image));
+    const across = [2]f32{ reach / 12 / wide, 0 };
+    const bounds = layer.limit(layer.image);
+    sweep(c, cmds, &layer.image, &layer.soft, across, bounds, layer.sheet_blend);
     if (both) {
         const step = [2]f32{ 0, reach / 12 / high };
-        sweep(c, cmds, &layer.soft, &layer.image, step, layer.limit(layer.soft));
+        const edge = layer.limit(layer.soft);
+        sweep(c, cmds, &layer.soft, &layer.image, step, edge, layer.sheet_blend);
     }
 }
 
@@ -178,6 +182,7 @@ fn sweep(
     to: *Image,
     step: [2]f32,
     most: [2]f32,
+    sheet: bool,
 ) void {
     var output = Pass.start(to, 0);
     var extent: [2]i32 = undefined;
@@ -189,7 +194,10 @@ fn sweep(
     output.apply(cmds);
     c.target.session.metrics.blur_passes += 1;
     c.target.session.metrics.raster_pixels += @intCast(output.area.area());
-    if (to.width != extent[0] or to.height != extent[1]) cmds.d.clear(to.rtv, @splat(0), &.{});
+    const over = sheet and step[1] > 0;
+    if (!over and (to.width != extent[0] or to.height != extent[1])) {
+        cmds.d.clear(to.rtv, @splat(0), &.{});
+    }
     filter(cmds, from.srv, .{
         .destination = .{ -1, -1, 2, 2 },
         .edge_width = @splat(0),
@@ -197,6 +205,6 @@ fn sweep(
         .spot = .{ 0, 0, 1 / output.view[0], 1 / output.view[1] },
         .filter_value = .{ 1, 1, 1, 0 },
         .blur = .{ step[0], step[1], most[0], most[1] },
-        .grain = 0.99 / 255.0,
-    }, true, .replace);
+        .grain = if (sheet) 0 else 0.99 / 255.0,
+    }, true, if (over) .over else .replace);
 }
