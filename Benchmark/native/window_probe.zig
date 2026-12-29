@@ -90,45 +90,6 @@ pub const Proof = struct {
         alloc.destroy(p);
     }
 
-    fn outside(p: *Proof, current: []const u8, width: u32, height: u32) !u64 {
-        if (p.hinted == 0) return 0;
-        if (p.first) return error.InitialHint;
-        var bad: u64 = 0;
-        for (0..height) |y| {
-            const base = y * width * 4;
-            const old = p.previous[base..][0 .. width * 4];
-            const new = current[base..][0 .. width * 4];
-            if (std.mem.eql(u8, old, new)) continue;
-            var left: usize = 0;
-            while (left < width) {
-                var stop: usize = width;
-                var skip: usize = left;
-                for (p.hints[0..p.hinted]) |item| {
-                    const row: u32 = @intCast(item.offset.y);
-                    if (y < row or y >= row + item.extent.height) continue;
-                    const col: u32 = @intCast(item.offset.x);
-                    if (col > left) stop = @min(stop, col) else {
-                        skip = @max(skip, col + item.extent.width);
-                    }
-                }
-                if (skip > left) {
-                    left = skip;
-                    continue;
-                }
-                const range = new[left * 4 .. stop * 4];
-                if (!std.mem.eql(u8, old[left * 4 .. stop * 4], range)) {
-                    for (left..stop) |x| {
-                        const a = old[4 * x ..][0..4].*;
-                        const b = new[4 * x ..][0..4].*;
-                        bad += @intFromBool(!std.meta.eql(a, b));
-                    }
-                }
-                left = stop;
-            }
-        }
-        return bad;
-    }
-
     pub fn confirm(scene: Str, round: u32, tick: u32, tap: []const u8) !void {
         const p = running orelse return error.NoSurfaceCheck;
         if (!p.live) return error.UnreadableWindow;
@@ -150,7 +111,7 @@ pub const Proof = struct {
             if (dx +| box.extent.width > w or dy +| box.extent.height > h) return error.BadHint;
             hints += @as(u64, box.extent.width) * box.extent.height;
         }
-        const missed = try p.outside(to, w, h);
+        const missed = try @import("signals.zig").outside(p, to, w, h);
         var buf: [512]u8 = undefined;
         const row = "{s},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{x},{x},{x}\n";
         const line = try std.fmt.bufPrint(&buf, row, .{

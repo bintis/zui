@@ -7,7 +7,10 @@ const scenarios = @import("scene.zig");
 const options = @import("options");
 const capture = @import("capture.zig");
 const audit = @import("audit.zig");
-const Proof = if (options.read_window) @import("window_probe.zig").Proof else void;
+const dxgi = builtin.os.tag == .windows and options.native_renderer;
+pub const zui_dxgi_probe = if (dxgi and options.read_window) @import("dxgi_probe.zig") else void;
+const Witness = if (dxgi) zui_dxgi_probe else @import("window_probe.zig");
+const Proof = if (options.read_window) Witness.Proof else void;
 const profile = @import("profile.zig");
 const variants = @import("variants.zig");
 const Host = switch (builtin.os.tag) {
@@ -384,7 +387,10 @@ fn run(out: Output, cfg: Config) !void {
     });
     if (w != cfg.width or h != cfg.height) return error.ExtentChanged;
     if (cfg.mode == .signals) {
-        if (options.read_window) return @import("faults.zig").run(&host, out);
+        if (options.read_window) {
+            if (dxgi) return zui_dxgi_probe.run(&host, out);
+            return @import("faults.zig").run(&host, out);
+        }
         return error.DiagnosticsDisabled;
     }
     if (cfg.mode == .features) return variants.run(&host, out);

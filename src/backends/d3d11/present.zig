@@ -10,6 +10,8 @@ const drop = api.drop;
 const Device = @import("device.zig");
 const areas = @import("../../damage.zig");
 const history = @import("../../presentation.zig");
+const app = @import("root");
+const witness = if (@hasDecl(app, "zui_dxgi_probe")) app.zui_dxgi_probe else void;
 const Library = @import("../../windows_library.zig").Library;
 
 const Composition = struct {
@@ -196,7 +198,11 @@ pub const Chain = struct {
         timer.end(d);
         const Show = fn (Ref, u32, u32, *const api.Present) callconv(.winapi) i32;
         const interval: u32 = @intFromBool(mode == .fifo);
-        const hr = call(self.handle, 22, Show)(self.handle, interval, 8, &params);
+        const result: ?i32 = if (witness != void)
+            witness.observe(d, src, self.buffer, index0, params)
+        else
+            null;
+        const hr = result orelse call(self.handle, 22, Show)(self.handle, interval, 8, &params);
         if (hr == api.occluded) {
             self.occluded = true;
             return error.Busy;

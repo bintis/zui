@@ -3,13 +3,17 @@
 const std = @import("std");
 const zui = @import("zui");
 const vk = @import("vulkan");
-const capture = @import("capture.zig");
+const signals = @import("signals.zig");
+const now = signals.now;
+const build = signals.build;
+const submit = signals.submit;
+const read = signals.read;
 const Io = std.Io;
 const Target = @typeInfo(@FieldType(zui.Canvas, "target")).pointer.child;
 const Device = @typeInfo(@FieldType(Target, "device")).pointer.child;
 const Calls = @FieldType(Device, "d");
 const ns = std.time.ns_per_s;
-const black = zui.Color{ 0, 0, 0, 1 };
+const black = signals.black;
 
 const Action = enum { idle, busy, timeout, outdated, suboptimal, rejected, surface, lost };
 
@@ -78,57 +82,6 @@ fn present(queue: vk.VkQueue, info: [*c]const vk.VkPresentInfoKHR) callconv(.c) 
     };
     take();
     return code;
-}
-
-fn now(io: Io) i96 {
-    return @intCast(Io.Clock.awake.now(io).toNanoseconds());
-}
-
-fn build(cv: *zui.Canvas, order: u32) void {
-    const s = cv.scene(0);
-    s.begin();
-    for (0..2) |i| {
-        const odd = order & 1 != 0;
-        const red = (i == 0) == odd;
-        const color: zui.Color = if (red) .{ 1, 0, 0, 1 } else .{ 0, 1, 0, 1 };
-        s.item(@intCast(i + 1), .{ .box = .{
-            .rect = .{ .x = if (i == 0) 10 else 552, .y = 12, .w = 70, .h = 60 },
-            .fill = .{ .color = color },
-        } });
-    }
-    s.end();
-}
-
-fn submit(host: anytype, io: Io, order: u32) !zui.Frame {
-    const start = now(io);
-    while (now(io) - start < 5 * ns) {
-        try host.pump();
-        const frame = host.canvas.frame((@as(u64, order) + 1) * ns, black);
-        if (frame.drawn or !frame.more) return frame;
-        try Io.sleep(io, .fromMicroseconds(500), .awake);
-    }
-    return error.SubmitTimeout;
-}
-
-fn read(host: anytype, io: Io, order: u32, pixels: []u8, full: bool) !void {
-    const start = now(io);
-    while (now(io) - start < 5 * ns) {
-        if (try host.canvas.tapped()) |tap| {
-            const w = host.size.width;
-            try capture.replay(pixels, w, host.size.height, tap, full);
-            const red = [4]u8{ 0, 0, 255, 255 };
-            const green = [4]u8{ 0, 255, 0, 255 };
-            const a = pixels[(32 * w + 40) * 4 ..][0..4].*;
-            const b = pixels[(32 * w + 582) * 4 ..][0..4].*;
-            const odd = order & 1 != 0;
-            if (!std.meta.eql(a, if (odd) red else green)) return error.LostLeft;
-            if (!std.meta.eql(b, if (odd) green else red)) return error.LostRight;
-            return;
-        }
-        try host.pump();
-        try Io.sleep(io, .fromMicroseconds(500), .awake);
-    }
-    return error.NoTap;
 }
 
 fn state(cv: *zui.Canvas) []const u8 {
