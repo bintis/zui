@@ -30,7 +30,7 @@ const commands = @import("backends/commands.zig");
 const strides = commands.strides;
 const store_step = 256 / 32;
 const coverage_mod = @import("damage.zig");
-const pixel_limit = coverage_mod.pixel_limit;
+const layers_plan = @import("backends/layers.zig");
 const grain = 0.99 / 255.0;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
@@ -97,20 +97,9 @@ pub const Layer = struct {
         };
     }
 
-    pub fn span(layer: Layer) [2]u32 {
-        return .{ layer.image.width * layer.down, layer.image.height * layer.down };
-    }
-
-    pub fn limit(layer: Layer, texels: Image) [2]f32 {
-        const V = @Vector(2, f32);
-        const box: V = .{ layer.box[2], layer.box[3] };
-        const full: V = @floatFromInt(@as(@Vector(2, u32), layer.span()));
-        const half: V = @floatFromInt(@Vector(2, u32){ texels.width, texels.height });
-        return @max(@as(V, @splat(0)), (box / (full / half) - @as(V, @splat(0.5))) / half);
-    }
+    pub const span = layers_plan.span;
+    pub const limit = layers_plan.limit;
 };
-
-const Fit = struct { box: [4]f32, need: [2]u32, down: u32 };
 
 const unclaimed: u16 = model.none - 1;
 
@@ -979,21 +968,7 @@ pub const Canvas = struct {
             rect.* = c.logical(@floatFromInt(sides));
         }
         const rects = logicals[0..areas.len];
-        var used: u16 = 0;
-        for (&c.scenes) |*s| {
-            const nodes = s.now.nodes.items;
-            for (nodes, 0..) |*n, at| {
-                n.image = model.none;
-                if (!n.layered() or bare(nodes, at)) continue;
-                var up = n.parent;
-                while (up != model.none and !nodes[up].layered()) up = nodes[up].parent;
-                const inner = up != model.none and nodes[up].image != model.none;
-                const box = c.edge(s.clipped(@intCast(at))).rect;
-                if (!inner and !model.touches(box, rects)) continue;
-                n.image = used;
-                used += 1;
-            }
-        }
+        const used = layers_plan.mark(c, rects);
         c.used_layers = used;
         while (c.layers.items.len < used) try c.layers.append(c.gpa, .{});
         while (!c.owns and c.layers.items.len > layered(&c.scenes)) {
@@ -1144,32 +1119,7 @@ pub const Canvas = struct {
         if (alone) t.drawn();
     }
 
-    pub fn layerFit(c: *const Canvas, s: *const Scene, at: u16) Fit {
-        const nodes = s.now.nodes.items;
-        const rect = c.edge(s.within(at, nodes[at].inner)).rect;
-        const corners = c.deviceBox(rect);
-        const free = nodes[at].inner != nodes[at].clip;
-        const low: i32 = if (free) -pixel_limit else 0;
-        const wide: i32 = if (free) pixel_limit else @intCast(c.target.width);
-        const high: i32 = if (free) pixel_limit else @intCast(c.target.height);
-        const left = std.math.clamp(corners[0], low, wide - 1);
-        const top = std.math.clamp(corners[1], low, high - 1);
-        const right = std.math.clamp(corners[2], left + 1, wide);
-        const bottom = std.math.clamp(corners[3], top + 1, high);
-        const down = glass.shrink(nodes[at].blur * c.size.scale);
-        var start: f32 = @floatFromInt(top);
-        var size = [2]u32{ @intCast(right - left), @intCast(bottom - top) };
-        if (down > 1 and top == corners[1] and bottom == corners[3] and drifts(nodes, at)) {
-            start = rect.y * c.size.scale;
-            const long = @ceil(rect.h * c.size.scale - 1.0 / 256.0);
-            size[1] = @intFromFloat(@max(1, long));
-        }
-        return .{
-            .box = .{ @floatFromInt(left), start, @floatFromInt(size[0]), @floatFromInt(size[1]) },
-            .need = .{ (size[0] + down - 1) / down, (size[1] + down - 1) / down },
-            .down = down,
-        };
-    }
+    pub const layerFit = layers_plan.layerFit;
 
     fn layerSlot(c: *Canvas, s: *const Scene, at: u16, claim: bool) u16 {
         const room = c.layerFit(s, at);
@@ -1385,57 +1335,14 @@ pub const Canvas = struct {
         alpha: f32,
         k: zui.Clip,
     ) !void {
-        const lim = pass.viewport orelse [2]u32{ pass.target.width, pass.target.height };
-        var box: [4]i32 = undefined;
-        var spot: [4]f32 = undefined;
-        const share = @as(f32, @floatFromInt(lim[0])) / pass.view[0];
-        const sight = model.widen(k.rect, blur + 1 / c.size.scale).ends();
-        for (lim, layer.span(), pass.origin, 0..) |end, long, start, i| {
-            const lo = (layer.box[i] - start) * share;
-            const hi = (layer.box[i] + layer.box[i + 2] - start) * share;
-            spot[i] = lo;
-            spot[i + 2] = 1 / (@as(f32, @floatFromInt(long)) * share);
-            const near = @max(lo, (sight[i] * c.size.scale - start) * share);
-            const last = @min(hi, (sight[i + 2] * c.size.scale - start) * share);
-            box[i] = @max(0, @as(i32, @intFromFloat(@floor(near))));
-            box[i + 2] = @min(@as(i32, @intFromFloat(@ceil(last))), @as(i32, @intCast(end)));
-        }
-        const cut = targets.regionOf(zui.Region.edges(box).overlap(targets.boxOf(pass.area)));
-        if (cut.extent.width == 0 or cut.extent.height == 0) return;
-        const r = k.rect;
+        const area = targets.boxOf(pass.area);
+        const setup = layers_plan.compose(c, pass, area, layer, blur, fade, tone, alpha, k);
+        const plan = setup orelse return;
+        const cut = targets.regionOf(plan.cut);
+        const whole = plan.whole;
+        var values = plan.values;
         const d = &c.target.device.d;
         const p = c.pipelines;
-        const scale = c.size.scale;
-        var at = [2]f32{ layer.box[0], layer.box[1] };
-        var size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
-        const whole = layer.cell != null or at[1] == @floor(at[1]);
-        var part: [4]f32 = .{ 0, 0, 1, 1 };
-        if (layer.cell) |cell| {
-            const row: f32 = @floatFromInt(cell.sheet.top(cell.at) * layer.down);
-            const high: f32 = @floatFromInt(cell.sheet.tall.height * layer.down);
-            part = .{ 0, row / high, 1, size[1] / high };
-            at[1] -= row;
-            size[1] = high;
-        }
-        const unit = scale * share;
-        const left, const top = .{ layer.box[0] * share, layer.box[1] * share };
-        const widths: @Vector(4, f32) = fade orelse [4]f32{ 0, 0, 0, 0 };
-        const spread = blur * scale / 12 / size[1];
-        const most = if (blur > 0) layer.limit(layer.soft) else [2]f32{ 0, 0 };
-        var values: pipes.Filter = .{
-            .destination = .{
-                2 * (at[0] - pass.origin[0]) / pass.view[0] - 1,
-                2 * (at[1] - pass.origin[1]) / pass.view[1] - 1,
-                2 * size[0] / pass.view[0],
-                2 * size[1] / pass.view[1],
-            },
-            .edge_width = widths * @as(@Vector(4, f32), @splat(unit)),
-            .edge_box = .{ r.x * unit - left, r.y * unit - top, r.w * unit, r.h * unit },
-            .spot = spot,
-            .source = part,
-            .filter_value = .{ tone[0], tone[1], alpha, k.radius * unit },
-            .blur = if (blur > 0) .{ 0, spread, most[0], most[1] } else @splat(0),
-        };
         const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
         d.vkCmdBindPipeline(pass.buffer, graphics, try p.filter());
         const filter = p.filter_layout;
@@ -1476,30 +1383,7 @@ pub const Canvas = struct {
     }
 };
 
-fn bare(nodes: []const model.Node, at: usize) bool {
-    if (nodes[at].item_end > nodes[at].item_first) return false;
-    for (nodes[at + 1 ..]) |n| {
-        if (n.parent == model.none or n.parent < at) break;
-        if (n.hasBackdrop()) return false;
-    }
-    return true;
-}
-
-fn drifts(nodes: []const model.Node, at: usize) bool {
-    for (nodes[at..], at..) |*n, index| {
-        if (index > at and (n.parent == model.none or n.parent < at)) break;
-        if (n.hasBackdrop() or (n.layered() and n.blur <= 0)) return false;
-    }
-    return true;
-}
-
-pub fn layered(scenes: []const Scene) usize {
-    var count: usize = 0;
-    for (scenes) |*s| {
-        for (s.now.nodes.items) |n| count += @intFromBool(n.layered());
-    }
-    return count;
-}
+pub const layered = layers_plan.layered;
 
 test "pooled layer size leaves limit texel, paint pass, and composite scissor invariant" {
     const Mock = struct {
