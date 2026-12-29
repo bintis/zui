@@ -36,6 +36,8 @@ use `ZUI_VULKAN_INCLUDE`. A real macOS window needs the SDK and a GUI session.
 | domain, burst | Shared atlas versions, resource notifications and rapid stream replacement |
 | stages, features | System composition controls and independent feature profiles |
 | signals, dxgi, kmt, dmabuf | Backend failures, external inputs and Linux export |
+| keyed | D3D11 mutex contention, handoff, producer reuse and rejected imports |
+| iosurface | CA owner subtree, padded BGRA and RGBA, release, bad imports and reattachment |
 | timeline, residency | Wayland presentation feedback and host allocator diagnostics |
 
 Use `-Dtrace=true` for per-frame work records. The `logic` step builds the CPU replay executable.

@@ -157,6 +157,21 @@ pub const Image = struct {
         }
     }
 
+    fn importRows(dest: Plane, data: []const u8, pitch: usize) !void {
+        if (pitch < dest.pitch or pitch > data.len / dest.height) return error.Unavailable;
+        for (0..dest.height) |i| {
+            const row = dest.data[i * dest.pitch ..][0..dest.pitch];
+            @memcpy(row, data[i * pitch ..][0..row.len]);
+        }
+    }
+
+    fn copySurface(io: api.Id, dest: Plane) !void {
+        const base = api.IOSurfaceGetBaseAddress(io) orelse return error.Unavailable;
+        const data: [*]const u8 = @ptrCast(base);
+        const size = api.IOSurfaceGetAllocSize(io);
+        try importRows(dest, data[0..size], api.IOSurfaceGetBytesPerRow(io));
+    }
+
     pub fn external(d: *Device, desc: zui.ExternalTexture) !Image {
         if (!api.native or !zui.features.active.external_import) return error.Unavailable;
         if (desc.width == 0 or desc.height == 0) return error.Unavailable;
@@ -174,13 +189,9 @@ pub const Image = struct {
         const p = try input.plane(d, 0, 0);
         const flags = api.read_only | api.avoid_sync;
         if (api.IOSurfaceLock(io, flags, null) != 0) return error.Busy;
-        defer _ = api.IOSurfaceUnlock(io, flags, null);
-        const data: [*]const u8 = @ptrCast(api.IOSurfaceGetBaseAddress(io) orelse
-            return error.Unavailable);
-        const pitch = api.IOSurfaceGetBytesPerRow(io);
-        for (0..desc.height) |i| {
-            @memcpy(p.data[i * p.pitch ..][0..p.pitch], (data + i * pitch)[0..p.pitch]);
-        }
+        const result = copySurface(io, p.*);
+        if (api.IOSurfaceUnlock(io, flags, null) != 0) return error.Unavailable;
+        try result;
         input.changed(d);
         return input;
     }
@@ -252,4 +263,29 @@ test "page masks and RGBA mips accept unaligned pitch and preserve other layers"
     try std.testing.expectApproxEqAbs(@as(f32, 0.25), sample[2], 0.003);
     try std.testing.expectEqual(84, rgba.bytes);
     try std.testing.expectError(error.Unavailable, Image.array(&d, .bc7, 1, 1, 1, 1));
+}
+
+test "surface copies are independent of row padding, byte order and producer reuse" {
+    const t = std.testing;
+    const top = [4]u8{ 25, 65, 101, 255 };
+    const bottom = [4]u8{ 106, 130, 237, 255 };
+    for ([_]pixels.Format{ .bgra, .rgba }) |fmt| {
+        var dest = try Plane.alloc(t.allocator, 1, 2, fmt);
+        defer dest.free(t.allocator);
+        var data: [32]u8 = @splat(195);
+        @memcpy(data[0..4], &top);
+        @memcpy(data[16..20], &bottom);
+        try Image.importRows(dest, &data, 16);
+        @memset(&data, 0);
+        try t.expectError(error.Unavailable, Image.importRows(dest, data[0..31], 16));
+        try t.expectError(error.Unavailable, Image.importRows(dest, &data, 3));
+        try t.expectError(error.Unavailable, Image.importRows(dest, &data, std.math.maxInt(usize)));
+        for ([_][4]u8{ top, bottom }, 0..) |wanted, i| {
+            const value = pixels.bytes(dest.read(0, i));
+            try t.expectEqual(wanted[if (fmt == .bgra) @as(usize, 2) else 0], value[0]);
+            try t.expectEqual(wanted[1], value[1]);
+            try t.expectEqual(wanted[if (fmt == .bgra) @as(usize, 0) else 2], value[2]);
+            try t.expectEqual(wanted[3], value[3]);
+        }
+    }
 }
