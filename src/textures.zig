@@ -822,7 +822,7 @@ pub const Textures = struct {
             const slots = t.slots[p.texture];
             if (slots.class >= external_class or slots.live == 1) return p.texture;
         }
-        for (t.slots, 0..) |*slots, i| if (slots.class == empty) return @intCast(i);
+        for (&t.slots, 0..) |*slots, i| if (slots.class == empty) return @intCast(i);
         return null;
     }
 
