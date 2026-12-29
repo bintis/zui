@@ -60,8 +60,6 @@ pub const Batch = struct {
             }
             areas.admit(self, box, true);
         }
-        const pixels: u64 = @intCast(screen.area());
-        if (area(self.boxes()) * 5 >= pixels * 4) self.full(.area);
     }
 };
 
@@ -109,6 +107,10 @@ pub const History = struct {
                     if (patch.whole) break;
                 }
             }
+        }
+        if (!patch.whole and patch.damaged != 0) {
+            const pixels = @as(u64, patch.width) * patch.height;
+            if (area(patch.boxes()) * 5 >= pixels * 4) patch.full(.area);
         }
         return patch;
     }

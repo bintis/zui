@@ -116,3 +116,18 @@ test "sparse rotation copies less than one percent even with dropped submissions
     }
     try testing.expect(copied * 100 < 1920 * 1080 * frames);
 }
+
+test "a dense change can request a full repair without enlarging the window hint" {
+    var h = start();
+    const band = zui.Box{ .x = 100, .y = 0, .w = 1600, .h = 1080 };
+    h.record(false, &.{band});
+    const patch = h.plan(0, true);
+    try testing.expect(patch.whole);
+    try testing.expectEqual(.area, patch.reason);
+    try testing.expect(!h.pending.whole);
+    try testing.expectEqualSlices(zui.Box, &.{band}, h.pending.boxes());
+    h.finish(0, true);
+    h.record(false, &.{dot(0)});
+    try testing.expectEqual(.area, h.plan(1, true).reason);
+    try testing.expectEqualSlices(zui.Box, &.{dot(0)}, h.pending.boxes());
+}
