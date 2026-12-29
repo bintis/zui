@@ -93,6 +93,7 @@ pub const Chain = struct {
     previous: ?u32 = null,
     rotation: enum { indexed, sequential, invalid } = .indexed,
     occluded: bool = false,
+    retry: bool = false,
 
     fn release(self: *Chain) void {
         drop(self.padding);
@@ -195,6 +196,7 @@ pub const Chain = struct {
         self.previous = null;
         self.rotation = .indexed;
         self.occluded = false;
+        self.retry = false;
     }
 
     pub fn probe(self: *Chain) api.Error!void {
@@ -231,6 +233,35 @@ pub const Chain = struct {
         return self.identity != null and self.rotation != .invalid;
     }
 
+    fn plan(self: *Chain, at: usize, partial: bool) *const history.Batch {
+        const log = &self.history;
+        const patch = if (self.rotation == .sequential)
+            log.sequential(partial)
+        else
+            log.plan(at, partial);
+        if (self.retry and partial) log.repairs.full(.failed);
+        return patch;
+    }
+
+    fn complete(self: *Chain, at: usize, hr: i32) api.Error!void {
+        const log = &self.history;
+        self.retry = false;
+        errdefer {
+            log.finish(at, false);
+            if (!self.retry) log.pending.full(.failed);
+        }
+        if (hr == api.occluded) {
+            self.occluded = true;
+            return error.Busy;
+        }
+        check(hr) catch |err| {
+            self.retry = err == error.Busy;
+            return err;
+        };
+        log.finish(at, true);
+        self.previous = @intCast(at);
+    }
+
     pub fn send(
         self: *Chain,
         t: *@import("root.zig").Target,
@@ -243,16 +274,9 @@ pub const Chain = struct {
         const index0 = self.index();
         const log = &self.history;
         log.record(rects.len == 0, rects);
-        errdefer {
-            log.finish(index0, false);
-            log.pending.full(.failed);
-        }
         const matched = self.matches(t.width, t.height);
         const partial = matched and session.options.partial_copy;
-        const patch = if (self.rotation == .sequential)
-            log.sequential(partial)
-        else
-            log.plan(index0, partial);
+        const patch = self.plan(index0, partial);
         const stats = &session.metrics;
         stats.fallback = patch.reason;
         stats.changed_pixels = history.area(log.pending.boxes());
@@ -283,13 +307,7 @@ pub const Chain = struct {
         else
             null;
         const hr = result orelse call(self.handle, 22, Show)(self.handle, sync, 8, &params);
-        if (hr == api.occluded) {
-            self.occluded = true;
-            return error.Busy;
-        }
-        try check(hr);
-        log.finish(index0, true);
-        self.previous = @intCast(index0);
+        try self.complete(index0, hr);
         stats.present_pixels = if (matched)
             stats.copied_pixels
         else
@@ -342,4 +360,92 @@ test "DXGI client measurements exclude an iconic or empty window" {
     const chain = Chain{ .width = client.width, .height = client.height };
     try std.testing.expect(!chain.matches(960, 540));
     try std.testing.expect(chain.matches(971, 513));
+}
+
+test "busy retries restore one buffer and keep the visible delta for the next rotation" {
+    const still: i32 = @bitCast(@as(u32, 0x887a000a));
+    for (2..history.max_images + 1) |n| {
+        for ([_]bool{ false, true }) |sequential| {
+            var chain = Chain{ .images = @intCast(n) };
+            chain.history.reset(n, 128, 1);
+            if (sequential) chain.rotation = .sequential;
+            var content: [128]u8 = @splat(0);
+            var buffers: [history.max_images + 1][128]u8 = @splat(@splat(255));
+            const slots = n + @as(usize, @intFromBool(sequential));
+            var shown: usize = 0;
+            var retry = false;
+            var partial_at: usize = 0;
+            for (0..320) |i| {
+                const slot = shown % slots;
+                const index = if (sequential) 0 else slot;
+                const x = (i * 47) % content.len;
+                const update = zui.Box{ .x = @intCast(x), .y = 0, .w = 1, .h = 1 };
+                const redraw = i % 67 == 0;
+                if (redraw) {
+                    @memset(&content, @truncate(i));
+                    partial_at = shown + slots;
+                }
+                content[x] +%= 1;
+                chain.history.record(redraw, &.{update});
+                const patch = chain.plan(index, true);
+                if (retry or redraw) try std.testing.expect(patch.whole);
+                if (!retry and shown >= partial_at) try std.testing.expect(!patch.whole);
+                for (patch.boxes()) |box| {
+                    const start: usize = @intCast(box.x);
+                    const out = buffers[slot][start..][0..box.w];
+                    @memcpy(out, content[start..][0..box.w]);
+                }
+                try std.testing.expectEqualSlices(u8, &content, &buffers[slot]);
+                retry = i % 13 == 2 or i % 13 == 3;
+                if (retry) {
+                    const before = chain.history.next;
+                    try std.testing.expectError(error.Busy, chain.complete(index, still));
+                    try std.testing.expectEqual(before, chain.history.next);
+                } else {
+                    try chain.complete(index, 0);
+                    shown += 1;
+                }
+            }
+        }
+    }
+}
+
+test "occlusion preserves conservative DXGI damage after a rejected submission" {
+    var chain = Chain{ .images = 3, .rotation = .sequential };
+    chain.history.reset(3, 128, 72);
+    const update = zui.Box{ .x = 8, .y = 4, .w = 1, .h = 1 };
+    for (0..5) |_| {
+        chain.history.record(false, &.{update});
+        _ = chain.plan(0, true);
+        try chain.complete(0, 0);
+    }
+    chain.history.record(false, &.{update});
+    try std.testing.expect(!chain.plan(0, true).whole);
+    try std.testing.expectError(error.Busy, chain.complete(0, api.occluded));
+    try std.testing.expect(chain.occluded);
+    try std.testing.expect(chain.plan(0, true).whole);
+    chain.occluded = false;
+    try chain.complete(0, 0);
+    chain.history.record(false, &.{update});
+    try std.testing.expect(chain.plan(0, true).whole);
+}
+
+test "device loss after busy keeps a full repair pending" {
+    var chain = Chain{ .images = 2 };
+    chain.history.reset(2, 128, 72);
+    const update = zui.Box{ .x = 8, .y = 4, .w = 1, .h = 1 };
+    for (0..4) |i| {
+        chain.history.record(false, &.{update});
+        _ = chain.plan(i % 2, true);
+        try chain.complete(i % 2, 0);
+    }
+    chain.history.record(false, &.{update});
+    try std.testing.expect(!chain.plan(0, true).whole);
+    const still: i32 = @bitCast(@as(u32, 0x887a000a));
+    try std.testing.expectError(error.Busy, chain.complete(0, still));
+    try std.testing.expectEqual(zui.Fallback.disabled, chain.plan(0, false).reason);
+    const removed: i32 = @bitCast(@as(u32, 0x887a0005));
+    try std.testing.expectError(error.DeviceLost, chain.complete(0, removed));
+    try std.testing.expect(chain.history.pending.whole);
+    try std.testing.expectEqual(zui.Fallback.failed, chain.plan(1, true).reason);
 }
