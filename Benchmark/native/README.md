@@ -45,6 +45,10 @@ use `ZUI_VULKAN_INCLUDE`. A real macOS window needs the SDK and a GUI session.
 Use `-Dtrace=true` for per-frame work records. The `logic` step builds the CPU replay executable.
 Use `-Dread-window=true` on Vulkan and D3D11 to inspect the output before presentation or to
 inject submission failures. On Windows and macOS, `-Dnative-renderer=true` selects D3D11 or CA.
+For a Windows rotation check, set `-Dwindow-images=2` or `-Dwindow-images=8` and add
+`-Dwindow-fifo=true` for FIFO or `-Dtransparent=true` for a composition window. The defaults
+are three requested buffers, mailbox and a regular HWND. Read the observed buffer count in the
+`.window` rows. A constant DXGI index can still accompany partial updates on D3D11.
 For a macOS compatibility check pass `-Dmetal-parent=true` to host the CA subtree in a CAMetalLayer.
 
 The reference, board_full, migration_full and reuse_full modes disable partial copies, retained

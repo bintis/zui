@@ -11,6 +11,7 @@ const Model = struct {
     patches: [32]oracle.Box = undefined,
     visible: [32]oracle.Box = undefined,
     dxgi: bool,
+    sequential: bool = false,
 
     fn convert(out: []oracle.Box, boxes: []const zui.Box) []const oracle.Box {
         for (boxes, 0..) |r, i| {
@@ -32,13 +33,18 @@ const Model = struct {
     }
 
     pub fn prepare(self: *Model, at: usize) oracle.Patch {
-        const boxes = self.history.plan(at, true).boxes();
+        const patch = if (self.sequential)
+            self.history.sequential(true)
+        else
+            self.history.plan(at, true);
+        const boxes = patch.boxes();
         const hints = if (self.dxgi) boxes else self.history.pending.boxes();
         return .{ .copies = convert(&self.patches, boxes), .hints = convert(&self.visible, hints) };
     }
 
     pub fn finish(self: *Model, at: usize, ok: bool) void {
         self.history.finish(at, ok);
+        if (self.sequential and !ok) self.history.pending.full(.failed);
     }
 };
 
@@ -50,6 +56,13 @@ test "arbitrary acquisitions and failures keep images and the final display curr
             const pixels = try oracle.exercise(&model, count, seed, 8192);
             try testing.expect(pixels < 47 * 29 * 4096);
         }
+    }
+}
+
+test "a constant DXGI index can hide a full flip sequence and one extra surface" {
+    var model: Model = .{ .dxgi = true, .sequential = true };
+    for (2..9) |count| {
+        for (1..count + 2) |physical| try oracle.flip(&model, count, physical);
     }
 }
 
@@ -130,4 +143,30 @@ test "a dense change can request a full repair without enlarging the window hint
     h.record(false, &.{dot(0)});
     try testing.expectEqual(.area, h.plan(1, true).reason);
     try testing.expectEqualSlices(zui.Box, &.{dot(0)}, h.pending.boxes());
+}
+
+test "sequential copying keeps N prior updates and restarts on failure and resize" {
+    var h: History = .{};
+    for (2..9) |n| {
+        h.reset(n, 800, 600);
+        for (0..n + 1) |i| {
+            h.record(false, &.{dot(@intCast(i * 20))});
+            try testing.expect(h.sequential(true).whole);
+            h.finish(0, true);
+        }
+        h.record(false, &.{dot(400)});
+        try testing.expectEqual(.disabled, h.sequential(false).reason);
+        const boxes = h.sequential(true).boxes();
+        try testing.expectEqual(n + 1, boxes.len);
+        try testing.expectEqual(dot(400), boxes[0]);
+        for (boxes[1..], 0..) |r, i| try testing.expectEqual(dot(@intCast((n - i) * 20)), r);
+        h.finish(0, false);
+        h.pending.full(.failed);
+        try testing.expectEqual(.failed, h.sequential(true).reason);
+        h.finish(0, true);
+        try testing.expect(h.sequential(true).whole);
+        h.reset(n, 720, 540);
+        try testing.expectEqual(.reset, h.sequential(true).reason);
+        try testing.expectEqual(720, h.sequential(true).boxes()[0].w);
+    }
 }

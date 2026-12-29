@@ -3,7 +3,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const heap = @import("profile.zig").heap;
-const transparent = @import("options").transparent;
+const config = @import("options");
 
 const H = *anyopaque;
 const word = [*:0]const u16;
@@ -82,7 +82,7 @@ pub const Host = struct {
         const instance = GetModuleHandleW(null) orelse return error.Instance;
         const title = wide("ZUI native benchmark");
         const window = CreateWindowExW(
-            if (transparent) 0x08200080 else 0x08000080,
+            if (config.transparent) 0x08200080 else 0x08000080,
             wide("STATIC"),
             title,
             if (parent != null) 0x40000000 else 0x80000000,
@@ -101,7 +101,10 @@ pub const Host = struct {
         const surface = zui.Surface{ .display = instance, .window = window };
         const atlas = domain orelse try zui.Atlas.open(heap, instance);
         errdefer if (domain == null) atlas.close();
-        const options = zui.Options{ .present = .mailbox, .images = 3 };
+        const options = zui.Options{
+            .present = if (config.window_fifo) .fifo else .mailbox,
+            .images = config.window_images,
+        };
         const cv = try zui.Canvas.openShared(heap, atlas, surface, size, options);
         return .{ .surface = surface, .canvas = cv, .size = size, .owns = domain == null };
     }

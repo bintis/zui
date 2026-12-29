@@ -69,7 +69,7 @@ pub const Chain = struct {
     history: history.History = .{},
     composition: Composition = .{},
     previous: ?usize = null,
-    rotating: bool = true,
+    rotation: enum { indexed, sequential, invalid } = .indexed,
     occluded: bool = false,
 
     pub fn close(self: *Chain, d: *Device) void {
@@ -150,7 +150,7 @@ pub const Chain = struct {
         self.images = n;
         self.history.reset(n, width, height);
         self.previous = null;
-        self.rotating = true;
+        self.rotation = .indexed;
         self.occluded = false;
     }
 
@@ -166,9 +166,22 @@ pub const Chain = struct {
     fn index(self: *Chain) usize {
         const at = self.identity orelse return history.max_images;
         const get = call(at, 36, fn (Ref) callconv(.winapi) u32);
-        const current = get(at);
-        if (current >= self.images or current == self.previous) self.rotating = false;
-        return if (self.rotating) current else history.max_images;
+        return self.track(get(at));
+    }
+
+    fn track(self: *Chain, current: u32) usize {
+        if (current >= self.images) self.rotation = .invalid;
+        if (self.rotation == .invalid) return history.max_images;
+        if (self.rotation == .indexed) {
+            if (self.previous) |last| {
+                if (current != (last + 1) % self.images) self.rotation = .sequential;
+            }
+        }
+        return current;
+    }
+
+    pub fn canPatch(self: *const Chain) bool {
+        return self.identity != null and self.rotation != .invalid;
     }
 
     pub fn send(
@@ -183,8 +196,15 @@ pub const Chain = struct {
         const index0 = self.index();
         const log = &self.history;
         log.record(rects.len == 0, rects);
-        errdefer log.finish(index0, false);
-        const patch = log.plan(index0, session.options.partial_copy);
+        errdefer {
+            log.finish(index0, false);
+            log.pending.full(.failed);
+        }
+        const partial = session.options.partial_copy;
+        const patch = if (self.rotation == .sequential)
+            log.sequential(partial)
+        else
+            log.plan(index0, partial);
         const stats = &session.metrics;
         stats.fallback = patch.reason;
         stats.changed_pixels = history.area(log.pending.boxes());
@@ -228,4 +248,29 @@ test "DXGI reports the interval passed to Present1 for both requests" {
     try std.testing.expectEqual(zui.Presentation.dxgi_interval_1, Chain.mode(.fifo));
     try std.testing.expectEqual(0, Chain.interval(.mailbox));
     try std.testing.expectEqual(1, Chain.interval(.fifo));
+}
+
+test "DXGI keeps sequential coverage after a repeated index and rejects invalid identities" {
+    var chain = Chain{ .images = 3 };
+    try std.testing.expect(!chain.canPatch());
+    var identity: u32 = 0;
+    chain.identity = &identity;
+    try std.testing.expect(chain.canPatch());
+    for ([_]u32{ 2, 0, 1, 2 }) |at| {
+        try std.testing.expectEqual(at, chain.track(at));
+        try std.testing.expectEqual(.indexed, chain.rotation);
+        chain.previous = at;
+    }
+    try std.testing.expectEqual(2, chain.track(2));
+    try std.testing.expectEqual(.sequential, chain.rotation);
+    try std.testing.expectEqual(0, chain.track(0));
+    try std.testing.expectEqual(.sequential, chain.rotation);
+    try std.testing.expect(chain.canPatch());
+    try std.testing.expectEqual(history.max_images, chain.track(3));
+    try std.testing.expectEqual(history.max_images, chain.track(1));
+    try std.testing.expectEqual(.invalid, chain.rotation);
+    try std.testing.expect(!chain.canPatch());
+    chain = .{ .images = 3, .previous = 0 };
+    try std.testing.expectEqual(2, chain.track(2));
+    try std.testing.expectEqual(.sequential, chain.rotation);
 }

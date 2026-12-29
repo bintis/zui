@@ -91,16 +91,25 @@ pub const History = struct {
     }
 
     pub fn plan(self: *History, index: usize, partial: bool) *const Batch {
+        const age = if (self.valid(index)) self.ages[index] else invalid;
+        return self.collect(age, partial);
+    }
+
+    pub fn sequential(self: *History, partial: bool) *const Batch {
+        return self.collect(if (self.count != 0) self.count else invalid, partial);
+    }
+
+    fn collect(self: *History, age: usize, partial: bool) *const Batch {
         const patch = &self.repairs;
         patch.copy(&self.pending);
         if (!partial) {
             patch.full(.disabled);
         } else if (!patch.whole) {
-            if (!self.valid(index)) {
+            if (age > memory) {
                 patch.full(.invalid);
             } else {
                 var at = self.next;
-                for (0..self.ages[index]) |_| {
+                for (0..age) |_| {
                     at = (at + memory - 1) % memory;
                     const old = &self.accepted[at];
                     if (old.whole) patch.full(old.reason) else patch.append(old.boxes());

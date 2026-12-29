@@ -37,6 +37,8 @@ Android 和 iOS 维持 Vulkan 和 MoltenVK。编译时会拒绝错误的目标�
   用普通 HWND 创建不透明窗口。使用 `WS_EX_NOREDIRECTIONBITMAP` 时尝试
   DirectComposition 预乘合成。需要透明时，准备后检查 `capabilities().transparent`。
   若不支持，应用应停止该窗口的迁移，不应假定客户区透明。
+  DXGI 索引重复时仍可局部复制。顺序翻转覆盖最近 N 次提交与本次变化，N 为配置缓冲数。
+  索引越界或缺少查询接口时走全拷。失败后的首次提交和尺寸重建后的首次提交都整窗复制。
 - macOS 原生构建链接 QuartzCore、IOSurface、CoreGraphics、CoreFoundation 和 objc。
   在主线程上提供父层，窗口布局、背景与输入由宿主管理。保持宿主对象有效到解绑或关闭。
   ZUI 只管理自己的子树。窗口的 backing scale 变化时传入新的物理宽高及缩放。

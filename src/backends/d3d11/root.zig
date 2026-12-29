@@ -85,7 +85,7 @@ pub const Driver = struct {
             .pipeline_cache = false,
             .export_dma_buf = false,
             .max_image_dimension = t.device.max_image_dim,
-            .partial_copy = self.chain.rotating and self.chain.identity != null,
+            .partial_copy = self.chain.canPatch(),
             .dirty_present = true,
         };
     }

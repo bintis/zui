@@ -46,6 +46,12 @@ pub fn build(b: *Build) void {
     options.addOption(bool, "external", f != .minimal and f != .no_external);
     const alpha = b.option(bool, "transparent", "Prepare a transparent window") orelse false;
     options.addOption(bool, "transparent", alpha);
+    if (os == .windows) {
+        const n = b.option(u32, "window-images", "Requested HWND buffer count") orelse 3;
+        const fifo = b.option(bool, "window-fifo", "Request FIFO on the HWND") orelse false;
+        options.addOption(u32, "window_images", n);
+        options.addOption(bool, "window_fifo", fifo);
+    }
     const timing = b.option(bool, "present-time", "Measure Wayland or DXGI") orelse false;
     if (timing and os != .linux and !(native and os == .windows)) {
         @panic("Wayland or native D3D11 required");
