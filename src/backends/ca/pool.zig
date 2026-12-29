@@ -67,6 +67,23 @@ pub const Storage = struct {
         s.image = try api.image(s.io, space, s.plane.width, s.plane.height);
     }
 
+    pub fn read(s: *Slot) !pixels.Plane {
+        std.debug.assert(s.users > 0 and !s.locked);
+        if (!api.native) return s.plane;
+        const flags = api.read_only | api.avoid_sync;
+        if (api.IOSurfaceLock(s.io, flags, null) != 0) return error.Busy;
+        errdefer _ = api.IOSurfaceUnlock(s.io, flags, null);
+        const ptr = api.IOSurfaceGetBaseAddress(s.io) orelse return error.Unavailable;
+        const bytes: [*]u8 = @ptrCast(ptr);
+        s.plane.data = bytes[0 .. s.plane.pitch * s.plane.height];
+        return s.plane;
+    }
+
+    pub fn endRead(s: *Slot) void {
+        const flags = api.read_only | api.avoid_sync;
+        if (api.native) _ = api.IOSurfaceUnlock(s.io, flags, null);
+    }
+
     pub fn retain(s: *Slot) void {
         std.debug.assert(s.users > 0 and !s.locked);
         s.users += 1;

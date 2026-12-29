@@ -78,13 +78,19 @@ pub const Host = struct {
             msg(void, window, "setHasShadow:", .{@as(u8, 0)});
             msg(void, window, "setBackgroundColor:", .{clear});
         }
-        const cls = objc_getClass(if (native) "CALayer" else "CAMetalLayer");
+        const metal = !native or flags.metal_parent;
+        const cls = objc_getClass(if (metal) "CAMetalLayer" else "CALayer");
         const layer = msg(Id, cls, "layer", .{}) orelse return error.Layer;
-        const view = msg(Id, window, "contentView", .{});
+        if (native) {
+            const is_opaque = @as(u8, @intFromBool(!flags.transparent));
+            msg(void, layer, "setOpaque:", .{is_opaque});
+        }
+        const view = msg(Id, window, "contentView", .{}) orelse return error.NoView;
         msg(void, view, "setLayer:", .{@as(Id, layer)});
         msg(void, view, "setWantsLayer:", .{@as(u8, 1)});
         if (visible) msg(void, window, "orderBack:", .{@as(Id, null)});
-        const surface = zui.Surface{ .display = window, .window = layer };
+        const display = if (native) view else window;
+        const surface = zui.Surface{ .display = display, .window = layer };
         const size = zui.Size{ .width = w, .height = h, .scale = 1 };
         const cv = if (domain) |atlas|
             try zui.Canvas.openShared(heap, atlas, surface, size, .{})
@@ -108,7 +114,9 @@ pub const Host = struct {
         const logical = Point{ .x = px.x / scale, .y = px.y / scale };
         msg(void, self.window, "setContentSize:", .{logical});
         msg(void, self.surface.window, "setContentsScale:", .{scale});
-        if (!native) msg(void, self.surface.window, "setDrawableSize:", .{px});
+        if (!native or flags.metal_parent) {
+            msg(void, self.surface.window, "setDrawableSize:", .{px});
+        }
         self.canvas.resize(size);
         self.size = size;
     }

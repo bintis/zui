@@ -12,7 +12,7 @@ pub const selected = select(builtin.target, options.renderer) orelse
 pub const renderer = switch (selected) {
     .vulkan => @import("vulkan_backend.zig").renderer,
     .d3d11 => @import("backends/d3d11/root.zig"),
-    .ca => @compileError("Core Animation is under construction"),
+    .ca => @import("backends/ca/root.zig"),
 };
 
 fn select(target: std.Target, option: []const u8) ?Kind {

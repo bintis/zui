@@ -14,6 +14,7 @@ pub const Device = struct {
     gpa: Allocator,
     space: api.Id = null,
     generation: u64 = 0,
+    revision: u64 = 0,
     lost: bool = false,
     compressed: bool = false,
     max_image_dim: u32 = 16384,
@@ -41,6 +42,7 @@ pub const Image = struct {
     format: pixels.Format = .bgra,
     planes: []Plane = &.{},
     output: Plane = .{},
+    version: u64 = 0,
 
     pub fn free(im: *Image, d: *Device) void {
         for (im.planes) |*p| p.free(d.gpa);
@@ -102,7 +104,13 @@ pub const Image = struct {
         return pixels.mix(first, next, level - real(n));
     }
 
+    fn changed(im: *Image, d: *Device) void {
+        d.revision +%= 1;
+        im.version = d.revision;
+    }
+
     pub fn upload(im: *Image, d: *Device, u: tex.Upload) !void {
+        im.changed(d);
         if (u.levels == 0 or u.levels > im.levels) return error.Unavailable;
         if (u.bytes.len == 0) {
             const dest = try im.plane(d, u.layer, 0);
@@ -173,6 +181,7 @@ pub const Image = struct {
         for (0..desc.height) |i| {
             @memcpy(p.data[i * p.pitch ..][0..p.pitch], (data + i * pitch)[0..p.pitch]);
         }
+        input.changed(d);
         return input;
     }
 };

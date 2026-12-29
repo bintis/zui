@@ -1,0 +1,311 @@
+// Copyright (c) 2026 Bintis@Xiryn
+// SPDX-License-Identifier: MIT
+const std = @import("std");
+const t = std.testing;
+const zui = @import("../../root.zig");
+const pixels = @import("pixels.zig");
+const Canvas = @import("root.zig").Canvas;
+const real = pixels.real;
+const red = zui.Color{ 1, 0, 0, 1 };
+const blue = zui.Color{ 0, 0, 1, 1 };
+const green = zui.Color{ 0, 1, 0, 1 };
+const clear = zui.Color{ 0, 0, 0, 0 };
+var token: u8 = 0;
+const surface = zui.Surface{ .display = &token, .window = &token };
+
+fn open(w: u32, h: u32) !*Canvas {
+    return Canvas.open(t.allocator, surface, .{ .width = w, .height = h, .scale = 1 });
+}
+
+fn box(r: zui.Rect, fill: zui.Color) zui.Item {
+    return .{ .box = .{ .rect = r, .fill = .{ .color = fill } } };
+}
+
+fn draw(c: *Canvas, index: u64) !void {
+    const frame = c.frame(index * std.time.ns_per_ms, clear);
+    try t.expect(frame.drawn);
+    try t.expect(c.diagnostics().presented);
+    try t.expectEqual(zui.State.ready, c.status().state);
+    if (c.target.taps.enabled) try t.expect(try c.tapped() != null);
+}
+
+fn check(c: *Canvas, x: u32, y: u32, color: zui.Color) !void {
+    const value = c.target.canvas.output.read(x, y);
+    try t.expectEqual(pixels.bytes(color), pixels.bytes(value));
+}
+
+fn text(c: *Canvas, page: u32, x: f32, value: zui.Color) void {
+    const s = c.scene(0);
+    s.begin();
+    s.push(19, .{ .transform = .{ 1, 0, 0, 1, x, 4 } });
+    var glyphs: [40]zui.Quad = undefined;
+    for (&glyphs, 0..) |*q, i| q.* = .{
+        .dest = .{ .x = real(5 * i), .w = 4, .h = 6 },
+        .source = .{ .w = 4, .h = 6 },
+    };
+    s.item(8, .{ .glyphs = .{ .page = page, .color = value, .quads = &glyphs } });
+    s.end();
+}
+
+test "40 glyphs share one surface, integer translation changes no bytes or layer identity" {
+    const c = try open(320, 40);
+    defer c.close();
+    try t.expectEqual(zui.State.ready, c.prepare().state);
+    try t.expectEqual(zui.Backend.ca, c.capabilities().backend);
+    const page = c.glyphPage(false) orelse return error.NoPage;
+    defer c.glyphDrop(page);
+    const white: [24]u8 = @splat(255);
+    c.glyphUpdate(page, 0, 0, 4, 6, &white, 4);
+    text(c, page, 4, red);
+    try draw(c, 1);
+    const tree = &c.target.driver.tiles.tree;
+    const slot = tree.front.items[0].content.?;
+    try t.expectEqual(2, c.diagnostics().active_layers);
+    try t.expectEqual(1, c.diagnostics().text_rasters);
+    try t.expectEqual(0, c.memory().canvas);
+    try t.expectEqual(0, c.memory().taps);
+    try t.expectEqual(null, try c.tapped());
+    for (2..18) |tick| {
+        text(c, page, real(tick * 3), red);
+        try draw(c, tick);
+        try t.expectEqual(0, c.diagnostics().text_rasters);
+        try t.expectEqual(0, c.diagnostics().rebuilt_layers);
+        try t.expectEqual(0, c.diagnostics().raster_pixels);
+        try t.expectEqual(0, c.diagnostics().new_surfaces);
+        try t.expectEqual(slot, tree.front.items[0].content.?);
+        try check(c, @intCast(tick * 3 + 1), 6, red);
+        try check(c, 4, 6, clear);
+    }
+    text(c, page, 52.25, red);
+    try draw(c, 18);
+    try t.expectEqual(1, c.diagnostics().text_rasters);
+    text(c, page, 52.25, blue);
+    try draw(c, 19);
+    try t.expectEqual(1, c.diagnostics().text_rasters);
+    try check(c, 53, 6, blue);
+    const empty: [24]u8 = @splat(0);
+    c.glyphUpdate(page, 0, 0, 4, 6, &empty, 4);
+    c.damage(.{ .w = 320, .h = 40 });
+    try draw(c, 20);
+    try t.expectEqual(1, c.diagnostics().text_rasters);
+    try check(c, 53, 6, clear);
+    try c.trim();
+    c.detach();
+    try t.expectEqual(0, c.memory().layers);
+    try t.expectEqual(0, c.memory().canvas);
+    try c.attach(surface);
+    c.resize(.{ .width = 600, .height = 80, .scale = 2 });
+    try draw(c, 21);
+    try t.expect(c.diagnostics().text_rasters > 0);
+}
+
+test "opaque base, native clipping and reordered groups do not need a tiled canvas" {
+    const c = try open(72, 72);
+    defer c.close();
+    try t.expectEqual(null, try c.tapped());
+    const s = c.scene(1);
+    for (0..2) |tick| {
+        s.begin();
+        for (0..2) |i| {
+            const tag: u32 = @intCast(7 + (i ^ tick));
+            const x: f32 = if (tag == 7) 7 else 3;
+            s.push(tag, .{ .clip = .{ .rect = .{ .x = x, .w = 60, .h = 40 } } });
+            s.item(tag + 1, box(.{ .w = 50, .h = 60 }, if (tag == 7) blue else red));
+            s.pop();
+        }
+        s.end();
+        try draw(c, tick + 1);
+        try t.expectEqual(3, c.diagnostics().active_layers);
+        try t.expectEqual(0, c.diagnostics().surface_bytes);
+        if (tick > 0) try t.expectEqual(0, c.diagnostics().rebuilt_layers);
+        try check(c, 5, 5, red);
+        try check(c, 8, 8, if (tick == 0) red else blue);
+        try check(c, 8, 42, clear);
+    }
+}
+
+const viewport = zui.Rect{ .x = 3, .y = 4, .w = 80, .h = 296 };
+
+fn scrollScene(c: *Canvas, offset: i32, selected: i32) void {
+    const s = c.scene(0);
+    s.begin();
+    s.push(11, .{ .clip = .{ .rect = viewport } });
+    s.item(1, box(viewport, blue));
+    for (0..108) |row| {
+        const top = real(row * 8) + viewport.y - real(offset);
+        const r = zui.Rect{ .x = viewport.x + 2, .y = top, .w = 73, .h = 4 };
+        s.item(@intCast(row + 2), box(r, if (row == selected) green else red));
+    }
+    s.end();
+    const above = c.scene(1);
+    above.begin();
+    above.item(18, box(.{ .x = 31, .y = 2, .w = 8, .h = 14 }, green));
+    above.end();
+    const edits = [_]zui.Rect{.{
+        .x = viewport.x + 2,
+        .y = real(selected * 8 - offset) + viewport.y,
+        .w = 73,
+        .h = 4,
+    }};
+    c.scroll(.{
+        .scene = 0,
+        .tag = 11,
+        .viewport = viewport,
+        .offset_y = real(offset),
+        .version = 9,
+        .edits = if (selected >= 0) &edits else &.{},
+    });
+    c.damage(viewport);
+}
+
+test "tile and ring boundaries scroll in both directions under an unchanged overlay" {
+    const c = try open(96, 312);
+    defer c.close();
+    try t.expectEqual(null, try c.tapped());
+    const positions = [_]i32{ 0, 1, 3, 14, 55, 127, 141, 241, 261, 312, 299, 223, 17, 4, 1 };
+    var prior: i32 = 0;
+    for (positions, 0..) |offset, i| {
+        scrollScene(c, offset, -1);
+        try draw(c, i + 1);
+        const amount: u64 = if (i == 0) 296 else @abs(offset - prior);
+        try t.expectEqual(80 * amount, c.diagnostics().raster_pixels);
+        try t.expectEqual(80 * (296 - amount), c.diagnostics().scroll_pixels);
+        try check(c, 34, 7, green);
+        try check(c, 4, 260, blue);
+        try check(c, 1, 260, clear);
+        try check(c, 15, 300, clear);
+        for (0..296) |row| {
+            const index = @as(i32, @intCast(row)) + offset;
+            const value = if (@mod(index, 8) < 4) red else blue;
+            try check(c, 15, @intCast(row + 4), value);
+        }
+        prior = offset;
+    }
+    scrollScene(c, 1, 10);
+    try draw(c, 30);
+    try t.expectEqual(73 * 4, c.diagnostics().raster_pixels);
+    try check(c, 15, 83, green);
+    try check(c, 15, 87, blue);
+    try check(c, 15, 91, red);
+}
+
+test "an occupied surface can reject a frame while its old pixels and tap remain intact" {
+    const c = try open(96, 48);
+    defer c.close();
+    try t.expectEqual(null, try c.tapped());
+    const s = c.scene(0);
+    var shape = box(.{ .x = 4, .y = 4, .w = 50, .h = 30 }, red);
+    shape.box.radii = @splat(7);
+    s.begin();
+    s.item(1, shape);
+    s.end();
+    try t.expect(c.frame(1, clear).drawn);
+    const tree = &c.target.driver.tiles.tree;
+    const old = tree.front.items[0].content.?;
+    const normal = tree.buffers.limit;
+    tree.buffers.limit = tree.buffers.used;
+    s.begin();
+    shape.box.fill = .{ .color = green };
+    s.item(1, shape);
+    s.end();
+    try t.expect(!c.frame(2, clear).drawn);
+    try t.expectEqual(zui.State.busy, c.status().state);
+    try t.expectEqual(1, c.status().submitted);
+    try t.expectEqual(1, c.status().unread);
+    try t.expectEqual(1, old.users);
+    try t.expectEqual(0, tree.next.items.len);
+    try check(c, 15, 20, red);
+    const tap = (try c.tapped()).?;
+    const pixel = (20 * 96 + 15) * 4;
+    try t.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, tap.pixels[pixel..][0..4]);
+    tree.buffers.limit = normal;
+    try draw(c, 3);
+    try t.expectEqual(2, c.status().submitted);
+    try check(c, 15, 20, green);
+}
+
+fn paneScene(c: *Canvas, under: zui.Color, x: f32, source: zui.glass_mod.GlassSource) void {
+    const s = c.scene(0);
+    const pane = zui.Glass{
+        .source = source,
+        .blur = 5,
+        .low = 0,
+        .refraction = 0,
+        .rim = 0,
+        .curve = 1,
+        .radii = @splat(7),
+    };
+    s.begin();
+    s.item(1, box(.{ .x = 160, .w = 155, .h = 55 }, under));
+    s.push(2, .{ .clip = .{ .rect = .{ .x = 226, .y = 5, .w = 66, .h = 40 } }, .glass = &pane });
+    s.item(3, box(.{ .x = x, .y = 8, .w = 4, .h = 5 }, red));
+    s.end();
+}
+
+test "glass samples crossing a tile boundary track lower content and ignore foreground changes" {
+    if (!zui.features.active.glass) return error.SkipZigTest;
+    const c = try open(384, 72);
+    defer c.close();
+    try t.expectEqual(null, try c.tapped());
+    paneScene(c, blue, 240, .blur);
+    try draw(c, 1);
+    try t.expect(c.diagnostics().blur_passes > 0);
+    try check(c, 241, 9, red);
+    try check(c, 255, 19, blue);
+    try check(c, 256, 19, blue);
+    paneScene(c, blue, 236, .blur);
+    try draw(c, 2);
+    try t.expectEqual(0, c.diagnostics().blur_passes);
+    try t.expect(c.diagnostics().cache_hits > 0);
+    try check(c, 241, 9, blue);
+    try check(c, 237, 9, red);
+    paneScene(c, green, 236, .blur);
+    try draw(c, 3);
+    try t.expect(c.diagnostics().blur_passes > 0);
+    try check(c, 255, 19, green);
+    try check(c, 256, 19, green);
+    c.setOptimizations(.{ .glass = false });
+    c.damage(.{ .x = 230, .y = 8, .w = 4, .h = 5 });
+    try draw(c, 4);
+    try t.expect(c.diagnostics().blur_passes > 0);
+    paneScene(c, blue, 244, .sharp);
+    try draw(c, 5);
+    try check(c, 255, 19, blue);
+    paneScene(c, green, 247, .frost);
+    try draw(c, 6);
+    try t.expectEqual(2, c.diagnostics().blur_passes);
+    try check(c, 257, 19, green);
+}
+
+test "a scaled blur inside a fading layer preserves transparent edges and clip lifetime" {
+    const c = try open(112, 112);
+    defer c.close();
+    try t.expectEqual(null, try c.tapped());
+    c.resize(.{ .width = 112, .height = 112, .scale = 2 });
+    const s = c.scene(0);
+    s.begin();
+    s.push(10, .{
+        .clip = .{ .rect = .{ .x = 4, .y = 4, .w = 48, .h = 48 } },
+        .fade = .{ 8, 0, 8, 0 },
+    });
+    s.push(20, .{
+        .clip = .{ .rect = .{ .x = 2, .y = 2, .w = 52, .h = 52 } },
+        .blur = 4,
+    });
+    s.item(30, box(.{ .w = 56, .h = 56 }, red));
+    s.end();
+    try draw(c, 1);
+    try t.expectEqual(2, c.diagnostics().blur_passes);
+    try check(c, 56, 56, red);
+    try check(c, 7, 56, clear);
+    const v = c.target.canvas.output.read(56, 15);
+    try t.expect(v[3] > 0.2 and v[3] < 0.8);
+    try t.expectEqual(v[0], v[3]);
+    s.begin();
+    s.end();
+    try draw(c, 2);
+    try check(c, 56, 56, clear);
+    try t.expectEqual(1, c.diagnostics().active_layers);
+    try c.trim();
+    try t.expectEqual(0, c.memory().layers);
+}

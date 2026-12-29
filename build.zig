@@ -11,7 +11,6 @@ pub fn build(b: *std.Build) void {
     const os = target.result.os.tag;
     if (backend == .d3d11 and os != .windows) @panic("-Dbackend=d3d11 requires Windows");
     if (backend == .ca and os != .macos) @panic("-Dbackend=ca requires macOS");
-    if (backend == .ca) @panic("Core Animation is under construction");
     const shaders = b.step("test-shaders", "Check the GLSL, SPIR-V and DXBC manifest");
     for ([_][]const u8{ "src/dxbc_test.zig", "build-support/dxbc.zig" }) |path| {
         const module = b.createModule(.{
@@ -63,6 +62,12 @@ pub fn build(b: *std.Build) void {
     link(b, macos, apple, optimize, .vulkan, false);
     const check_macos = b.step("check-macos", "Compile zui for aarch64-macos");
     check_macos.dependOn(&b.addTest(.{ .root_module = macos }).step);
+    const intel = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .macos });
+    for ([_]std.Build.ResolvedTarget{ apple, intel }) |mac| {
+        const ca = desktop(b, mac, optimize, .ca);
+        native.dependOn(ca);
+        check_macos.dependOn(ca);
+    }
     const mobile = [_]struct { []const u8, []const u8, []const u8 }{
         .{ "check-ios", "aarch64-ios", "ZUI_IOS_LIBC" },
         .{ "check-ios-simulator", "aarch64-ios-simulator", "ZUI_IOS_SIMULATOR_LIBC" },
@@ -108,6 +113,11 @@ fn link(
         if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
         zui.addImport("vulkan", vulkan.createModule());
     }
+    if (!logic and backend == .ca) {
+        const names = [_][]const u8{ "QuartzCore", "IOSurface", "CoreGraphics", "CoreFoundation" };
+        for (names) |framework| zui.linkFramework(framework, .{});
+        zui.linkSystemLibrary("objc", .{});
+    }
     const desktop_linux = target.result.os.tag == .linux and !target.result.abi.isAndroid();
     if (desktop_linux) return zui.linkSystemLibrary("freetype", .{});
     const root = env.get("ZUI_FREETYPE") orelse return;
@@ -144,5 +154,7 @@ fn desktop(
 ) *std.Build.Step {
     const module = b.createModule(.{ .root_source_file = b.path("src/backend_check.zig") });
     configure(b, module, target, optimize, backend, false);
-    return &b.addObject(.{ .name = @tagName(backend), .root_module = module }).step;
+    const arch = @tagName(target.result.cpu.arch);
+    const name = b.fmt("{s}-{s}", .{ @tagName(backend), arch });
+    return &b.addObject(.{ .name = name, .root_module = module }).step;
 }

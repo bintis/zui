@@ -27,6 +27,8 @@ pub fn build(b: *Build) void {
     const options = b.addOptions();
     const native = b.option(bool, "native-renderer", "Select the platform renderer") orelse false;
     options.addOption(bool, "native_renderer", native);
+    const legacy = b.option(bool, "metal-parent", "Host in CAMetalLayer") orelse false;
+    options.addOption(bool, "metal_parent", legacy);
     const witness = b.option(bool, "read-window", "Check Vulkan or DXGI output") orelse false;
     if (witness and native and os == .macos) @panic("Use the macOS host capture check");
     options.addOption(bool, "read_window", witness);

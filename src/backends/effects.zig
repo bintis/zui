@@ -145,12 +145,24 @@ pub fn cacheKey(
     const screen = zui.Region.edges(b);
     const complete = area.overlap(screen).area() == screen.area();
     const visible_here = pass.target == &t.canvas and complete;
-    const reuse = visible_here and t.session.options.glass;
-    return if (reuse) @import("../backdrop.zig").key(&c.scenes, .{
+    if (!visible_here) return 0;
+    return dependency(c, pass.scene, at, clip, b, down);
+}
+
+pub fn dependency(
+    c: anytype,
+    scene: usize,
+    at: u16,
+    clip: zui.Clip,
+    b: [4]i32,
+    down: u32,
+) u64 {
+    const t = c.target;
+    return if (t.session.options.glass) @import("../backdrop.zig").key(&c.scenes, .{
         .size = c.size,
         .clear = t.session.clear,
         .generation = t.session.generation,
-        .scene = pass.scene,
+        .scene = scene,
         .node = at,
         .edge = clip,
         .bounds = b,

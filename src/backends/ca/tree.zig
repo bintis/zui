@@ -42,24 +42,26 @@ pub const Item = struct {
         item.* = undefined;
     }
 
-    fn composite(item: *const Item, dest: pixels.Plane, clip: zui.Region) void {
+    fn composite(item: *const Item, dest: pixels.Plane, clip: zui.Region) !void {
         const intersection = item.frame.overlap(clip);
         if (intersection.area() == 0) return;
         const solid: pixels.V = if (item.color) |rgba| pixels.premultiply(rgba) else pixels.zero;
         const alpha = pixels.all(item.opacity);
         if (solid[3] * item.opacity == 1) return dest.clear(intersection, solid);
+        const source = if (item.content) |s| try s.read() else pixels.Plane{};
+        defer if (item.content) |s| s.endRead();
         const x0: usize = @intCast(intersection.x);
         const y0: usize = @intCast(intersection.y);
         const x1: usize = @intCast(intersection.x + intersection.w);
         const y1: usize = @intCast(intersection.y + intersection.h);
         for (y0..y1) |y| {
             for (x0..x1) |x| {
-                const value = if (item.content) |s| source: {
+                const value = if (item.content != null) sample: {
                     const dx = @as(i32, @intCast(x)) - item.frame.x;
                     const dy = @as(i32, @intCast(y)) - item.frame.y;
                     const u: usize = @intCast(item.source.x + dx);
                     const v: usize = @intCast(item.source.y + dy);
-                    break :source s.plane.read(u, v);
+                    break :sample source.read(u, v);
                 } else solid;
                 dest.over(x, y, value * alpha, false);
             }
@@ -74,6 +76,7 @@ next: std.ArrayList(Item) = .empty,
 lookup: std.AutoHashMapUnmanaged(Key, usize) = .empty,
 size: zui.Size = .{ .width = 0, .height = 0, .scale = 1 },
 clear: zui.Color = @splat(0),
+resolved: bool = false,
 buffers: pool.Pool = .{},
 
 pub fn prepare(tree: *Tree, host: *anyopaque, size: zui.Size) !void {
@@ -118,6 +121,7 @@ pub fn close(tree: *Tree, gpa: Allocator) void {
 
 pub fn start(tree: *Tree, gpa: Allocator) !void {
     tree.abort();
+    tree.resolved = false;
     tree.lookup.clearRetainingCapacity();
     try tree.lookup.ensureTotalCapacity(gpa, @intCast(tree.front.items.len));
     for (tree.front.items, 0..) |*item, i| {
@@ -200,7 +204,7 @@ fn install(tree: *Tree, item: *Item, order: usize, size: zui.Size) void {
     }
 }
 
-fn color(clear: zui.Color) zui.Color {
+pub fn color(clear: zui.Color) zui.Color {
     const a = clear[3];
     if (a <= 0) return @splat(0);
     return .{ clear[0] / a, clear[1] / a, clear[2] / a, a };
@@ -210,7 +214,7 @@ pub fn publish(tree: *Tree, t: anytype, size: zui.Size) !void {
     if (!api.mainThread() or tree.host == null) return error.SurfaceLost;
     const d: *Device = t.device;
     const changed = !std.meta.eql(size, tree.size);
-    const clear = t.session.clear;
+    const clear: zui.Color = if (tree.resolved) @splat(0) else t.session.clear;
     const paint = changed or !std.meta.eql(clear, tree.clear);
     const background = if (paint) try api.color(d.space, color(clear)) else null;
     defer api.release(background);
@@ -256,12 +260,13 @@ pub fn publish(tree: *Tree, t: anytype, size: zui.Size) !void {
 fn capture(tree: *Tree, t: anytype) !void {
     try t.canvas.resize(t.device, t.width, t.height);
     const p = t.canvas.output;
+    errdefer t.taps.complete = true;
     const full = t.bounds();
     const damage = if (t.whole or t.taps.complete) (&full)[0..1] else t.rects();
     for (damage) |area| {
         const clip = areas.boxOf(area);
-        p.clear(clip, t.session.clear);
-        for (tree.next.items) |*item| item.composite(p, clip);
+        p.clear(clip, if (tree.resolved) pixels.zero else t.session.clear);
+        for (tree.next.items) |*item| try item.composite(p, clip);
     }
 }
 
