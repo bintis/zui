@@ -89,7 +89,9 @@ fn batch(self: *Tiles, c: anytype, run: Run, shown: *zui.Frame) !void {
         key.tile = grid.serial;
         const version = Runs.version(c, run, box);
         if (self.tree.prior(key)) |prev| {
-            if (prev.version == version and prev.content != null) {
+            if (c.target.session.options.retained_raster and
+                prev.version == version and prev.content != null)
+            {
                 const same = item(key, box, version, prev.content.?);
                 try self.tree.append(c.gpa, same);
                 metrics.cache_hits += 1;
@@ -182,7 +184,7 @@ fn band(self: *Tiles, c: anytype, run: Run, shown: *zui.Frame) !void {
 
 fn previous(self: *Tiles, c: anytype, key: Tree.Key, box: Region) ?*Storage {
     const t = c.target;
-    if (t.whole) return null;
+    if (t.whole or !t.session.options.retained_raster) return null;
     const old = self.tree.prior(key) orelse return null;
     if (!std.meta.eql(old.frame, box) or old.content == null) return null;
     for (t.rects()) |dirty| if (areas.boxOf(dirty).meets(box)) return null;

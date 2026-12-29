@@ -39,7 +39,19 @@ use `ZUI_VULKAN_INCLUDE`. A real macOS window needs the SDK and a GUI session.
 | timeline, residency | Wayland presentation feedback and host allocator diagnostics |
 
 Use `-Dtrace=true` for per-frame work records. The `logic` step builds the CPU replay executable.
-Use `-Dread-window=true` for Vulkan swapchain inspection and signal injection only.
+Use `-Dread-window=true` on Vulkan and D3D11 to inspect the output before presentation or to
+inject submission failures. On Windows and macOS, `-Dnative-renderer=true` selects D3D11 or CA.
+For a macOS compatibility check pass `-Dmetal-parent=true` to host the CA subtree in a CAMetalLayer.
+
+The reference, board_full, migration_full and reuse_full modes disable partial copies, retained
+rasters, scrolling and background caches on revisions that support those controls. With trace
+enabled the host writes a `.detail` table for the original allocation and timing fields. On
+revisions with public diagnostics it also writes a `.render` table with target generation, accepted
+submission number, fallback, redraw, changed, copied and present areas, scroll reuse, text rasters,
+layer counts and surface residency. Join by scene, round and tick within a run. CPU transaction
+duration in the CA present column gives no timing information about GPU completion or display.
+Keep both trace and output inspection disabled for timing runs.
+
 The independent contracts check buffer rotation, movement, version changes, swept geometry,
 pixel tolerances and submission deadlines. Keep raw failures and label incomplete observations.
 Tests using a simulator, a software driver or a virtual compositor do not establish native display

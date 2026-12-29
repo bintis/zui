@@ -39,6 +39,7 @@ pub const Capabilities = struct {
 
 pub const Optimizations = struct {
     partial_copy: bool = true,
+    retained_raster: bool = true,
     scroll: bool = true,
     glass: bool = true,
 };

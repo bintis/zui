@@ -231,6 +231,7 @@ pub fn publish(tree: *Tree, t: anytype, size: zui.Size) !void {
         }
     }
     if (t.taps.enabled) try tree.capture(t);
+    t.mark(.submit);
     api.begin();
     defer api.commit();
     if (api.native) {
@@ -295,6 +296,8 @@ test "aborting a rebuilt subtree preserves prior order, contents and frame" {
         width: u32 = 8,
         height: u32 = 8,
         whole: bool = true,
+
+        pub fn mark(_: *@This(), _: enum { submit }) void {}
 
         pub fn rects(_: *@This()) []const zui.Box {
             return &.{};

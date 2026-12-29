@@ -71,6 +71,7 @@ const Output = struct {
     io: Io,
     file: Io.File,
     detail: ?Io.File,
+    render: ?Io.File,
     path: []const u8,
 
     pub fn send(self: Output, comptime format: []const u8, args: anytype) !void {
@@ -393,6 +394,12 @@ fn run(out: Output, cfg: Config) !void {
         }
         return error.DiagnosticsDisabled;
     }
+    switch (cfg.mode) {
+        .reference, .board_full, .migration_full, .reuse_full => {
+            @import("reuse.zig").disable(host.canvas);
+        },
+        else => {},
+    }
     if (cfg.mode == .features) return variants.run(&host, out);
     if (cfg.mode == .pause) return variants.pause(&host, out);
     var fixture = try scenarios.Fixture.open(host.canvas);
@@ -472,7 +479,15 @@ pub fn main(init: std.process.Init) !void {
     defer file.close(io);
     const detail = try profile.open(io, args[1]);
     defer if (detail) |log| log.close(io);
-    const out = Output{ .io = io, .file = file, .detail = detail, .path = args[1] };
+    const metrics = try profile.renderer(io, args[1]);
+    defer if (metrics) |log| log.close(io);
+    const out = Output{
+        .io = io,
+        .file = file,
+        .detail = detail,
+        .render = metrics,
+        .path = args[1],
+    };
     const mode = std.meta.stringToEnum(Mode, args[2]) orelse return error.InvalidMode;
     const only = if (args.len > 9 and !std.mem.eql(u8, args[9], "all"))
         std.meta.stringToEnum(Case, args[9]) orelse return error.InvalidCase

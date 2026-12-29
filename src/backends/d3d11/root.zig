@@ -102,10 +102,7 @@ pub const Driver = struct {
     }
 
     pub fn present(self: *Driver, c: *Canvas, boxes: []const zui.Box) !void {
-        const t = c.target;
-        const d = t.device;
-        const mode = t.options.present;
-        try self.chain.send(d, t.canvas.handle, boxes, mode, &t.session, &self.timer);
+        try self.chain.send(c.target, boxes, &self.timer);
         self.timer.accept();
     }
 };

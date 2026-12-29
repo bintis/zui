@@ -76,6 +76,14 @@ test "40 glyphs share one surface, integer translation changes no bytes or layer
         try check(c, @intCast(tick * 3 + 1), 6, red);
         try check(c, 4, 6, clear);
     }
+    c.setOptimizations(.{ .retained_raster = false });
+    c.damage(.{ .w = 320, .h = 40 });
+    try draw(c, 17);
+    try t.expectEqual(1, c.diagnostics().text_rasters);
+    try t.expectEqual(0, c.diagnostics().cache_hits);
+    try t.expect(slot != tree.front.items[0].content.?);
+    try check(c, 52, 6, red);
+    c.setOptimizations(.{});
     text(c, page, 52.25, red);
     try draw(c, 18);
     try t.expectEqual(1, c.diagnostics().text_rasters);

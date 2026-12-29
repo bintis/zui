@@ -181,11 +181,16 @@ fn frame(probe: anytype, which: Mode, t: u32, full: bool, i: u32) !void {
     try sample.save(probe.out, which, i);
 }
 
+pub fn disable(cv: *cv_type) void {
+    if (comptime @hasDecl(cv_type, "setOptimizations")) {
+        var config = zui.Optimizations{ .partial_copy = false, .scroll = false, .glass = false };
+        if (@hasField(zui.Optimizations, "retained_raster")) config.retained_raster = false;
+        cv.setOptimizations(config);
+    }
+}
+
 pub fn run(probe: anytype, cfg: anytype, full: bool) !void {
     const cv = probe.host.canvas;
-    if (comptime @hasDecl(cv_type, "setOptimizations")) {
-        cv.setOptimizations(.{ .partial_copy = !full, .scroll = !full, .glass = !full });
-    }
     const scales = [_]f32{ 1, 1.25, 1.5, 2 };
     if (cfg.width < 960 or cfg.rounds > scales.len) return error.WrongSize;
     defer cv.dropPicture("late");

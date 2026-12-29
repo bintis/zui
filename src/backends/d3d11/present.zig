@@ -165,13 +165,13 @@ pub const Chain = struct {
 
     pub fn send(
         self: *Chain,
-        d: *Device,
-        src: Ref,
+        t: *@import("root.zig").Target,
         rects: []const zui.Box,
-        mode: zui.Present,
-        session: anytype,
         timer: *@import("queries.zig").Timer,
     ) api.Error!void {
+        const d = t.device;
+        const src = t.canvas.handle;
+        const session = &t.session;
         const index0 = self.index();
         const log = &self.history;
         log.record(rects.len == 0, rects);
@@ -196,8 +196,9 @@ pub const Chain = struct {
             params.rects = &hints;
         }
         timer.end(d);
+        t.mark(.submit);
         const Show = fn (Ref, u32, u32, *const api.Present) callconv(.winapi) i32;
-        const interval: u32 = @intFromBool(mode == .fifo);
+        const interval: u32 = @intFromBool(t.options.present == .fifo);
         const result: ?i32 = if (witness != void)
             witness.observe(d, src, self.buffer, index0, params)
         else

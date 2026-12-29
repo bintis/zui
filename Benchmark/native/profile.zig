@@ -74,18 +74,61 @@ fn write(file: Io.File, io: Io, comptime fmt: []const u8, args: anytype) !void {
     try file.writeStreamingAll(io, data);
 }
 
-pub fn open(io: Io, path: []const u8) !?Io.File {
-    if (!enabled) return null;
+fn table(io: Io, path: []const u8, suffix: []const u8, comptime header: []const u8) !Io.File {
     var buf: [8192]u8 = undefined;
-    const name = try std.fmt.bufPrint(&buf, "{s}.detail", .{path});
+    const name = try std.fmt.bufPrint(&buf, "{s}.{s}", .{ path, suffix });
     const file = try Io.Dir.cwd().createFile(io, name, .{});
     errdefer file.close(io);
+    try write(file, io, header, .{});
+    return file;
+}
+
+pub fn open(io: Io, path: []const u8) !?Io.File {
+    if (!enabled) return null;
     const heading = "scene,round,tick,alloc_growth_calls,alloc_growth_bytes,live,peak," ++
         "upload_ns,commands_ns,acquire_ns,draw_ns,prepare_ns,layers_ns,submit_ns,present_ns," ++
         "after_ns,uploaded,staged,raster_px,copied_px,present_hint_px,blur_passes,cache_hits";
-    try write(file, io, heading, .{});
-    return file;
+    return try table(io, path, "detail", heading);
 }
+
+const measured = @hasDecl(zui.Canvas, "diagnostics");
+
+pub fn renderer(io: Io, path: []const u8) !?Io.File {
+    if (!enabled or !measured) return null;
+    const header = "scene,round,tick,backend,generation,submitted,fallback," ++
+        "redrawn_px,changed_px,copied_px,present_px,scroll_reused_px,text_rasters," ++
+        "new_surfaces,active_layers,rebuilt_layers,surface_bytes,surface_peak";
+    return try table(io, path, "render", header);
+}
+
+const Work = if (measured) struct {
+    generation: u64,
+    submitted: u64,
+    backend: zui.Backend,
+    diagnostics: zui.Diagnostics,
+
+    fn collect(cv: *zui.Canvas, d: zui.Diagnostics) Work {
+        const status = cv.status();
+        return .{
+            .generation = status.generation,
+            .submitted = status.submitted,
+            .backend = cv.capabilities().backend,
+            .diagnostics = d,
+        };
+    }
+
+    fn save(self: Work, out: anytype, scene: []const u8, round: u32, tick: u32) !void {
+        const d = self.diagnostics;
+        const fmt = "{s},{d},{d},{s},{d},{d},{s}" ++
+            ",{d},{d},{d},{d},{d},{d},{d},{d},{d},{d},{d}";
+        const key = .{ scene, round, tick, @tagName(self.backend), self.generation };
+        const fields = key ++ .{ self.submitted, @tagName(d.fallback) };
+        const area = .{ d.redrawn_pixels, d.changed_pixels, d.copied_pixels, d.present_pixels };
+        const hits = .{ d.scroll_pixels, d.text_rasters, d.new_surfaces, d.active_layers };
+        const pool = .{ d.rebuilt_layers, d.surface_bytes, d.surface_peak };
+        try write(out.render.?, out.io, fmt, fields ++ area ++ hits ++ pool);
+    }
+} else void;
 
 pub fn closed(file: Io.File, io: Io, index: usize) !void {
     try write(file, io, "closed,{d},0,{d},{d},{d},{d}", .{
@@ -97,6 +140,7 @@ pub fn closed(file: Io.File, io: Io, index: usize) !void {
 
 const Trace = struct {
     memory: Counter,
+    work: Work = undefined,
     phases: [9]u64,
     uploaded: usize,
     staged: usize,
@@ -110,10 +154,11 @@ const Trace = struct {
         var delta = current;
         delta.calls -= before.calls;
         delta.grown -= before.grown;
-        if (comptime @hasDecl(zui.Canvas, "diagnostics")) {
+        if (measured) {
             const d = cv.diagnostics();
             return .{
                 .memory = delta,
+                .work = Work.collect(cv, d),
                 .phases = d.phases,
                 .uploaded = d.uploaded_bytes,
                 .staged = d.staged_bytes,
@@ -152,6 +197,7 @@ const Trace = struct {
         const a = .{ times[0], times[1], times[2], times[3], times[4] };
         const b = .{ times[5], times[6], times[7], times[8] };
         try write(out.detail.?, out.io, text, header ++ a ++ b ++ suffix);
+        if (measured) try row.work.save(out, scene, round, tick);
     }
 };
 

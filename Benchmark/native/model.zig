@@ -75,7 +75,6 @@ const Probe = struct {
         const c = self.host.canvas;
         try t.expectEqual(self.full, in.full);
         if (in.tick == 0 or in.full) c.target.whole = true;
-        if (in.full) c.target.session.generation +%= 1;
         const frame = c.frame(in.now_ns, in.background);
         if (!frame.drawn) {
             const details = .{ @tagName(in.kind), in.tick, c.status() };
@@ -84,6 +83,7 @@ const Probe = struct {
         }
         const info = c.diagnostics();
         try t.expect(info.presented);
+        if (in.full) try t.expectEqual(0, info.cache_hits);
         try t.expect(info.active_layers != 0);
         self.scrolled += info.scroll_pixels;
         self.hits += info.cache_hits;
@@ -119,8 +119,7 @@ const Probe = struct {
         const c = self.host.canvas;
         const target = c.target;
         target.whole = true;
-        target.session.generation +%= 1;
-        c.setOptimizations(.{ .partial_copy = false, .scroll = false, .glass = false });
+        @import("reuse.zig").disable(c);
         var shown = zui.Frame{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
         try target.driver.draw(c, &shown);
         try target.driver.present(c, &.{});
@@ -161,6 +160,7 @@ fn compare(suite: Suite) !void {
         const c = try zui.Canvas.open(t.allocator, surface, size);
         defer c.close();
         try t.expectEqual(zui.Backend.ca, c.capabilities().backend);
+        if (full) @import("reuse.zig").disable(c);
         var host = Host{ .canvas = c, .size = size };
         var fixture = try Fixture.open(c);
         defer fixture.close(c);
