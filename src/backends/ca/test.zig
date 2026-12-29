@@ -485,3 +485,36 @@ test "clipped text reuses interior integer translations and updates at the clip 
         try check(c, x + 3, 18, red);
     }
 }
+
+test "switching backdrop composition refreshes uncovered fractional edges" {
+    if (!zui.features.active.glass) return error.SkipZigTest;
+    const size = zui.Size{ .width = 208, .height = 144, .scale = 1.25 };
+    const c = try Canvas.open(t.allocator, surface, size);
+    defer c.close();
+    const ref = try Canvas.open(t.allocator, surface, size);
+    defer ref.close();
+    try t.expectEqual(null, try c.tapped());
+    try t.expectEqual(null, try ref.tapped());
+    const edge = zui.Color{ 0.13, 0.5, 0.84, 1 };
+    const bg = zui.Color{ 0.05, 0.09, 0.15, 1 };
+    const glass = zui.Glass{ .source = .blur, .blur = 6, .radii = @splat(7) };
+    const pane = zui.Rect{ .x = 18, .y = 58, .w = 108, .h = 36 };
+    for ([_]bool{ true, false, true, false }, 1..) |active, tick| {
+        for ([_]*Canvas{ c, ref }) |canvas| {
+            const s = canvas.scene(0);
+            s.begin();
+            s.item(1, box(.{ .x = 16, .y = 16, .w = 128, .h = 18 }, edge));
+            if (active) {
+                s.push(2, .{ .glass = &glass, .clip = .{ .rect = pane, .radius = 7 } });
+                s.item(3, box(.{ .x = 30, .y = 66, .w = 24, .h = 10 }, red));
+                s.pop();
+            }
+            s.end();
+            if (canvas == ref) canvas.target.whole = true;
+            try t.expect(canvas.frame(tick, bg).drawn);
+            try t.expect(try canvas.tapped() != null);
+        }
+        const expected = ref.target.canvas.output.data;
+        try t.expectEqualSlices(u8, expected, c.target.canvas.output.data);
+    }
+}

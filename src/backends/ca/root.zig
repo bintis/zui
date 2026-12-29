@@ -92,6 +92,8 @@ pub const Driver = struct {
 
     pub fn draw(self: *Driver, c: *Canvas, shown: *zui.Frame) !void {
         try self.tiles.draw(c, shown);
+        const tree = &self.tiles.tree;
+        if (tree.resolved != tree.front_resolved) c.target.whole = true;
     }
 
     pub fn present(self: *Driver, c: *Canvas, _: []const zui.Box) !void {

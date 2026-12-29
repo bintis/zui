@@ -78,6 +78,7 @@ lookup: std.AutoHashMapUnmanaged(Key, usize) = .empty,
 size: zui.Size = .{ .width = 0, .height = 0, .scale = 1 },
 clear: zui.Color = @splat(0),
 resolved: bool = false,
+front_resolved: bool = false,
 buffers: pool.Pool = .{},
 
 pub fn prepare(tree: *Tree, host: *anyopaque, size: zui.Size) !void {
@@ -250,6 +251,7 @@ pub fn publish(tree: *Tree, t: anytype, size: zui.Size) !void {
     std.mem.swap(std.ArrayList(Item), &tree.front, &tree.next);
     tree.size = size;
     tree.clear = clear;
+    tree.front_resolved = tree.resolved;
     tree.buffers.configure(size.width, size.height);
     const m = &t.session.metrics;
     m.active_layers = tree.front.items.len + 1;
