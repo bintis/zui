@@ -110,6 +110,7 @@ pub fn build(b: *Build) void {
     });
     const compare = b.addExecutable(.{ .name = "zui-compare", .root_module = cli });
     b.installArtifact(compare);
+    trials(b, exe, compare);
     const test_step = b.step("test", "Check replay and timing validation");
     const parser = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
     const reader = b.addRunArtifact(b.addTest(.{ .root_module = app }));
@@ -193,4 +194,31 @@ fn wayland(
     app.addImport("wayland_window", win);
     app.linkSystemLibrary("wayland-client", .{});
     app.linkSystemLibrary("xkbcommon", .{});
+}
+
+fn trials(b: *Build, exe: *Build.Step.Compile, compare: *Build.Step.Compile) void {
+    const smoke = b.step("test-native", "Compare incremental drawing and full redraw");
+    const count = b.option(u32, "smoke-frames", "Scene ticks for the smoke test") orelse 8;
+    const ticks = b.fmt("{d}", .{count});
+    var files: [2]Build.LazyPath = undefined;
+    var prior: ?*Build.Step = null;
+    for ([_][]const u8{ "verify", "reference" }, 0..) |kind, i| {
+        const draw = b.addRunArtifact(exe);
+        files[i] = draw.addOutputFileArg(b.fmt("{s}.csv", .{kind}));
+        draw.addArgs(&.{ kind, "960", "540", "1", "0", "1", "0", "all", ticks, "60" });
+        if (prior) |step| draw.step.dependOn(step);
+        draw.has_side_effects = true;
+        prior = &draw.step;
+    }
+    const check = b.addRunArtifact(compare);
+    check.addArg("pixels");
+    for (files) |file| check.addFileArg(file);
+    check.addArg(ticks);
+    check.has_side_effects = true;
+    smoke.dependOn(&check.step);
+    const benchmark = b.step("bench-native", "Run the native probe with the given CSV arguments");
+    const probe = b.addRunArtifact(exe);
+    probe.addPassthruArgs();
+    probe.has_side_effects = true;
+    benchmark.dependOn(&probe.step);
 }

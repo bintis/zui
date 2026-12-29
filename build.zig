@@ -25,6 +25,7 @@ pub fn build(b: *std.Build) void {
     const contract = b.step("test-contract", "Run the scene and resource tests without Vulkan");
     contract.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cpu })).step);
     modelTests(b, optimize);
+    tools(b, optimize, backend);
     const extra = b.step("test-replay", "Check movement, rotation, timing and pixel contracts");
     const suites = [_][]const u8{ "swept", "slots", "movement", "window", "samples", "deadlines" };
     for (suites) |suite| {
@@ -193,4 +194,39 @@ fn modelTests(b: *std.Build, mode: std.builtin.Optimize) void {
     root.addImport("zui", driver);
     const test_ca = b.addTest(.{ .root_module = root });
     step.dependOn(&b.addRunArtifact(test_ca).step);
+}
+
+fn tools(b: *std.Build, mode: std.builtin.Optimize, chosen: Backend) void {
+    const package = b.step("check-package", "Run six feature profiles from a clean package");
+    const scratch = b.addTempFiles();
+    for ([_][]const u8{ "build.zig", "build.zig.zon", "LICENSE" }) |file| {
+        _ = scratch.addCopyFile(b.path(file), b.fmt("zui/{s}", .{file}));
+    }
+    for ([_][]const u8{ "src", "build-support" }) |dir| {
+        _ = scratch.addCopyDirectory(b.path(dir), b.fmt("zui/{s}", .{dir}), .{});
+    }
+    const consumer = scratch.addCopyDirectory(b.path("Benchmark/consumer"), "app", .{
+        .include_extensions = &.{ ".zig", ".zon" },
+    });
+    const optimization = b.fmt("-Doptimize={s}", .{@tagName(mode)});
+    const option = b.fmt("-Dbackend={s}", .{@tagName(chosen)});
+    const child = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "test", "-j2" });
+    child.setCwd(consumer);
+    child.addArgs(&.{ optimization, option, "--summary", "all" });
+    child.has_side_effects = true;
+    package.dependOn(&child.step);
+    const direct = chosen == .d3d11 or chosen == .ca;
+    for ([_][]const u8{ "test-native", "bench-native" }, 0..) |name, i| {
+        const detail = if (i == 0) "Smoke test a desktop window" else "Run a desktop benchmark";
+        const step = b.step(name, detail);
+        const cmd = b.addSystemCommand(&.{ b.graph.zig_exe, "build", name, optimization, "-j2" });
+        if (direct) cmd.addArg("-Dnative-renderer=true");
+        if (i == 1) {
+            cmd.addArg("--");
+            cmd.addPassthruArgs();
+        }
+        cmd.setCwd(b.path("Benchmark/native"));
+        cmd.has_side_effects = true;
+        step.dependOn(&cmd.step);
+    }
 }
