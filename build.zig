@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
     link(b, cpu, target, optimize, .auto, true);
     const contract = b.step("test-contract", "Run the scene and resource tests without Vulkan");
     contract.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cpu })).step);
+    modelTests(b, optimize);
     const extra = b.step("test-replay", "Check movement, rotation, timing and pixel contracts");
     const suites = [_][]const u8{ "swept", "slots", "movement", "window", "samples", "deadlines" };
     for (suites) |suite| {
@@ -118,6 +119,11 @@ fn link(
         for (names) |framework| zui.linkFramework(framework, .{});
         zui.linkSystemLibrary("objc", .{});
     }
+    freetype(b, zui, target);
+}
+
+fn freetype(b: *std.Build, zui: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+    const env = &b.graph.environ_map;
     const desktop_linux = target.result.os.tag == .linux and !target.result.abi.isAndroid();
     if (desktop_linux) return zui.linkSystemLibrary("freetype", .{});
     const root = env.get("ZUI_FREETYPE") orelse return;
@@ -157,4 +163,34 @@ fn desktop(
     const arch = @tagName(target.result.cpu.arch);
     const name = b.fmt("{s}-{s}", .{ @tagName(backend), arch });
     return &b.addObject(.{ .name = name, .root_module = module }).step;
+}
+
+fn modelTests(b: *std.Build, mode: std.builtin.Optimize) void {
+    const step = b.step("test-ca", "Check the simulated CA subtree against full repaints");
+    const count = b.option(u32, "model-frames", "Number of ticks after the initial frame");
+    const driver = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = b.graph.host,
+        .optimize = mode,
+        .link_libc = true,
+    });
+    const flags = b.addOptions();
+    flags.addOption(bool, "logic", false);
+    flags.addOption([]const u8, "renderer", "test-ca");
+    driver.addOptions("backend_options.zig", flags);
+    driver.addOptions("vulkan_backend.zig", b.addOptions());
+    freetype(b, driver, b.graph.host);
+    const root = b.createModule(.{
+        .root_source_file = b.path("Benchmark/native/model.zig"),
+        .target = b.graph.host,
+        .optimize = mode,
+        .link_libc = true,
+    });
+    const options = b.addOptions();
+    options.addOption(bool, "trace", false);
+    options.addOption(u32, "frames", count orelse 3);
+    root.addOptions("options", options);
+    root.addImport("zui", driver);
+    const test_ca = b.addTest(.{ .root_module = root });
+    step.dependOn(&b.addRunArtifact(test_ca).step);
 }

@@ -100,6 +100,21 @@ pub fn gather(self: *Runs, c: anytype, scrolling: bool) !bool {
             self.area += @intCast(band.area());
             continue;
         }
+        const isolated = @import("../../scroll.zig").isolated(s);
+        if (isolated) {
+            if (raster.direct(view, view.instances[0], scale)) |viewport| {
+                const bounds = viewport.overlap(screen);
+                if (bounds.area() == 0) continue;
+                try self.list.append(c.gpa, .{
+                    .key = try self.identify(c, view, 0, .batch),
+                    .kind = .batch,
+                    .bounds = bounds,
+                    .count = @intCast(view.instances.len),
+                });
+                self.area += @intCast(bounds.area());
+                continue;
+            }
+        }
         var i: usize = 0;
         while (i < view.items.len) {
             const entry = view.items[i];
@@ -142,7 +157,7 @@ pub fn gather(self: *Runs, c: anytype, scrolling: bool) !bool {
             if (self.list.items.len > 256 or self.area * 2 > screen.area() * 3) return false;
         }
     }
-    return true;
+    return self.list.items.len <= 256 and self.area * 2 <= screen.area() * 3;
 }
 
 fn relative(view: View, group: u16, rect: [4]f32, box: Region, scale: f32) [6]f32 {

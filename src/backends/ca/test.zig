@@ -309,3 +309,23 @@ test "a scaled blur inside a fading layer preserves transparent edges and clip l
     try c.trim();
     try t.expectEqual(0, c.memory().layers);
 }
+
+test "an odd shift of fractional edges restarts the strip before even shifts resume" {
+    const c = try open(192, 192);
+    defer c.close();
+    c.resize(.{ .width = 192, .height = 192, .scale = 1.25 });
+    const rect = zui.Rect{ .w = 128, .h = 128 };
+    const s = c.scene(0);
+    for ([_]f32{ 0, 4, 12 }, 0..) |offset, tick| {
+        s.begin();
+        s.push(17, .{ .clip = .{ .rect = rect } });
+        s.item(12, box(rect, blue));
+        s.item(13, box(.{ .x = 19, .y = 37 - offset, .w = 11, .h = 10 }, red));
+        s.end();
+        c.scroll(.{ .scene = 0, .tag = 17, .viewport = rect, .offset_y = offset, .version = 3 });
+        c.damage(rect);
+        try draw(c, tick + 1);
+        const kept: u64 = if (tick == 2) 160 * 150 else 0;
+        try t.expectEqual(kept, c.diagnostics().scroll_pixels);
+    }
+}

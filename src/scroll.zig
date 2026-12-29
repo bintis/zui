@@ -34,6 +34,7 @@ const Hint = struct {
     offset: i32,
     changed: [edits_limit]Region = undefined,
     count: usize = 0,
+    phased: bool = false,
 };
 
 pub const Piece = struct {
@@ -164,7 +165,9 @@ pub const State = struct {
             },
             .build = s.textures.builds[s.index],
             .offset = @intFromFloat(offset),
+            .phased = phased(s, scale),
         };
+        if (hint.phased and ((box.x | box.y | box.h) & 1 != 0)) return;
         for (r.edits) |edit| {
             for (edit.ends()) |v| if (!std.math.isFinite(v)) return;
             hint.changed[hint.count] = Region.edges(areas.deviceBox(edit, scale));
@@ -193,6 +196,7 @@ pub const State = struct {
             }
             if (old.build +% 1 != hint.build) break :block Plan.initial(view);
             const delta = hint.offset - old.offset;
+            if (delta & 1 != 0 and (hint.phased or old.phased)) break :block Plan.initial(view);
             const changed = hint.changed[0..hint.count];
             const step = Plan.step(view, self.plan.top, delta, changed);
             if (step.reused() == 0 or !equivalent(s, &step, delta)) break :block Plan.initial(view);
@@ -208,6 +212,23 @@ pub const State = struct {
 
 fn pixel(value: f32) bool {
     return @abs(value) < areas.pixel_limit and @floor(value) == value;
+}
+
+fn phased(s: *const model.Scene, scale: f32) bool {
+    for (s.now.instances.items[1..]) |o| {
+        if (o.kind == .mask) continue;
+        if (o.edge_width > 0 or o.flags & model.flag_faded != 0) return true;
+        for (o.radii) |r| if (r > 0) return true;
+        for (o.rect) |v| if (!pixel(v * scale)) return true;
+    }
+    return false;
+}
+
+pub fn isolated(s: *const model.Scene) bool {
+    const nodes = s.now.nodes.items;
+    if (nodes.len != 1 or nodes[0].tag == 0) return false;
+    const area = nodes[0].area orelse return false;
+    return simple(s, nodes[0].tag, area);
 }
 
 fn simple(s: *const model.Scene, tag: zui.Tag, view: zui.Rect) bool {

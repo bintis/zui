@@ -6,8 +6,11 @@ const options = @import("backend_options.zig");
 
 pub const Kind = enum { vulkan, d3d11, ca };
 pub const logic = options.logic;
-pub const selected = select(builtin.target, options.renderer) orelse
-    @compileError("The selected ZUI backend is unavailable for this target");
+pub const selected = if (builtin.is_test and std.mem.eql(u8, options.renderer, "test-ca"))
+    Kind.ca
+else
+    select(builtin.target, options.renderer) orelse
+        @compileError("The selected ZUI backend is unavailable for this target");
 
 pub const renderer = switch (selected) {
     .vulkan => @import("vulkan_backend.zig").renderer,

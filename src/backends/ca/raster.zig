@@ -123,12 +123,15 @@ pub const Map = struct {
         const dx: Point = .{ inv[0], inv[1] };
         const dy: Point = .{ inv[2], inv[3] };
         const unit = pair(pass.down / pass.scale);
-        const origin = @as(Point, pass.origin) / pair(pass.scale);
-        const start = Point{ inv[4] - rect[0], inv[5] - rect[1] };
+        const anchor = Point{
+            world[0] * rect[0] + world[2] * rect[1] + world[4],
+            world[1] * rect[0] + world[3] * rect[1] + world[5],
+        };
+        const origin = @as(Point, pass.origin) - anchor * pair(pass.scale);
         return .{
             .x = dx * unit,
             .y = dy * unit,
-            .start = start + dx * pair(origin[0]) + dy * pair(origin[1]),
+            .start = origin / pair(pass.down),
             .grain = (@abs(dx) + @abs(dy)) * unit,
             .size = .{ rect[2], rect[3] },
             .radii = radii,
@@ -136,7 +139,8 @@ pub const Map = struct {
     }
 
     pub fn local(m: Map, at: Point) Point {
-        return m.start + m.x * pair(at[0]) + m.y * pair(at[1]);
+        const p = at + m.start;
+        return m.x * pair(p[0]) + m.y * pair(p[1]);
     }
 
     pub fn dist(m: Map, local_pos: Point) f32 {
@@ -231,6 +235,7 @@ const Brush = struct {
     view: View,
     map: Map,
     clips: [4]Map = undefined,
+    cut: zui.Region,
     count: usize = 0,
     alpha: f32,
     tint: Point,
@@ -248,6 +253,7 @@ const Brush = struct {
         const map = Map.init(pass, world, o.rect, @floatCast(@as(@Vector(4, f16), o.radii)));
         var b = Brush{
             .o = o,
+            .cut = pass.area,
             .view = view,
             .map = map orelse return null,
             .alpha = shade(view, o),
@@ -257,12 +263,22 @@ const Brush = struct {
             .stretch = axes(world),
         };
         var index = o.clip;
-        while (index != model.none and b.count < 4) : (b.count += 1) {
+        for (0..4) |_| {
+            if (index == model.none) break;
             const clip = view.clips[index];
             const transform = view.world(clip.transform);
+            index = clip.parent;
+            if (clip.radius == 0 and pass.down == 1) {
+                if (aligned(transform, clip.rect, pass.scale)) |cut| {
+                    const x = cut.x - @as(i32, @intFromFloat(pass.origin[0]));
+                    const y = cut.y - @as(i32, @intFromFloat(pass.origin[1]));
+                    b.cut = b.cut.overlap(.{ .x = x, .y = y, .w = cut.w, .h = cut.h });
+                    continue;
+                }
+            }
             b.clips[b.count] = Map.init(pass, transform, clip.rect, all(clip.radius)) orelse
                 return null;
-            index = clip.parent;
+            b.count += 1;
         }
         if (o.kind == .mask or o.kind == .picture) {
             if (o.texture >= images.len) return null;
@@ -365,10 +381,11 @@ pub fn draw(
     shown.draws +|= 1;
     for (instances) |o| {
         if (blank(o) or o.rect[2] <= 0 or o.rect[3] <= 0) continue;
-        const box = pass.cut(boxOf(view, o, pass.scale));
-        if (box.area() == 0) continue;
+        const coverage = pass.cut(boxOf(view, o, pass.scale));
+        if (coverage.area() == 0) continue;
         const brush = Brush.init(pass, view, o, images) orelse continue;
-        if (brush.alpha <= 0) continue;
+        const box = coverage.overlap(brush.cut);
+        if (box.area() == 0 or brush.alpha <= 0) continue;
         shown.instances +|= 1;
         if (pass.down == 1 and brush.alpha == 1 and o.fill >> 24 == 255) {
             if (direct(view, o, pass.scale)) |r| {

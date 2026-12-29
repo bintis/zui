@@ -337,7 +337,8 @@ pub fn draw(
     for (@as(usize, @intCast(cut.y))..y1) |y| {
         for (@as(usize, @intCast(cut.x))..x1) |x| {
             const at = Point{ real(x) + 0.5, real(y) + 0.5 };
-            const p = @as(Point, pass.origin) / pair(pass.scale) + at * pair(unit);
+            const device = @as(Point, pass.origin) + at * pair(pass.down);
+            const p = device / pair(pass.scale);
             const side = raster.parity(x + px, y + py) * pair(unit);
             const value = evaluate(&lens, p, side);
             if (value.veil > 0) pass.target.over(x, y, .{ 0, 0, 0, value.veil }, false);
