@@ -756,8 +756,8 @@ pub const Scene = struct {
                     continue;
                 }
             }
-            const hit = (if (direct) e.bounds else boundsOf(delta, e.bounds)).meets(box);
-            if (hit) {
+            const local_bounds = if (direct) e.bounds else boundsOf(delta, e.bounds);
+            if (local_bounds.meets(box)) {
                 const last = e.first + e.count - 1;
                 if (run) |*r| r[1] = last else run = .{ e.first, last };
             }
