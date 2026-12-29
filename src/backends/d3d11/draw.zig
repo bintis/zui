@@ -165,9 +165,7 @@ fn paint(self: *Draw, c: *Canvas, cmds: *Commands, depth: u8, shown: *zui.Frame)
             const layer = &self.layers.items[n.image];
             if (layer.key != 0) continue;
             const image = &layer.image;
-            var pass = Pass.start(image, index);
-            for (&pass.view, layer.span()) |*side, long| side.* = @floatFromInt(long);
-            pass.origin = layer.box[0..2].*;
+            const pass = layer.painting(index);
             cmds.d.clear(image.rtv, @splat(0), &.{});
             c.target.session.metrics.raster_pixels += @intCast(pass.area.area());
             try self.run(c, cmds, pass, c.logical(layer.box), @intCast(i), shown);

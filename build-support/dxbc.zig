@@ -24,21 +24,31 @@ fn require(text: Str, keys: []const Str) !void {
     }
 }
 
+fn fine(alloc: Allocator, source: Str) !Str {
+    const expr = "(abs(ddx_fine(d)) + abs(ddy_fine(d)))";
+    try require(source, &.{"fwidth(d)"});
+    return std.mem.replaceOwned(u8, alloc, source, "fwidth(d)", expr);
+}
+
 fn adjust(alloc: Allocator, shader: Str, source: Str) !Str {
     if (std.mem.eql(u8, shader, "filter.frag")) {
         const input = "    float4 gl_FragCoord : SV_Position;";
         try require(source, &.{input});
         const linked = "    float2 uv : TEXCOORD0;\n" ++ input;
-        return std.mem.replaceOwned(u8, alloc, source, input, linked);
+        const bound = try std.mem.replaceOwned(u8, alloc, source, input, linked);
+        defer alloc.free(bound);
+        return fine(alloc, bound);
     }
     if (std.mem.endsWith(u8, shader, ".vert")) {
         try require(source, &.{"gl_Position.y = -gl_Position.y;"});
     }
+    if (std.mem.eql(u8, shader, "glass.frag")) return fine(alloc, source);
     if (!std.mem.eql(u8, shader, "zui.frag")) return source;
     const declaration = "SamplerState _arrays_sampler[64] : register(s5);";
     try require(source, &.{ declaration, "arrays[64] : register(t5);" });
     const shared = "SamplerState _arrays_sampler : register(s0);";
     var out = try std.mem.replaceOwned(u8, alloc, source, declaration, shared);
+    defer alloc.free(out);
     for (0..64) |slot| {
         var scratch: [64]u8 = undefined;
         const name = try std.fmt.bufPrint(&scratch, "_arrays_sampler[{d}]", .{slot});
@@ -48,10 +58,13 @@ fn adjust(alloc: Allocator, shader: Str, source: Str) !Str {
         out = replacement;
     }
     if (contains(out, "_arrays_sampler[")) return error.ExtraSampler;
-    return out;
+    return fine(alloc, out);
 }
 
 fn inspect(shader: Str, assembly: Str) !void {
+    if (std.mem.endsWith(u8, shader, ".frag")) {
+        try require(assembly, &.{ "deriv_rtx_fine", "deriv_rty_fine" });
+    }
     if (std.mem.eql(u8, shader, "zui.vert")) {
         try require(assembly, &.{
             "CB0[3]",              "dcl_resource_raw t0", "dcl_resource_raw t1",
@@ -189,8 +202,13 @@ pub fn main(init: std.process.Init) !void {
 
 test "filter and glass agree on the first interpolant" {
     const a = std.testing.allocator;
-    const text = try adjust(a, "filter.frag", "    float4 gl_FragCoord : SV_Position;");
+    const input = "    float4 gl_FragCoord : SV_Position;";
+    const text = try adjust(a, "filter.frag", input ++ "\nfwidth(d)");
     defer a.free(text);
     try std.testing.expect(contains(text, "TEXCOORD0;\n    float4 gl_FragCoord"));
+    try std.testing.expect(contains(text, "abs(ddx_fine(d)) + abs(ddy_fine(d))"));
+    try std.testing.expect(!contains(text, "fwidth(d)"));
+    try std.testing.expectError(error.InvalidBinding, adjust(a, "filter.frag", input));
+    try std.testing.expectError(error.InvalidBinding, adjust(a, "glass.frag", "fwidth(p)"));
     try std.testing.expectError(error.InvalidBinding, inspect("filter.vert", "CB0[1]"));
 }
