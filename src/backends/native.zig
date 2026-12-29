@@ -306,6 +306,11 @@ pub fn Backend(comptime Impl: type) type {
                 };
             }
 
+            pub fn warmGlass(c: *Canvas, see_through: bool) zui.Error!void {
+                if (!zui.features.needs_glass_pipeline) return;
+                c.target.driver.warm(c.target, see_through) catch |err| return publicError(err);
+            }
+
             pub fn memory(c: *const Canvas) zui.Memory {
                 const t = c.target;
                 var m = zui.Memory{ .canvas = t.canvas.bytes, .taps = t.taps.memory() };

@@ -11,7 +11,7 @@ pub fn build(b: *std.Build) void {
     const os = target.result.os.tag;
     if (backend == .d3d11 and os != .windows) @panic("-Dbackend=d3d11 requires Windows");
     if (backend == .ca and os != .macos) @panic("-Dbackend=ca requires macOS");
-    if (backend == .d3d11 or backend == .ca) @panic("Native window support is under construction");
+    if (backend == .ca) @panic("Core Animation is under construction");
     const shaders = b.step("test-shaders", "Check the GLSL, SPIR-V and DXBC manifest");
     for ([_][]const u8{ "src/dxbc_test.zig", "build-support/dxbc.zig" }) |path| {
         const module = b.createModule(.{
@@ -54,6 +54,10 @@ pub fn build(b: *std.Build) void {
     link(b, windows, gnu, optimize, .vulkan, false);
     const check_windows = b.step("check-windows", "Compile zui for x86_64-windows-gnu");
     check_windows.dependOn(&b.addTest(.{ .root_module = windows }).step);
+    const native = b.step("check-native", "Compile desktop drivers without Vulkan");
+    const dx = desktop(b, gnu, optimize, .d3d11);
+    check_windows.dependOn(dx);
+    native.dependOn(dx);
     const macos = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
     const apple = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
     link(b, macos, apple, optimize, .vulkan, false);
@@ -92,13 +96,7 @@ fn link(
     backend: Backend,
     logic: bool,
 ) void {
-    zui.resolved_target = target;
-    zui.optimize = optimize;
-    zui.link_libc = true;
-    const opts = b.addOptions();
-    opts.addOption(bool, "logic", logic);
-    opts.addOption([]const u8, "renderer", @tagName(backend));
-    zui.addOptions("backend_options.zig", opts);
+    configure(b, zui, target, optimize, backend, logic);
     const env = &b.graph.environ_map;
     if (!logic and (backend == .auto or backend == .vulkan)) {
         const vulkan = b.addTranslateC(.{
@@ -116,4 +114,32 @@ fn link(
     for ([_][]const u8{ "freetype", "brotlidec", "brotlicommon" }) |name| {
         zui.addObjectFile(.{ .cwd_relative = b.fmt("{s}/lib/lib{s}.a", .{ root, name }) });
     }
+}
+
+fn configure(
+    b: *std.Build,
+    zui: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+    backend: Backend,
+    logic: bool,
+) void {
+    zui.resolved_target = target;
+    zui.optimize = optimize;
+    zui.link_libc = true;
+    const opts = b.addOptions();
+    opts.addOption(bool, "logic", logic);
+    opts.addOption([]const u8, "renderer", @tagName(backend));
+    zui.addOptions("backend_options.zig", opts);
+}
+
+fn desktop(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+    backend: Backend,
+) *std.Build.Step {
+    const module = b.createModule(.{ .root_source_file = b.path("src/backend_check.zig") });
+    configure(b, module, target, optimize, backend, false);
+    return &b.addObject(.{ .name = @tagName(backend), .root_module = module }).step;
 }

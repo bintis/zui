@@ -11,7 +11,8 @@ pub const selected = select(builtin.target, options.renderer) orelse
 
 pub const renderer = switch (selected) {
     .vulkan => @import("backends/vulkan/root.zig"),
-    .d3d11, .ca => @compileError("Native window support is under construction"),
+    .d3d11 => @import("backends/d3d11/root.zig"),
+    .ca => @compileError("Core Animation is under construction"),
 };
 
 fn select(target: std.Target, option: []const u8) ?Kind {

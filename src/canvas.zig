@@ -689,26 +689,11 @@ pub const Canvas = struct {
                 .draw => |r| r,
                 .layer, .backdrop => continue,
             };
-            if (range.count == 0) continue;
-            var p: usize = range.first >> 8;
-            const last = @as(usize, range.first) + range.count - 1;
-            const p1 = @min(last >> 8, (total - 1) >> 8);
-            while (p <= p1) {
-                if ((s.sent.items[p >> 6] >> @intCast(p & 63)) & 1 != 0) {
-                    p += 1;
-                    continue;
-                }
-                var end_p = p + 1;
-                while (end_p <= p1) : (end_p += 1) {
-                    if ((s.sent.items[end_p >> 6] >> @intCast(end_p & 63)) & 1 != 0) break;
-                }
-                const first_i = p << 8;
-                const end_i = @min(end_p << 8, total);
-                const bytes = std.mem.sliceAsBytes(s.now.instances.items[first_i..end_i]);
-                try c.put(.instances, @as(u64, base) + first_i, bytes);
-                while (p < end_p) : (p += 1) {
-                    s.sent.items[p >> 6] |= @as(u64, 1) << @intCast(p & 63);
-                }
+            var pages = commands.Pages.pending(s, range.first, range.count);
+            while (pages.next()) |part| {
+                const data = s.now.instances.items[part[0]..part[1]];
+                try c.put(.instances, @as(u64, base) + part[0], std.mem.sliceAsBytes(data));
+                pages.finish(part[1]);
             }
         }
     }

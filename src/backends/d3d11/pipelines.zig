@@ -47,6 +47,7 @@ pub const Raw = struct {
 };
 
 pub const Program = enum { main, filter, glass };
+pub const Mixing = enum { replace, over, keep_alpha };
 
 pub const Programs = struct {
     vertex: [2]Ref = @splat(null),
@@ -54,6 +55,7 @@ pub const Programs = struct {
     constants: Ref = null,
     raster: Ref = null,
     blend: Ref = null,
+    masked: Ref = null,
     sampler: Ref = null,
 
     pub fn load(p: *Programs, d: *Device) api.Error!void {
@@ -65,6 +67,11 @@ pub const Programs = struct {
         p.constants = try d.create(3, api.Buffer{ .size = 128, .bind = 4 });
         p.raster = try d.state(22, api.Rasterizer{});
         p.blend = try d.state(20, api.Blend{});
+        if (@import("../../features.zig").active.glass) {
+            var masked = api.Blend{};
+            masked.targets[0].mask = 7;
+            p.masked = try d.state(20, masked);
+        }
         p.sampler = try d.state(23, api.Sampler{});
     }
 
@@ -81,6 +88,7 @@ pub const Programs = struct {
         for (p.pixel) |obj| drop(obj);
         drop(p.constants);
         drop(p.raster);
+        drop(p.masked);
         drop(p.blend);
         drop(p.sampler);
         p.* = .{};
@@ -90,7 +98,7 @@ pub const Programs = struct {
 pub const Commands = struct {
     d: *Device,
     current: ?Program = null,
-    alpha: ?bool = null,
+    alpha: ?Mixing = null,
     dest: Ref = null,
 
     pub fn begin(d: *Device) Commands {
@@ -133,7 +141,7 @@ pub const Commands = struct {
         call(c.d.ctx, 45, Cut)(c.d.ctx, 1, &.of(box));
     }
 
-    pub fn program(c: *Commands, kind: Program, alpha: bool) void {
+    pub fn program(c: *Commands, kind: Program, alpha: Mixing) void {
         const ctx = c.d.ctx;
         const p = &c.d.programs;
         if (c.current != kind) {
@@ -148,7 +156,12 @@ pub const Commands = struct {
         }
         if (c.alpha != alpha) {
             const Apply = fn (Ref, Ref, ?*const zui.Color, u32) callconv(.winapi) void;
-            call(ctx, 35, Apply)(ctx, if (alpha) p.blend else null, null, 0xffffffff);
+            const mode = switch (alpha) {
+                .replace => null,
+                .over => p.blend,
+                .keep_alpha => p.masked,
+            };
+            call(ctx, 35, Apply)(ctx, mode, null, 0xffffffff);
             c.alpha = alpha;
         }
     }
@@ -165,9 +178,9 @@ pub const Commands = struct {
         call(c.d.ctx, 21, Draw)(c.d.ctx, 6, count, 0, 0);
     }
 
-    pub fn quad(c: Commands) void {
+    pub fn quad(c: Commands, vertices: u32) void {
         const Draw = fn (Ref, u32, u32) callconv(.winapi) void;
-        call(c.d.ctx, 13, Draw)(c.d.ctx, 4, 0);
+        call(c.d.ctx, 13, Draw)(c.d.ctx, vertices, 0);
         c.bind(8, 0, &.{ null, null, null });
     }
 };
