@@ -90,9 +90,13 @@ Android 和 iOS 维持 Vulkan 和 MoltenVK。编译时会拒绝错误的目标�
 ## 重建 Windows 着色器
 
 常规构建直接使用包内产物。修改主着色器时，保留 Vulkan 的默认编译路径。
-D3D11 的片元阶段另行启用常量缓冲区内的线性渐变参数。仅当首个实例是无变换、
-无裁剪、色调未变的不透明渐变框，且绘制区域完整落在边缘内侧时使用这组参数。
-两到四个色标以外的渐变仍从原来的记录读取。
+对两至四个色标的不透明线性渐变，D3D11 可将首个实例的参数放进现有常量缓冲区。
+这要求实例没有裁剪和变换，色调保持原值。绘制区域完全落在边框和圆角内侧时，
+可省去边缘计算。靠近边缘时，仍按原公式计算覆盖率和边框颜色。
+
+对于无边框、四角半径相同的纯色框，顶点阶段可传递填色和几何参数。色调改变、
+有多层裁剪或有其他标记时，仍读取原来的实例记录。两个阶段需一起启用
+`ZUI_SIMPLE_BOX`，并保留两条路径上的色调运算。
 
 从仓库根目录用 LF 源码重建。下列命令使用 glslang 16.2.0。最后一步的两个工具
 参数应为可执行文件路径，其摘要应与 `src/shaders/shaders.sha256` 中的记录一致。
@@ -101,7 +105,9 @@ D3D11 的片元阶段另行启用常量缓冲区内的线性渐变参数。仅�
 cd src/shaders
 glslang -V -o zui.frag.spv zui.frag
 glslang -V -o zui.vert.spv zui.vert
-glslang -V -DZUI_LINEAR_INTERIOR=1 -o zui.frag.d3d.spv zui.frag
+glslang -V -DZUI_SIMPLE_BOX=1 -o zui.vert.d3d.spv zui.vert
+glslang -V -DZUI_SIMPLE_BOX=1 -DZUI_LINEAR_INTERIOR=1 -o zui.frag.d3d.spv zui.frag
+spirv-val zui.vert.d3d.spv
 spirv-val zui.frag.d3d.spv
 cd ../..
 zig run build-support/dxbc.zig -- "$CROSS" "$FXC" src/shaders shader-output

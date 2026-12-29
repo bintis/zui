@@ -111,8 +111,12 @@ const Linear = extern struct {
     span: [4]f32 = @splat(0),
     stops: [4]f32 = @splat(0),
     colors: [4]u32 = @splat(0),
+    radii: [4]f32 = @splat(0),
+    width: f32 = 0,
+    edge: u32 = 0,
+    border: u32 = 0,
 
-    fn interior(
+    fn select(
         o: *const model.Instance,
         gradients: []const model.GradientRecord,
         area: Rect,
@@ -129,9 +133,9 @@ const Linear = extern struct {
         const radii: @Vector(4, f16) = o.radii;
         const radius: f32 = @floatCast(@reduce(.Max, radii));
         const margin = @max(0, @as(f32, o.edge_width)) + @max(0, radius) * 0.5 + 2 / scale;
-        if (!(area.x >= p[0] + margin and area.y >= p[1] + margin and
+        const inside = area.x >= p[0] + margin and area.y >= p[1] + margin and
             area.x + area.w <= p[0] + p[2] - margin and
-            area.y + area.h <= p[1] + p[3] - margin)) return .{};
+            area.y + area.h <= p[1] + p[3] - margin;
         if (!std.math.isFinite(g.params[0]) or !std.math.isFinite(g.params[1])) return .{};
         for (0..g.count) |i| {
             if (g.colors[i] >> 24 != 255 or !std.math.isFinite(g.positions[i])) return .{};
@@ -142,6 +146,10 @@ const Linear = extern struct {
             .count = g.count,
             .stops = g.positions[0..4].*,
             .colors = g.colors[0..4].*,
+            .radii = @as(@Vector(4, f32), @floatCast(radii)),
+            .width = o.edge_width,
+            .edge = o.edge_color,
+            .border = @intFromBool(!inside),
         };
     }
 };
@@ -153,7 +161,7 @@ const Block = extern struct {
 
 comptime {
     std.debug.assert(@offsetOf(Block, "linear") == 44);
-    std.debug.assert(@sizeOf(Block) == 96);
+    std.debug.assert(@sizeOf(Block) == 124);
 }
 
 pub fn draw(
@@ -188,13 +196,13 @@ pub fn draw(
     } };
     if (pass.target == &c.target.canvas and pass.viewport == null and range.count != 0) {
         const o = &s.now.instances.items[range.first];
-        block.linear = Linear.interior(o, s.now.gradients.items, area, c.size.scale);
+        block.linear = Linear.select(o, s.now.gradients.items, area, c.size.scale);
     }
     cmds.push(block);
     cmds.batch(range.count);
 }
 
-test "constant paint requires the entire scissor inside an opaque linear box" {
+test "constant paint preserves border coverage outside the opaque interior" {
     const expect = std.testing.expect;
     const o = model.Instance{
         .rect = .{ 0, 0, 200, 100 },
@@ -213,18 +221,25 @@ test "constant paint requires the entire scissor inside an opaque linear box" {
         .positions = .{ 0, 0.5, 0.5, 1, 0, 0, 0, 0 },
     };
     const r = Rect{ .x = 2, .y = 2, .w = 196, .h = 96 };
-    const paint = Linear.interior(&o, &.{g}, r, 1);
+    const paint = Linear.select(&o, &.{g}, r, 1);
     try expect(paint.count == 4 and paint.span[0] == 200 and paint.colors[2] == g.colors[2]);
-    try expect(Linear.interior(&o, &.{}, r, 1).count == 0);
-    try expect(Linear.interior(&o, &.{g}, r, 0.5).count == 0);
-    try expect(Linear.interior(&o, &.{g}, r, std.math.nan(f32)).count == 0);
+    try expect(Linear.select(&o, &.{}, r, 1).count == 0);
+    try expect(Linear.select(&o, &.{g}, r, 0.5).border == 1);
+    try expect(Linear.select(&o, &.{g}, r, std.math.nan(f32)).count == 0);
+    var box = o;
+    box.radii[2] = 1;
+    const rounded = Linear.select(&box, &.{g}, r, 1);
+    try expect(rounded.border == 1 and rounded.radii[2] == 1);
+    box.radii[2] = 0;
+    box.edge_width = 1;
+    box.edge_color = 0xc0807060;
+    const stroke = Linear.select(&box, &.{g}, r, 1);
+    try expect(stroke.border == 1 and stroke.width == 1 and stroke.edge == box.edge_color);
     var edge = r;
     edge.w += 1;
-    try expect(Linear.interior(&o, &.{g}, edge, 1).count == 0);
-    try expect(Linear.interior(&o, &.{g}, edge, 2).count == 4);
+    try expect(Linear.select(&o, &.{g}, edge, 1).border == 1);
+    try expect(Linear.select(&o, &.{g}, edge, 2).border == 0);
     inline for (.{
-        .{ .edge_width = 1 },
-        .{ .radii = .{ 0, 0, 1, 0 } },
         .{ .opacity = 0.5 },
         .{ .transform = 0 },
         .{ .clip = 0 },
@@ -237,21 +252,21 @@ test "constant paint requires the entire scissor inside an opaque linear box" {
         inline for (@typeInfo(@TypeOf(overrides)).@"struct".field_names) |name| {
             @field(item, name) = @field(overrides, name);
         }
-        try expect(Linear.interior(&item, &.{g}, r, 1).count == 0);
+        try expect(Linear.select(&item, &.{g}, r, 1).count == 0);
     }
     var ramp = g;
     ramp.kind = 1;
-    try expect(Linear.interior(&o, &.{ramp}, r, 1).count == 0);
+    try expect(Linear.select(&o, &.{ramp}, r, 1).count == 0);
     ramp.kind = 0;
     for (1..6) |n| {
         ramp.count = @intCast(n);
-        const count = Linear.interior(&o, &.{ramp}, r, 1).count;
+        const count = Linear.select(&o, &.{ramp}, r, 1).count;
         try expect(count == if (n == 1 or n == 5) 0 else n);
     }
     ramp = g;
     ramp.positions[2] = 0.25;
-    try expect(Linear.interior(&o, &.{ramp}, r, 1).count == 0);
+    try expect(Linear.select(&o, &.{ramp}, r, 1).count == 0);
     ramp = g;
     ramp.colors[3] = 0x7fffffff;
-    try expect(Linear.interior(&o, &.{ramp}, r, 1).count == 0);
+    try expect(Linear.select(&o, &.{ramp}, r, 1).count == 0);
 }

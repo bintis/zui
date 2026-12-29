@@ -10,6 +10,11 @@ layout(location = 1) flat in uint index;
 layout(location = 2) flat in float alpha;
 layout(location = 3) in vec2 clip_point[4];
 layout(location = 7) flat in vec4 swing;
+#ifdef ZUI_SIMPLE_BOX
+layout(location = 8) flat in vec4 solid;
+layout(location = 9) flat in vec4 bounds;
+layout(location = 10) flat in uint packed_fill;
+#endif
 layout(location = 0) out vec4 result;
 
 float erf(float x) {
@@ -138,7 +143,38 @@ vec4 interior() {
 void main() {
 #ifdef ZUI_LINEAR_INTERIOR
     if (stop_count != 0u && index == instance_base) {
-        result = interior() * alpha;
+        vec4 c = interior();
+        if (draw_border != 0u) {
+            vec2 half_size = paint_span.xy * 0.5;
+            vec2 center = local - half_size;
+            float d = rounded(center, half_size, box_radii);
+            float in_box = float(all(lessThan(abs(center) - half_size, 0.49 * fwidth(local))));
+            float full = cover(d) * in_box;
+            float inner = border_width > 0.0 ? cover(d + border_width) * in_box : full;
+            c = c * inner + premultiply(unpackUnorm4x8(border_color)) * (full - inner);
+        }
+        Instance box;
+        box.tone = vec2(1.0);
+        result = toned(box, c) * alpha;
+        return;
+    }
+#endif
+#ifdef ZUI_SIMPLE_BOX
+    if (solid.x > 0.0) {
+        vec2 half_size = solid.xy * 0.5;
+        vec2 center = local - half_size;
+        float kept = float(all(lessThan(abs(center) - half_size, 0.49 * fwidth(local))));
+        float full = kept * cover(rounded(center, half_size, vec4(solid.z)));
+        vec4 c = premultiply(unpackUnorm4x8(packed_fill)) * full;
+        if (solid.w >= 0.0) {
+            vec2 half_clip = bounds.zw * 0.5;
+            vec2 p = clip_point[0] - bounds.xy - half_clip;
+            kept = float(all(lessThan(abs(p) - half_clip, 0.49 * fwidth(p))));
+            c *= kept * cover(rounded(p, half_clip, vec4(solid.w)));
+        }
+        Instance box;
+        box.tone = vec2(1.0);
+        result = toned(box, c) * alpha;
         return;
     }
 #endif

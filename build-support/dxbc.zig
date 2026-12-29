@@ -80,11 +80,15 @@ fn inspect(shader: Str, assembly: Str) !void {
     if (std.mem.eql(u8, shader, "zui.vert")) {
         try require(assembly, &.{
             "CB0[3]",              "dcl_resource_raw t0", "dcl_resource_raw t1",
-            "dcl_resource_raw t2", "dcl_resource_raw t4", "dcl_output_siv o7.xyzw, position",
+            "dcl_resource_raw t2", "dcl_resource_raw t4", "dcl_output o1.z",
+            "dcl_output o7.xyzw",  "dcl_output o8.xyzw",  "dcl_output_siv o9.xyzw, position",
         });
     } else if (std.mem.eql(u8, shader, "zui.frag")) {
         try require(assembly, &.{
-            "CB0[6]",
+            "CB0[8]",
+            "dcl_input_ps constant v1.z",
+            "dcl_input_ps constant v7.xyzw",
+            "dcl_input_ps constant v8.xyzw",
             "dcl_resource_raw t0",
             "dcl_resource_raw t2",
             "dcl_resource_raw t3",
@@ -165,7 +169,7 @@ const Run = struct {
     fn stage(r: Run, name: Str) !void {
         const vertex = std.mem.endsWith(u8, name, ".vert");
         const spv = try r.path(r.root, name, ".spv");
-        const dx = std.mem.eql(u8, name, "zui.frag");
+        const dx = std.mem.startsWith(u8, name, "zui.");
         const input = if (dx) try r.path(r.root, name, ".d3d.spv") else spv;
         const hlsl = try r.path(r.out, name, ".hlsl");
         const dxbc = try r.path(r.out, name, ".dxbc");

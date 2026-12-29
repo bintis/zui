@@ -22,6 +22,10 @@ layout(push_constant) uniform Frame {
     vec4 paint_span;
     vec4 stop_points;
     uvec4 stop_colors;
+    vec4 box_radii;
+    float border_width;
+    uint border_color;
+    uint draw_border;
 #endif
 };
 
