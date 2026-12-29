@@ -67,6 +67,15 @@ fn link(
     const env = &b.graph.environ_map;
     if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
     zui.addImport("vulkan", vulkan.createModule());
+    if (target.result.os.tag == .windows) {
+        const direct = b.addTranslateC(.{
+            .root_source_file = b.path("src/gpu/direct/direct.h"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        zui.addImport("direct", direct.createModule());
+    }
     const desktop_linux = target.result.os.tag == .linux and !target.result.abi.isAndroid();
     if (desktop_linux) return zui.linkSystemLibrary("freetype", .{});
     const root = env.get("ZUI_FREETYPE") orelse return;

@@ -3,6 +3,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const vk = @import("vulkan");
+const zui = @import("../root.zig");
 const system = @import("window_system.zig");
 const Pipelines = @import("pipelines.zig").Pipelines;
 const pipeline_cache = @import("pipeline_cache.zig");
@@ -206,8 +207,19 @@ fn hostFree(_: ?*anyopaque, block: ?*anyopaque) callconv(.c) void {
     HostHeap.vulkan.free(block);
 }
 
+pub var runs: zui.Graphics = .automatic;
+
+fn graphicsOrder(wanted: zui.Graphics) []const zui.Graphics {
+    if (builtin.os.tag != .windows) return &.{.vulkan};
+    return switch (wanted) {
+        .automatic, .vulkan => &.{ .vulkan, .d3d12, .d3d11 },
+        .d3d12 => &.{ .d3d12, .vulkan, .d3d11 },
+        .d3d11 => &.{ .d3d11, .vulkan, .d3d12 },
+    };
+}
+
 pub const Device = struct {
-    library: system.Library,
+    library: system.Loader,
     instance: vk.VkInstance,
     physical: vk.VkPhysicalDevice,
     handle: vk.VkDevice,
@@ -243,13 +255,17 @@ pub const Device = struct {
         }
         const device = try std.heap.c_allocator.create(Device);
         errdefer std.heap.c_allocator.destroy(device);
-        const narrowed = system.choose();
-        open(device, display) catch |failure| {
-            if (!narrowed) return failure;
-            log.warn("device open with the chosen driver failed: {t}", .{failure});
-            system.forget();
-            try open(device, display);
-        };
+        if (builtin.os.tag == .windows) Cycles.start = Cycles.pair();
+        const order = graphicsOrder(zui.graphics);
+        for (order, 1..) |graphics, tried| {
+            device.start(graphics, display) catch |failure| {
+                if (tried == order.len) return failure;
+                log.warn("graphics {t} do not run: {t}", .{ graphics, failure });
+                continue;
+            };
+            runs = graphics;
+            break;
+        }
         device.users = 1;
         shared = device;
         return device;
@@ -259,6 +275,7 @@ pub const Device = struct {
         self.users -= 1;
         if (self.users != 0) return;
         shared = null;
+        runs = .automatic;
         _ = self.d.vkDeviceWaitIdle(self.handle);
         if (self.pipelines) |pipelines| pipelines.destroy();
         self.d.vkDestroyDevice(self.handle, self.host);
@@ -267,8 +284,18 @@ pub const Device = struct {
         std.heap.c_allocator.destroy(self);
     }
 
-    fn open(self: *Device, display: *system.Connection) !void {
-        var library = try system.openLoader();
+    fn start(self: *Device, graphics: zui.Graphics, display: *system.Connection) !void {
+        const narrowed = graphics == .vulkan and system.choose();
+        self.open(graphics, display) catch |failure| {
+            if (!narrowed) return failure;
+            log.warn("device open with the chosen driver failed: {t}", .{failure});
+            system.forget();
+            try self.open(graphics, display);
+        };
+    }
+
+    fn open(self: *Device, graphics: zui.Graphics, display: *system.Connection) !void {
+        var library = try system.openLoader(graphics);
         errdefer library.close();
         const get = library.lookup(Pfn("GetInstanceProcAddr"), "vkGetInstanceProcAddr") orelse
             return missing("vkGetInstanceProcAddr");
@@ -539,7 +566,47 @@ pub const Device = struct {
     }
 };
 
+const Cycles = struct {
+    const window_ns = std.time.ns_per_ms;
+    var start: ?[2]u64 = null;
+    var tick_ns: f64 = 0;
+
+    extern "kernel32" fn QueryThreadCycleTime(
+        thread: std.os.windows.HANDLE,
+        cycles: *u64,
+    ) callconv(.winapi) c_int;
+
+    fn pair() [2]u64 {
+        var low: u32 = undefined;
+        var high: u32 = undefined;
+        asm volatile ("rdtsc"
+            : [low] "={eax}" (low),
+              [high] "={edx}" (high),
+        );
+        return .{ (@as(u64, high) << 32) | low, clock() };
+    }
+
+    fn now() u64 {
+        if (tick_ns == 0) tick_ns = measured();
+        var cycles: u64 = 0;
+        const thread = std.os.windows.GetCurrentThread();
+        if (QueryThreadCycleTime(thread, &cycles) == 0) return 0;
+        return @intFromFloat(@as(f64, @floatFromInt(cycles)) * tick_ns);
+    }
+
+    fn measured() f64 {
+        const from = start orelse pair();
+        while (true) {
+            const to = pair();
+            const passed_ns: f64 = @floatFromInt(to[1] - from[1]);
+            if (passed_ns < window_ns) continue;
+            return passed_ns / @as(f64, @floatFromInt(to[0] - from[0]));
+        }
+    }
+};
+
 pub fn cpuNs() u64 {
+    if (builtin.os.tag == .windows) return Cycles.now();
     const io = std.Io.Threaded.global_single_threaded.io();
     return @intCast(std.Io.Clock.cpu_thread.now(io).nanoseconds);
 }

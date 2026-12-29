@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const Rect = Bounds(f32);
 pub const Region = Bounds(i32);
@@ -215,6 +216,23 @@ pub const World = struct {
 };
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
 
+pub const Graphics = enum { automatic, vulkan, d3d12, d3d11 };
+pub var graphics: Graphics = .automatic;
+
+pub fn graphicsName() []const u8 {
+    return switch (@import("gpu/device.zig").runs) {
+        .automatic => "none",
+        .vulkan => "Vulkan",
+        .d3d12 => "Direct3D 12",
+        .d3d11 => "Direct3D 11",
+    };
+}
+
+pub fn addPrograms(bytes: []const u8) error{ BadPrograms, OutOfMemory }!void {
+    if (builtin.os.tag != .windows) return;
+    return @import("gpu/direct/programs.zig").add(bytes);
+}
+
 pub const features = @import("features.zig");
 pub const Features = features.Features;
 pub const glass_mod = @import("glass.zig");
@@ -244,6 +262,13 @@ test {
     _ = @import("surface.zig");
     _ = @import("gpu/import.zig");
     _ = @import("gpu/device.zig");
+    _ = @import("gpu/direct/formats.zig");
+    _ = @import("gpu/direct/programs.zig");
+    _ = @import("gpu/direct/record.zig");
+    _ = @import("gpu/direct/d3d12_state.zig");
+    _ = @import("gpu/direct/d3d12_plan.zig");
+    _ = @import("gpu/direct/d3d11_feed.zig");
+    if (builtin.os.tag == .windows) _ = @import("gpu/direct/d3d11_gpu.zig");
     _ = @import("gpu/pipeline_cache.zig");
     _ = @import("scene.zig");
     _ = @import("ring.zig");

@@ -5,9 +5,11 @@ const builtin = @import("builtin");
 const vk = @import("vulkan");
 const Pfn = @import("device.zig").Pfn;
 const driver = @import("driver.zig");
+const Graphics = @import("../root.zig").Graphics;
 const nt = std.os.windows.ntdll;
 
 const windows = builtin.os.tag == .windows;
+const table = if (windows) @import("direct/table.zig") else struct {};
 pub const apple = builtin.os.tag == .macos or builtin.os.tag == .ios;
 pub const android = builtin.abi.isAndroid();
 pub const wayland = !(windows or apple or android);
@@ -57,14 +59,45 @@ pub const Library = if (windows) struct {
 } else std.DynLib;
 pub const forget = driver.forget;
 
-pub fn openLoader() !Library {
+pub const Loader = if (windows) union(enum) {
+    library: Library,
+    direct,
+
+    pub fn close(self: *@This()) void {
+        switch (self.*) {
+            .library => |*library| library.close(),
+            .direct => {},
+        }
+    }
+
+    pub fn lookup(self: *@This(), comptime T: type, name: [:0]const u8) ?T {
+        switch (self.*) {
+            .library => |*library| return library.lookup(T, name),
+            .direct => {
+                if (T != Pfn("GetInstanceProcAddr")) return null;
+                return &table.vkGetInstanceProcAddr;
+            },
+        }
+    }
+} else Library;
+
+pub fn openLoader(graphics: Graphics) !Loader {
+    if (windows) switch (graphics) {
+        .automatic, .vulkan => {},
+        .d3d12, .d3d11 => {
+            table.kind = if (graphics == .d3d12) .d3d12 else .d3d11;
+            return .direct;
+        },
+    };
     inline for (loaders) |name| {
-        if (Library.open(name)) |library| return library else |_| {}
+        if (Library.open(name)) |library| {
+            return if (windows) .{ .library = library } else library;
+        } else |_| {}
     }
     return error.FileNotFound;
 }
 
-const Info = if (windows) extern struct {
+pub const Info = if (windows) extern struct {
     sType: vk.VkStructureType,
     pNext: ?*const anyopaque = null,
     flags: vk.VkFlags = 0,
