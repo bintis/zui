@@ -92,26 +92,22 @@ CA 遵守上述共同语义，按系统的 API 管理资源。
 |---|---|
 | `build.zig`、`build.zig.zon` | 模块、依赖、目标和构建步骤，见第 6 节 |
 | `desktop/root.zig` | 第 3 节的公开声明与类型导出 |
-| `desktop/features.zig` | 编译期特性开关 `Features`（通过消费方根模块 `pub const zui_features` 裁剪未启用的着色器、管线与表面通道，默认全开） |
+| `src/core.zig` | 模块 `zui_core` 的根文件。它给出与 `src/` 共用的部分：特性开关、动效曲线、记录、路径、表面、玻璃、纹理、上传、离屏层、图层页、设备、管线、管线缓存、显存、布局、导入和导出。说明见 `SPEC.md` 第 2 节 |
 | `desktop/minimal_check.zig` | 检查最小特性集的按需嵌入和裁剪 |
-| `desktop/gpu/` | Vulkan 设备与交换链（`device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig`、`export.zig`、`import.zig`，许可证 MIT）。Vulkan 声明在构建时由 `desktop/gpu/vulkan.h` 翻译（`addTranslateC`，模块名 `vulkan`，头文件目录来自 `ZUI_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。`import.zig` 封装三端 Vulkan 外部内存纹理导入（Linux `dma-buf`、Windows `VK_KHR_external_memory_win32` DXGI Shared `HANDLE`、macOS `VK_EXT_metal_objects` `IOSurface`/Metal）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library` 用 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`。d3d11 和 d3d12 构建中，`Library` 是模块 `zui_direct` 的函数表，不打开 `vulkan-1.dll`。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它 |
+| `desktop/gpu/` | 交换链和提交（`target.zig`、`present_queue.zig`），以及构建时翻译的头文件 `vulkan.h`、`d3d11.h` 和 `d3d12.h` |
 | `desktop/backend.zig`、`desktop/backend_options.zig` | 构建期后端选择与目标检查 |
 | `desktop/frame.zig`、`desktop/frame_view.zig` | 帧状态、能力、计数、借用视图和命中 |
 | `desktop/damage.zig`、`desktop/presentation.zig` | 重绘范围、每张交换图像的欠补区域与提交结果 |
 | `desktop/scroll.zig`、`desktop/backdrop.zig` | 滚动内容与背景采样的依赖验证 |
-| `desktop/resources.zig`、`desktop/textures.zig` | 图片修订、上传队列、预算、字形页和纹理槽 |
-| `desktop/atlas.zig`、`desktop/canvas.zig`、`desktop/sheets.zig` | Vulkan 画布、上传、图层与小图合批 |
+| `desktop/resources.zig` | 图片修订、上传队列、预算和字形页的接口。数据在 `src/textures.zig` |
+| `desktop/atlas.zig`、`desktop/canvas.zig` | Vulkan 画布、上传、图层与小图合批。绘制命令在 `src/uploads.zig`、`src/layers.zig`、`src/sheets.zig` 和 `src/glass_draw.zig` |
 | `desktop/backends/vulkan/` | Vulkan 提交状态、滚动与效果合成 |
 | `desktop/backends/native.zig`、`shared.zig`、`readback.zig` | CA 的画布、图集和读回队列 |
-| `src/gpu/direct/` | 与 `src/` 共用的 Direct3D 11 和 Direct3D 12 层，模块名 `zui_direct`，根文件 `table.zig` |
+| `src/gpu/direct/` | 与 `src/` 共用的 Direct3D 11 和 Direct3D 12 层，根文件 `table.zig` |
 | `desktop/backends/ca/` | CALayer 子树、IOSurface 池、文字缓存、分块栅格化与效果 |
-| `desktop/glass.zig` | 玻璃、渐进模糊、主题波浪、448 字节参数与 32 字节常量 |
 | `desktop/replay.zig` | 无窗口的场景与变化区回放 |
 | `Benchmark/native/`、`Benchmark/consumer/` | 仓库内的桌面宿主、比较器、模型与消费者 |
-| `desktop/surface.zig` | 全分辨率（`>1024px`）纹理槽选项、双缓冲即时流式表面与跨平台外部纹理描述符（`SurfaceOptions`、`ExternalFormat`、`ExternalHandle`、`ExternalTexture`） |
 | `desktop/scene.zig` | `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试 |
-| `desktop/motion.zig` | 曲线公式（cubic、spring、decay） |
-| `desktop/path.zig` | 路径 → `FT_Outline` → 覆盖率位图（FreeType 的 `extern` 声明在本文件中，所以 zui 不需要 FreeType 头文件）。FreeType 库由调用方提供。Linux 目标链接系统的 `freetype`。Windows 和 macOS 目标链接 `ZUI_FREETYPE` 目录下的 `lib/libfreetype.a`、`lib/libbrotlidec.a`、`lib/libbrotlicommon.a`。zui 没有自己的路径栅格器 |
 | `src/shaders/` | 与 `src/` 共用的 GLSL 450 和 SPIR-V。构建脚本把每个 `.spv` 文件加入桌面模块 |
 
 ## 3. 公开声明（`desktop/root.zig`）
@@ -440,7 +436,7 @@ pub const HostHeap = struct {
 
 ### 玻璃着色器的来源
 
-`src/shaders/glass.frag` 和 `desktop/glass.zig` 是第一方代码。液态玻璃的数值参数和行为描述来自 liquid-glass（https://github.com/bilalgursen/liquid-glass ，commit `476bd84c`，MIT，Copyright (c) 2026 Bilal Abdullah Guersen）。这个项目说明它的部分数值来自另外三个 MIT 项目：Glass HQ liquid-glass 0.0.2、Liquid Glass Studio（iyinchao）和 Glisse（0kzh）。zui 没有复制或翻译这些项目的代码。MIT 许可文本在 zui-kit 的 notices 中。
+`src/shaders/glass.frag` 和 `src/glass.zig` 是第一方代码。液态玻璃的数值参数和行为描述来自 liquid-glass（https://github.com/bilalgursen/liquid-glass ，commit `476bd84c`，MIT，Copyright (c) 2026 Bilal Abdullah Guersen）。这个项目说明它的部分数值来自另外三个 MIT 项目：Glass HQ liquid-glass 0.0.2、Liquid Glass Studio（iyinchao）和 Glisse（0kzh）。zui 没有复制或翻译这些项目的代码。MIT 许可文本在 zui-kit 的 notices 中。
 
 ## 6. 构建和测试
 
