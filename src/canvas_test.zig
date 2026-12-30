@@ -2071,6 +2071,7 @@ test "a fresh show with no change paints nothing and shows an image filled ahead
         .{ true, false, true },  .{ true, true, true },
     }) |case| {
         b.target.current = if (case[2]) null else 0;
+        for (&b.target.slots) |*slot| slot.pending, slot.timed = .{ false, false };
         if (case[2]) try std.testing.expect(try b.target.begin());
         try b.target.send();
         b.target.fresh = case[0];

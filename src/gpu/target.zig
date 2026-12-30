@@ -19,11 +19,17 @@ const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
 pub const part_limit = 256 << 10;
 const late_us = 1000;
+const windows_images = 3;
 const behind_us = 2000;
 pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
 const attachment = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+const ahead_ready = switch (builtin.os.tag) {
+    .linux => !builtin.abi.isAndroid(),
+    .windows => true,
+    else => false,
+};
 const views = [2]vk.VkImageViewType{ vk.VK_IMAGE_VIEW_TYPE_2D, vk.VK_IMAGE_VIEW_TYPE_2D_ARRAY };
 const visible = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 const memory_kinds = [2][]const vk.VkMemoryPropertyFlags{
@@ -365,6 +371,7 @@ pub const Target = struct {
     rendering: bool = false,
     blended: bool = false,
     mailbox: bool = false,
+    free: bool = false,
     images: u32 = 0,
     spare: u32 = 0,
     modal: bool = false,
@@ -985,7 +992,7 @@ pub const Target = struct {
     }
 
     pub fn takeNext(self: *Target) void {
-        if (comptime builtin.os.tag != .linux or builtin.abi.isAndroid()) return;
+        if (comptime !ahead_ready) return;
         const held = self.current != null or self.await_image != null or self.exports.len > 0;
         if (held or self.stale or self.recording) return;
         const next = &self.slots[(self.slot + 1) % self.slots.len];
@@ -1033,6 +1040,16 @@ pub const Target = struct {
         return true;
     }
 
+    fn modeOf(self: *const Target, offered: []const vk.VkPresentModeKHR) vk.VkPresentModeKHR {
+        const Mode = vk.VkPresentModeKHR;
+        const mailbox: Mode = vk.VK_PRESENT_MODE_MAILBOX_KHR;
+        const immediate: Mode = vk.VK_PRESENT_MODE_IMMEDIATE_KHR;
+        const find = std.mem.findScalar;
+        if ((self.mailbox or self.free) and find(Mode, offered, mailbox) != null) return mailbox;
+        if (self.free and find(Mode, offered, immediate) != null) return immediate;
+        return vk.VK_PRESENT_MODE_FIFO_KHR;
+    }
+
     fn rebuild(self: *Target) !bool {
         const device = self.device;
         const d = &device.d;
@@ -1060,10 +1077,7 @@ pub const Target = struct {
         var mode_count: u32 = modes.len;
         const listed = device.i.vkGetPhysicalDeviceSurfacePresentModesKHR;
         _ = listed(device.physical, self.surface, &mode_count, &modes);
-        const mailbox: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_MAILBOX_KHR;
-        const found = std.mem.findScalar(vk.VkPresentModeKHR, modes[0..mode_count], mailbox);
-        var mode: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_FIFO_KHR;
-        if (self.mailbox and found != null) mode = mailbox;
+        const mode = self.modeOf(modes[0..mode_count]);
         var least = limits.minImageCount;
         var each = vk.VkSurfacePresentModeKHR{
             .sType = vk.VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR,
@@ -1082,7 +1096,8 @@ pub const Target = struct {
             if (answer == vk.VK_SUCCESS) least = surface_limits.surfaceCapabilities.minImageCount;
         }
         var wanted = @max(self.images, least);
-        if (mode == mailbox) wanted += self.spare;
+        if (mode != vk.VK_PRESENT_MODE_FIFO_KHR) wanted += self.spare;
+        if (builtin.os.tag == .windows) wanted = @max(wanted, windows_images);
         if (limits.maxImageCount != 0) wanted = @min(wanted, limits.maxImageCount);
         const chosen = vk.VkSwapchainPresentModesCreateInfoKHR{
             .sType = vk.VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR,
@@ -1137,6 +1152,8 @@ pub const Target = struct {
             try check(d.vkCreateSemaphore(device.handle, &semaphore_info, null, semaphore));
         }
         self.stale = false;
+        const line = "swapchain of {d} images, {d} asked, {d} at least: present mode {d} of {any}";
+        log.info(line, .{ count, wanted, least, mode, modes[0..mode_count] });
         return true;
     }
 
@@ -1606,6 +1623,19 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
     Fake.limits.currentExtent = .{ .width = 0, .height = 0 };
     try std.testing.expectEqual(false, try target.rebuild());
     try std.testing.expectEqual(7, Fake.created);
+}
+
+test "the free mode takes mailbox, then immediate; a paced target never takes immediate" {
+    const fifo: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_FIFO_KHR;
+    const mailbox: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_MAILBOX_KHR;
+    const immediate: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_IMMEDIATE_KHR;
+    var target: Target = .{ .device = undefined, .width = 8, .height = 8, .mailbox = true };
+    try std.testing.expectEqual(mailbox, target.modeOf(&.{ fifo, immediate, mailbox }));
+    try std.testing.expectEqual(fifo, target.modeOf(&.{ immediate, fifo }));
+    target.free = true;
+    try std.testing.expectEqual(mailbox, target.modeOf(&.{ fifo, immediate, mailbox }));
+    try std.testing.expectEqual(immediate, target.modeOf(&.{ fifo, immediate }));
+    try std.testing.expectEqual(fifo, target.modeOf(&.{fifo}));
 }
 
 test "the image of the next frame is taken one time after a present and its wait goes to its slot" {

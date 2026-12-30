@@ -461,7 +461,7 @@ fn vkGetPhysicalDeviceSurfacePresentModesKHR(
 ) callconv(.c) Result {
     const modes = [_]vk.VkPresentModeKHR{
         vk.VK_PRESENT_MODE_FIFO_KHR,
-        vk.VK_PRESENT_MODE_MAILBOX_KHR,
+        vk.VK_PRESENT_MODE_IMMEDIATE_KHR,
     };
     return give(&modes, count, out);
 }

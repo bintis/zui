@@ -346,6 +346,9 @@ pub const Device = struct {
         var count: u32 = found.len;
         const listed = i.vkEnumeratePhysicalDevices(instance, &count, &found);
         if (listed != vk.VK_SUCCESS and listed != vk.VK_INCOMPLETE) try check(listed);
+        if (builtin.os.tag == .windows) {
+            std.sort.insertion(vk.VkPhysicalDevice, found[0..count], &i, strongerFirst);
+        }
         var chosen: ?vk.VkPhysicalDevice = null;
         var family: u32 = 0;
         var properties: vk.VkPhysicalDeviceProperties = undefined;
@@ -741,6 +744,20 @@ fn createDevice(
     var handle: vk.VkDevice = null;
     try check(i.vkCreateDevice(physical, &device_info, host, &handle));
     return handle;
+}
+
+fn strongerFirst(i: *const InstanceCalls, a: vk.VkPhysicalDevice, b: vk.VkPhysicalDevice) bool {
+    return rankOf(i, a) < rankOf(i, b);
+}
+
+fn rankOf(i: *const InstanceCalls, physical: vk.VkPhysicalDevice) u8 {
+    var properties: vk.VkPhysicalDeviceProperties = undefined;
+    i.vkGetPhysicalDeviceProperties(physical, &properties);
+    return switch (properties.deviceType) {
+        vk.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU => 0,
+        vk.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU => 1,
+        else => 2,
+    };
 }
 
 fn drawFamily(

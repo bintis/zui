@@ -38,8 +38,11 @@ const kinds = [_]struct { []const u8, Class }{
 const banks = [_]struct { letter: u8, most: usize }{
     .{ .letter = 't', .most = 128 },
     .{ .letter = 's', .most = 16 },
-    .{ .letter = 'b', .most = 14 },
+    .{ .letter = 'b', .most = 12 },
 };
+
+const base_register = 12;
+const push_register = 13;
 
 const Declared = struct {
     class: Class,
@@ -170,10 +173,13 @@ fn bind(arena: Allocator, source: []const u8, places: Places) Failure!Rewritten 
     var bindings: std.ArrayList(program.Binding) = .empty;
     for (found.items) |r| {
         const bank = r.bank();
-        const first = next[bank];
-        next[bank] += r.count;
+        const register: u8 = switch (r.role) {
+            .push => push_register,
+            .base => base_register,
+            .bound => @intCast(next[bank]),
+        };
+        if (r.role == .bound) next[bank] += r.count;
         if (next[bank] > banks[bank].most) return error.TooManyRegisters;
-        const register: u8 = @intCast(first);
         const tail: []const u8 = if (r.class == .constants) "" else ";";
         const parts = .{ r.head, mark, banks[bank].letter, register, tail };
         lines[r.line] = try arena.print("{s}{s}{c}{d}){s}", parts);
@@ -491,7 +497,7 @@ test "registers follow the set and the binding, and unused resources go" {
         \\
         \\
         \\
-        \\cbuffer Push : register(b1)
+        \\cbuffer Push : register(b13)
         \\{
         \\    float4 _9_tone : packoffset(c0);
         \\};
@@ -520,7 +526,7 @@ test "registers follow the set and the binding, and unused resources go" {
         .{ .class = .sampler, .set = 1, .binding = 0, .count = 1, .register = 0 },
         .{ .class = .bytes, .set = 1, .binding = 1, .count = 1, .register = 2 },
     };
-    const shape: program.Shape = .{ .bindings = &bindings, .push = 1 };
+    const shape: program.Shape = .{ .bindings = &bindings, .push = push_register };
     try expectRewrite(source, places, .fragment, .{ .text = wanted, .shape = shape });
 }
 
@@ -605,7 +611,7 @@ test "the position comes first between the stages; the base constants get a regi
         \\int first() { return SPIRV_Cross_BaseInstance; }
     ;
     const vertex_wanted =
-        \\cbuffer SPIRV_Cross_VertexInfo : register(b0)
+        \\cbuffer SPIRV_Cross_VertexInfo : register(b12)
         \\{
         \\    int SPIRV_Cross_BaseVertex;
         \\    int SPIRV_Cross_BaseInstance;
@@ -618,7 +624,7 @@ test "the position comes first between the stages; the base constants get a regi
         \\};
         \\int first() { return SPIRV_Cross_BaseInstance; }
     ;
-    const placed: Rewritten = .{ .text = vertex_wanted, .shape = .{ .base = 0 } };
+    const placed: Rewritten = .{ .text = vertex_wanted, .shape = .{ .base = base_register } };
     try expectRewrite(vertex, .{}, .vertex, placed);
     const title = "struct SPIRV_Cross_Input\n{\n";
     const members = "    float2 uv : TEXCOORD0;\n};";

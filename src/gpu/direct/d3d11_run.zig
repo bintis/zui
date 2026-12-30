@@ -19,7 +19,7 @@ const Color = direct.ID3D11RenderTargetView;
 const Deep = direct.ID3D11DepthStencilView;
 const Colors = [port.colors_most]?*Color;
 
-pub const views_most = 64;
+pub const views_most = 128;
 pub const samplers_most = 16;
 pub const constants_most = 14;
 const pads_most = 64;

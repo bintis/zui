@@ -912,7 +912,9 @@ fn openCard(factory: *d.IDXGIFactory4, make: MakeDevice) port.Failure!Card {
         const id = com.idOf(d.ID3D12Device);
         const result = make(@ptrCast(adapter), d.D3D_FEATURE_LEVEL_11_0, id, &found);
         const device = com.got(d.ID3D12Device, "D3D12CreateDevice", result, found) catch continue;
-        return .{ .device = device, .facts = factsOf(&desc) };
+        const facts = factsOf(&desc);
+        log.info("Direct3D 12 on {s}", .{std.mem.sliceTo(&facts.name, 0)});
+        return .{ .device = device, .facts = facts };
     }
     return missing("adapter of feature level 11_0");
 }
