@@ -22,11 +22,10 @@ const pictures = tex.pictures;
 const empty = tex.empty;
 const weight = tex.weight;
 const cleared = canvas.cleared;
-pub const square = @import("textures_test.zig").square;
-pub const Probe = @import("coverage_test.zig").Probe;
 const layered = canvas.layered;
 const screen = canvas.screen;
 const chunk = tex.chunk;
+pub const square = @import("textures_test.zig").square;
 
 var submits: u32 = 0;
 
@@ -166,7 +165,6 @@ test "memory adds the bytes of each kind of allocation" {
     c.atlas = &atlas;
     c.atlas.arrays = @splat(.{});
     c.atlas.held = @splat(empty);
-    c.atlas.textures.uploads = .empty;
     c.stores = @splat(.{});
     c.layers = .empty;
     c.sheets = .empty;
@@ -190,20 +188,6 @@ test "memory adds the bytes of each kind of allocation" {
     try std.testing.expectEqual(30, m.layers);
     try std.testing.expectEqual(64 + 7, m.records);
     try std.testing.expectEqual(1 << 20, m.staging);
-    var stream: [8]u8 = @splat(0);
-    var queued = [_]tex.Upload{.{
-        .texture = 3,
-        .layer = 1,
-        .width = 2,
-        .height = 1,
-        .row = 8,
-        .bytes = &stream,
-        .stream = .bound,
-    }};
-    atlas.textures.uploads.items = &queued;
-    try std.testing.expectEqual((1 << 20) + 8, c.memory().staging);
-    queued[0].stream = .copied;
-    try std.testing.expectEqual(1 << 20, c.memory().staging);
 }
 
 test "a phone screen asks for 3 FIFO images and a desktop screen keeps mailbox" {
@@ -673,10 +657,9 @@ pub fn stage(c: *Canvas, target: *targets.Target, t: *Textures, scale: f32) void
     target.* = .{ .device = undefined, .width = 400, .height = 100, .whole = false };
     c.target = target;
     c.size = .{ .width = 400, .height = 100, .scale = scale };
-    c.coverage = .bind(target, &c.size);
     for (&c.scenes, 0..) |*s, at| {
         s.* = Scene.init(std.testing.allocator, t, @intCast(at));
-        s.home = &c.coverage;
+        s.home = c;
     }
 }
 
@@ -783,6 +766,62 @@ test "damage cuts an overlap that a join would waste and joins the nearest pair 
     }
 }
 
+pub const Probe = struct {
+    o: model.Instance,
+    m: [6]f32,
+    scale: f32,
+
+    pub fn local(p: Probe, x: i32, y: i32) [2]f32 {
+        const m = p.m;
+        const right = (@as(f32, @floatFromInt(x)) + 0.5) / p.scale - m[4];
+        const down = (@as(f32, @floatFromInt(y)) + 0.5) / p.scale - m[5];
+        const det = m[0] * m[3] - m[1] * m[2];
+        return .{
+            (m[3] * right - m[2] * down) / det - p.o.rect[0],
+            (m[0] * down - m[1] * right) / det - p.o.rect[1],
+        };
+    }
+
+    pub fn distance(p: Probe, at: [2]f32) f32 {
+        const half = [2]f32{ p.o.rect[2] / 2, p.o.rect[3] / 2 };
+        const low = at[1] <= half[1];
+        const corner: usize = if (at[0] > half[0]) (if (low) 1 else 2) else (if (low) 0 else 3);
+        const r = @min(@as(f32, p.o.radii[corner]), @min(half[0], half[1]));
+        const x = @abs(at[0] - half[0]) - half[0] + r;
+        const y = @abs(at[1] - half[1]) - half[1] + r;
+        return @min(@max(x, y), 0) + std.math.hypot(@max(x, 0), @max(y, 0)) - r;
+    }
+
+    pub fn alpha(p: Probe, x: i32, y: i32) f32 {
+        const at = p.local(x, y);
+        const near = [2][2]f32{ p.local(x ^ 1, y), p.local(x, y ^ 1) };
+        const d = p.distance(at);
+        var inside = true;
+        for (at, 0..) |v, axis| {
+            const half = p.o.rect[axis + 2] / 2;
+            const step = @abs(near[0][axis] - v) + @abs(near[1][axis] - v);
+            const slack = if (p.o.kind == .mask) 0 else 0.49 * step;
+            inside = inside and @abs(v - half) - half <= slack;
+        }
+        switch (p.o.kind) {
+            .mask => return if (inside) 1 else 0,
+            .shadow => {
+                const v = d / (@max(@as(f32, p.o.soft) * 0.5, 0.0001) * 1.4142136);
+                const t = 1 / (1 + 0.3275911 * @abs(v));
+                const ends = [2]f32{ 1.061405429 * t - 1.453152027, 1.421413741 };
+                const poly = (((ends[0] * t + ends[1]) * t - 0.284496736) * t + 0.254829592) * t;
+                const tail = 0.5 * poly * @exp(-v * v);
+                return if (v > 0) tail else 1 - tail;
+            },
+            .box, .picture => {
+                const wide = @abs(p.distance(near[0]) - d) + @abs(p.distance(near[1]) - d);
+                const cover = std.math.clamp(0.5 - d / @max(wide, 0.0001), 0, 1);
+                return if (inside) cover else 0;
+            },
+        }
+    }
+};
+
 test "the damage box of each item kind holds each pixel that its shader draws" {
     var t = try Textures.init(std.testing.allocator);
     defer t.deinit();
@@ -880,8 +919,6 @@ pub const Commands = struct {
     var blit: vk.VkImageBlit = undefined;
     var scissor: vk.VkRect2D = undefined;
     var firsts: [64]u32 = undefined;
-    var programs: usize = 0;
-    var offsets: usize = 0;
     var first: u32 = 0;
 
     fn note(letter: u8) void {
@@ -940,17 +977,11 @@ pub const Commands = struct {
         _: vk.VkPipelineLayout,
         _: vk.VkShaderStageFlags,
         offset: u32,
-        size: u32,
+        _: u32,
         values: ?*const anyopaque,
     ) callconv(.c) void {
-        if (size == @sizeOf(pipes.Push)) {
-            const data: *const pipes.Push = @ptrCast(@alignCast(values));
-            first = data.instance_base;
-            programs += 1;
-        } else if (offset == @offsetOf(pipes.Push, "instance_base")) {
-            first = @as(*const u32, @ptrCast(@alignCast(values))).*;
-            offsets += 1;
-        }
+        if (offset != @offsetOf(pipes.Push, "instance_base")) return;
+        first = @as(*const u32, @ptrCast(@alignCast(values))).*;
     }
     fn barrier(
         _: vk.VkCommandBuffer,
@@ -1046,8 +1077,6 @@ pub const Bed = struct {
         t.recording = true;
         t.rendering = true;
         Commands.count = 0;
-        Commands.programs = 0;
-        Commands.offsets = 0;
         b.c.glass.used = 0;
         b.c.glass.planned = false;
         const size: vk.VkExtent2D = .{ .width = t.width, .height = t.height };
@@ -1075,10 +1104,7 @@ test "each draw range pushes its first instance and draws from vertex 0 and inst
     s.begin();
     for ([3]f32{ 0, 1000, 10 }) |x| for (0..64) |_| s.item(0, model.square(x, 1));
     s.end();
-    b.c.stores[0].base[0] = 19;
     try std.testing.expectEqualStrings("dd", try b.run());
-    try std.testing.expectEqual(1, Commands.programs);
-    try std.testing.expectEqual(1, Commands.offsets);
     const base = b.c.stores[0].base[0];
     try std.testing.expectEqual([2]u32{ base, base + 128 }, Commands.firsts[0..2].*);
 }
@@ -1866,131 +1892,4 @@ test "a frost pane copies its box, blurs on both axes and a sheet adds no pass" 
     b.target.slot = 1;
     try std.testing.expectEqualStrings("d", try b.run());
     try std.testing.expectEqual([4]f32{ 100, 20, 100, 40 }, records[16].layer_box);
-    try std.testing.expectEqual(0, Commands.programs);
-
-    const s = c.scene(0);
-    value.source = .frost;
-    value.keep_alpha = false;
-    s.begin();
-    s.push(42, .{ .clip = .{ .rect = rect }, .glass = &value });
-    s.pop();
-    s.end();
-    try std.testing.expectEqualStrings("ecbdebdebd", try b.run());
-    const hits = b.target.session.metrics.cache_hits;
-    try std.testing.expectEqualStrings("d", try b.run());
-    try std.testing.expectEqual(hits + 1, b.target.session.metrics.cache_hits);
-    try std.testing.expectEqual(0, Commands.programs);
-    try std.testing.expectEqual(0, Commands.offsets);
-
-    value.source = .none;
-    s.begin();
-    s.item(40, model.square(1, 1));
-    s.push(42, .{ .clip = .{ .rect = rect }, .glass = &value });
-    s.pop();
-    s.item(43, model.square(20, 1));
-    s.end();
-    try std.testing.expectEqualStrings("ddd", try b.run());
-    try std.testing.expectEqual(2, Commands.programs);
-    try std.testing.expectEqual(0, Commands.offsets);
-    try std.testing.expectEqual(1, Commands.firsts[2]);
-}
-
-test "a paused canvas queues work and makes no GPU calls until visible" {
-    var b: Bed = undefined;
-    try Loads.open(&b);
-    defer Loads.close(&b);
-    b.device.generation = 81;
-    const c = &b.c;
-    const start = c.status();
-    try std.testing.expectEqual(.ready, start.state);
-    try std.testing.expectEqual(81, start.device_generation);
-    c.setVisible(false);
-    c.damage(.{ .x = 7, .y = 5, .w = 30, .h = 18 });
-    const rgba = [_]u8{ 12, 13, 14, 255 };
-    try c.picture("a", .{ .format = .rgba8, .width = 1, .height = 1, .bytes = &rgba });
-    try std.testing.expectEqual([2]u32{ 1, 1 }, c.pictureSize("a").?);
-    const waiting_state = c.prepare();
-    try std.testing.expectEqual(.paused, waiting_state.state);
-    try std.testing.expect(waiting_state.display and waiting_state.upload);
-    const paused = c.frame(300, @splat(0));
-    try std.testing.expect(!paused.drawn and !paused.more);
-    try std.testing.expectEqual(0, b.atlas.textures.frame);
-    c.setVisible(true);
-    try std.testing.expectEqual(.ready, c.prepare().state);
-    try std.testing.expect(b.target.whole);
-    try std.testing.expectEqual(0, c.status().submitted);
-    try std.testing.expectEqual(0, c.diagnostics().copied_pixels);
-    c.dropPicture("a");
-    const gray = c.glyphPage(false).?;
-    c.glyphUpdate(gray, 19, 32, 2, 1, &.{ 7, 35 }, 2);
-    c.glyphDrop(gray);
-    c.resize(.{ .width = 0, .height = 100, .scale = 1 });
-    try std.testing.expectEqual(.paused, c.status().state);
-    try std.testing.expect(!c.frame(400, @splat(0)).more);
-    c.resize(.{ .width = 400, .height = 100, .scale = 1 });
-    try std.testing.expect(b.target.whole);
-    b.target.session.detached = true;
-    try std.testing.expectEqual(.detached, c.status().state);
-    try std.testing.expect(!c.frame(500, @splat(0)).more);
-    try std.testing.expectEqual(0, c.status().submitted);
-}
-
-test "a rejected image retains damage and every unread tap until a successful retry" {
-    const Swap = struct {
-        var result: vk.VkResult = vk.VK_SUCCESS;
-        fn present(_: vk.VkQueue, _: [*c]const vk.VkPresentInfoKHR) callconv(.c) vk.VkResult {
-            return result;
-        }
-
-        fn read(
-            _: vk.VkCommandBuffer,
-            _: vk.VkImage,
-            _: vk.VkImageLayout,
-            _: vk.VkBuffer,
-            _: u32,
-            _: [*c]const vk.VkBufferImageCopy,
-        ) callconv(.c) void {}
-    };
-    var b: Bed = undefined;
-    try Loads.open(&b);
-    defer Loads.close(&b);
-    b.device.d.vkQueuePresentKHR = &Swap.present;
-    b.device.d.vkCmdCopyImageToBuffer = &Swap.read;
-    b.device.present_regions = true;
-    b.device.calibrate = null;
-    b.pipelines.warmed = true;
-    var frames = [_]Image{.{ .handle = @ptrFromInt(8), .width = 400, .height = 100 }};
-    var finished = [_]vk.VkSemaphore{@ptrFromInt(8)};
-    const t = &b.target;
-    t.exports = &.{};
-    t.surface = @ptrFromInt(8);
-    t.frames = &frames;
-    t.finished = &finished;
-    t.tapping = true;
-    t.unread = 3;
-    t.overrun.buffer.size = 400 * 100 * 4;
-    for (&t.shots, 0..) |*shot, i| {
-        shot.buffer.size = 400 * 100 * 4;
-        shot.ns = i + 1;
-    }
-    t.current = 0;
-    t.stale = false;
-    Swap.result = vk.VK_ERROR_OUT_OF_DATE_KHR;
-    const lost = Loads.frame(&b, true, 1);
-    try std.testing.expect(!lost.drawn and lost.more);
-    try std.testing.expectEqual(3, t.unread);
-    try std.testing.expectEqual(0, t.shot);
-    try std.testing.expectEqual(1, t.shots[0].ns);
-    try std.testing.expect(t.stale and t.whole and t.current == null);
-    try std.testing.expectEqual(0, t.session.submitted);
-    t.current = 0;
-    t.stale = false;
-    Swap.result = vk.VK_SUBOPTIMAL_KHR;
-    const retry = Loads.frame(&b, false, 2);
-    try std.testing.expect(retry.drawn and retry.rects.len == 0);
-    try std.testing.expectEqual(3, t.unread);
-    try std.testing.expectEqual(1, t.shot);
-    try std.testing.expectEqual(2, t.shots[1].ns);
-    try std.testing.expectEqual(400 * 100 * 4, t.shots[0].bytes);
-    try std.testing.expectEqual(1, t.session.submitted);
 }

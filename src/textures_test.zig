@@ -8,7 +8,6 @@ const pictures = tex.pictures;
 const empty = tex.empty;
 const weight = tex.weight;
 const deferred = tex.deferred;
-const chunk = tex.chunk;
 
 test "an upload after the first waits only when the byte cap is spent" {
     try std.testing.expect(!deferred(0, 64 << 20));

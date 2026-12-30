@@ -12,11 +12,11 @@ const Layer = canvas.Layer;
 const Image = targets.Image;
 
 const most_cells = 64;
-const layer_plan = @import("backends/layers.zig");
-const side_limit = layer_plan.sheet_side;
+const side_limit = 4096;
 const pool_limit = 8 << 20;
 const sheet_parts = 4;
-const gap = layer_plan.sheet_gap;
+const gap = 2;
+const whole_side = 1024;
 
 const Want = struct { layer: u16, soft: bool, shape: targets.Shape };
 const Small = struct { layer: u16, need: [2]u32 };
@@ -81,9 +81,47 @@ pub const Sheet = struct {
     }
 };
 
-pub const packs = layer_plan.packs;
+pub fn packs(nodes: []const model.Node, at: usize, need: [2]u32) bool {
+    const bytes = @as(u64, need[0]) * need[1] * 4;
+    if (nodes[at].blur <= 0 or nodes[at].hasBackdrop()) return false;
+    if (bytes > targets.part_limit or need[1] > side_limit - gap - 1) return false;
+    if (need[0] > side_limit) return false;
+    for (nodes[at + 1 ..]) |n| {
+        if (n.parent == model.none or n.parent < at) break;
+        if (n.layered() or n.hasBackdrop()) return false;
+    }
+    return true;
+}
 
-pub const inside = @import("layer_clip.zig").inside;
+pub fn inside(s: *model.Scene, n: *const model.Node) std.mem.Allocator.Error!u16 {
+    const nodes = s.now.nodes.items;
+    if (n.blur <= 0 or n.frame == nodes.len) return n.clip;
+    const box = n.box() orelse return n.clip;
+    if (@max(box.w, box.h) * s.scale > whole_side) return n.clip;
+    const clips = s.now.clips.items;
+    var clip = n.clip;
+    while (clip != model.none and clips[clip].transform == n.frame) clip = clips[clip].parent;
+    if (clip == model.none) return n.clip;
+    while (clip != model.none) : (clip = clips[clip].parent) {
+        if (clips[clip].radius > 0) return n.clip;
+    }
+    var up = n.parent;
+    while (up != model.none) : (up = nodes[up].parent) {
+        if (nodes[up].exit != null) return n.clip;
+    }
+    return copied(s, n.clip, n.frame);
+}
+
+fn copied(s: *model.Scene, at: u16, frame: u16) std.mem.Allocator.Error!u16 {
+    const clips = &s.now.clips;
+    if (at == model.none or clips.items[at].transform != frame) return model.none;
+    const parent = try copied(s, clips.items[at].parent, frame);
+    try clips.ensureUnusedCapacity(s.gpa, 1);
+    const own = clips.addOneAssumeCapacity();
+    own.* = clips.items[at];
+    own.parent = parent;
+    return @intCast(clips.items.len - 1);
+}
 
 fn place(c: *Canvas, small: Small) !bool {
     var best: ?*Sheet = null;
@@ -304,7 +342,6 @@ pub fn aim(
 }
 
 pub fn sweep(c: *Canvas, to: *const Image, s: Sweep) !void {
-    c.target.session.metrics.blur_passes += 1;
     const buffer = try c.target.commands();
     const d = &c.target.device.d;
     const half = @Vector(2, f32){ @floatFromInt(to.width), @floatFromInt(to.height) } /
@@ -431,14 +468,10 @@ test "blurred groups share two images and three passes, and later content makes 
     var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
     const composed = "bddddde";
     const painted = composed ++ composed ++ "bdddddddddde" ++ composed;
-    const one = "bde" ++ "bde" ++ "bdde" ++ composed;
-    const logs = [_][]const u8{ painted, composed, painted, one, painted, composed };
-    const reds = [_]f32{ 1, 1, 0.5, 0.5, 0.5, 0.5 };
-    const mids = [_]f32{ 1, 1, 0.5, 1, 1, 1 };
-    const changed = [_]usize{ 5, 0, 5, 1, 5, 0 };
-    for (reds, mids, logs, changed, 0..) |red, middle, passes, count, i| {
-        c.setOptimizations(.{ .retained_raster = i != 4 });
-        b.target.session.metrics = .{};
+    const logs = [_][]const u8{ painted, composed, painted, "bde" ++ "bde" ++ "bdde" ++ composed };
+    const reds = [_]f32{ 1, 1, 0.5, 0.5 };
+    const changed = [_]usize{ 5, 0, 5, 1 };
+    for (reds, [_]f32{ 1, 1, 0.5, 1 }, logs, changed) |red, middle, passes, count| {
         s.begin();
         for ([_]f32{ 0, 20, 40, 60, 80 }) |x| {
             const rect: zui.Rect = .{ .x = x, .w = 12, .h = 40 };
@@ -459,10 +492,6 @@ test "blurred groups share two images and three passes, and later content makes 
         try c.draw(@splat(0), &shown);
         try b.target.send();
         try std.testing.expectEqualStrings(passes, Commands.log[0..Commands.count]);
-        const stats = b.target.session.metrics;
-        try std.testing.expectEqual(5, stats.active_layers);
-        try std.testing.expectEqual(count, stats.rebuilt_layers);
-        try std.testing.expectEqual(5 - count, stats.cache_hits);
         try std.testing.expectEqual(2, Refit.made);
         try std.testing.expectEqual(1, Refit.grants);
         try std.testing.expectEqual([2]usize{ count, 2 * count }, Seen.counts);

@@ -39,8 +39,6 @@ pub const ExternalTexture = struct {
     handle: ExternalHandle,
 };
 
-pub const DxgiKeys = struct { acquire: u64, release: u64 };
-
 pub const SlotInfo = struct {
     width: u32 = 0,
     height: u32 = 0,

@@ -91,7 +91,7 @@ fn importDmaBuf(
         .fd = dup_fd,
     };
     const shape: targets.Shape = .{ .width = width, .height = height, .array = true };
-    const tiling: vk.VkImageTiling = if (use_drm)
+    const tiling = if (use_drm)
         vk.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
     else
         vk.VK_IMAGE_TILING_LINEAR;

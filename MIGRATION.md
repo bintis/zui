@@ -1,7 +1,7 @@
 # ZUI 桌面渲染迁移
 
-现有调用方可以继续使用原来的构建方式。兼容期 `auto` 选择 Vulkan。
-D3D11 和 Core Animation 需要显式选择，均处于实验阶段。
+现有调用方继续使用原来的构建方式。`auto` 是默认值，只编译 `src/`，与没有本功能的版本相同。
+新的渲染代码在 `desktop/`。只有显式选择 `vulkan`、`d3d11` 或 `ca` 才编译它，三者都处于实验阶段。
 每个构建只有一个后端。切换时关闭旧画布，用另一份构建重新打开窗口目标。
 
 ## 在应用里选择
@@ -29,7 +29,7 @@ app.addImport("zui", dep.module("zui"));
 
 Android 和 iOS 维持 Vulkan 和 MoltenVK。编译时会拒绝错误的目标组合。
 在命令行给应用传参时，应用需要像上例一样把选项继续传给依赖。
-直接导入 `src/root.zig` 的仓库内宿主用 `-Dnative-renderer=true` 选择系统后端。
+直接导入 `desktop/root.zig` 的仓库内宿主用 `-Dnative-renderer=true` 选择系统后端。
 发布消费者使用包模块，以便构建脚本配置平台依赖。所有特性开关仍由根模块的
 `zui_features` 指定。
 
@@ -110,10 +110,10 @@ D3D11 在驱动支持原生命令列表、窗口尺寸一致且启用局部复�
 `ZUI_SIMPLE_BOX`，并保留两条路径上的色调运算。
 
 从仓库根目录用 LF 源码重建。下列命令使用 glslang 16.2.0。最后一步的两个工具
-参数应为可执行文件路径，其摘要应与 `src/shaders/shaders.sha256` 中的记录一致。
+参数应为可执行文件路径，其摘要应与 `desktop/shaders/shaders.sha256` 中的记录一致。
 
 ```sh
-cd src/shaders
+cd desktop/shaders
 glslang -V -o zui.frag.spv zui.frag
 glslang -V -o zui.vert.spv zui.vert
 glslang -V -o blit.vert.spv blit.vert
@@ -125,7 +125,7 @@ glslang -V -DZUI_SIMPLE_BOX=1 -DZUI_LINEAR_INTERIOR=1 -o zui.frag.d3d.spv zui.fr
 spirv-val zui.vert.d3d.spv
 spirv-val zui.frag.d3d.spv
 cd ../..
-zig run build-support/dxbc.zig -- "$CROSS" "$FXC" src/shaders shader-output
+zig run build-support/dxbc.zig -- "$CROSS" "$FXC" desktop/shaders shader-output
 ```
 
 核对后更新相应的 DXBC 文件和清单，执行 `zig build test-shaders`。
@@ -136,7 +136,7 @@ zig run build-support/dxbc.zig -- "$CROSS" "$FXC" src/shaders shader-output
 在完整仓库执行。交叉编译和模型测试不覆盖真实设备的合成、功耗及显示延迟。
 
 ```sh
-zig build test test-contract test-replay test-shaders check-native
+zig build test test-desktop test-contract test-replay test-shaders check-desktop
 zig build check-package
 zig build test-ca -Doptimize=ReleaseFast -Dmodel-frames=125
 ```
@@ -163,8 +163,7 @@ canvas.damageAll();
 确认参照帧的 `cache_hits` 和 `scroll_pixels` 均为零。
 
 依次核对像素、资源回收、事件时延、吞吐、内存、空闲和长测。任一场景回退或缺少
-必要的同机证据时，保持旧发布版本和已锁定的包哈希。切换回 `-Dbackend=vulkan`
-只选择本修订的兼容路径。完整回退要恢复原消费者的 URL、哈希与构建配置。
+必要的同机证据时，去掉 `-Dbackend` 选项，即回到 `src/`。
 
 本次回归使用的旧源码提交为 `4f666315e51d7fc9084e352791dd5f5316f89d9d`。
 该提交的本地归档用 Zig 0.17.1 计算的包哈希如下。公开发行包应以其原始锁定值为准。

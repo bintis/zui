@@ -17,26 +17,24 @@ A Blazing Fast, ultra-low-memory UI framework written in Zig, purpose-built for 
 
 ## Highlights
 
-- **Fast GPU Rendering** Single-threaded rendering with retained scenes, damage tracking and batched instances.
+- **Fast GPU Rendering**: Single-threaded, non-blocking instanced Vulkan rendering with retained scene diffing and partial damage-rect redraws.
 - **Low Memory & VRAM Footprint**: On-demand growing texture array chunks, shared `Atlas` across canvases, and automatic reclamation (`trim`) of staging buffers and offscreen layers.
 - **Core Capabilities**: Rounded boxes, gradients, shadows, FreeType vector path rasterization, glyph atlases, offscreen fade & blur layers, group animations (cubic / spring / decay), and hit testing.
-- **Cross-Platform Backend** Wayland uses Vulkan. Windows supports an experimental D3D11 build. macOS supports an experimental Core Animation build. Existing builds select Vulkan, including MoltenVK on macOS.
+- **Cross-Platform Backend**: Unified Vulkan backend supporting Linux (Wayland), Windows, and macOS (MoltenVK).
 - **Layered Ecosystem**: `zui` focuses on the single-threaded, non-blocking GPU rendering core; upper-layer native windowing, HarfBuzz text layout, Flex / virtualized list layout, widgets & overlays, system tray, native dialogs, WebView, internationalization, and terminal canvas live in [`zui-kit`](https://github.com/bintis/zui-kit).
 
-## Desktop renderers
+## Desktop Backends (Optional, Experimental)
 
-Each binary selects a single renderer. The compatibility default `-Dbackend=auto` selects
-Vulkan. You can also use `-Dbackend=vulkan`. Windows can opt into `-Dbackend=d3d11` with
-an HWND. On macOS, `-Dbackend=ca` needs an NSView and its parent CALayer on the main thread.
-The two experimental builds use their platform libraries and FreeType without Vulkan headers.
-Android and iOS keep the existing renderer.
+The default build compiles `src/` only. The new desktop renderers live in `desktop/` and are compiled only when a build option asks for them:
 
-From a checkout, run `zig build test-contract test-replay check-native` for logic and
-cross-compilation checks. Run `zig build test-native` with the chosen backend on the target
-desktop. The host needs a display. The CA model runs without AppKit using `zig build test-ca`.
+| Option | Platform | Renderer |
+| --- | --- | --- |
+| `-Dbackend=auto` (default) | All | Vulkan from `src/` |
+| `-Dbackend=vulkan` | Linux, Windows, macOS | Vulkan from `desktop/` with incremental updates |
+| `-Dbackend=d3d11` | Windows | Direct3D 11 |
+| `-Dbackend=ca` | macOS | Core Animation |
 
-See the [migration guide](MIGRATION.md) for dependency settings, window ownership, measurement
-requirements and rollback. The historical benchmarks below cover their listed versions only.
+See [MIGRATION.md](./MIGRATION.md) (Chinese) for usage, window ownership, and limits.
 
 ## Benchmarks (`gui-bench`)
 
@@ -69,7 +67,7 @@ Across full-tree `app/3000` (all 3,000 real order rows and 3,000 wrapped message
 
 ## Download & Quick Start
 
-[Releases](https://github.com/bintis/zui/releases) include source archives. This example pins an earlier Vulkan release. Use a source checkout of this revision for the desktop experiments.
+Download the source archive (`.tar.gz` / `.zip`) from [GitHub Releases](https://github.com/bintis/zui/releases/latest), or fetch a release directly with `zig fetch`:
 
 ```sh
 zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.2.tar.gz
@@ -77,7 +75,7 @@ zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.
 
 Requirements:
 - Zig `0.17.1+`
-- Vulkan builds need the Vulkan headers. Set `ZUI_VULKAN_INCLUDE` for a custom include path.
+- Vulkan headers (set `ZUI_VULKAN_INCLUDE` if not in your system include path)
 - FreeType (links system `freetype` on Linux; set `ZUI_FREETYPE` to the static library directory on Windows / macOS)
 
 Run unit tests (no GPU required):

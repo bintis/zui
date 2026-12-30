@@ -14,7 +14,8 @@ pub const zui_features: zui.Features = .{
 
 pub fn main() !void {
     if (!std.meta.eql(zui.features.active, zui_features)) return error.Profile;
-    if (profile.native_renderer != (zui.renderer != .vulkan)) return error.Selection;
+    const native = @hasDecl(zui, "renderer") and zui.renderer != .vulkan;
+    if (profile.native_renderer != native) return error.Selection;
     const rect = zui.Rect{ .x = -1, .w = 11, .h = 4 };
     const common = rect.overlap(.{ .w = 12, .h = 1 });
     if (common.w != 10 or common.h != 1) return error.Bounds;

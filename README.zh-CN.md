@@ -17,25 +17,24 @@
 
 ## 特性
 
-- **高性能渲染** 单线程绘制，保留场景、实例批次和损伤区域，支持局部重绘。
+- **高性能渲染**：单线程、无阻塞等待的 Vulkan 实例化渲染，支持保留式场景差分（scene diff）与局部脏矩形（damage rect）重绘。
 - **低内存与低显存占用**：按需增长的纹理数组分块、跨画布共享 `Atlas`、暂存缓冲区与离屏层自动回收（`trim`）。
 - **核心渲染能力**：圆角矩形、渐变、阴影、FreeType 矢量路径栅格化、字形图集、离屏渐隐与模糊层、组动效（cubic / spring / decay）及命中测试。
-- **跨平台后端** Linux Wayland 使用 Vulkan，Windows 可试用 D3D11，macOS 可试用 Core Animation。原有构建沿用 Vulkan，macOS 使用 MoltenVK。
+- **跨平台后端**：统一 Vulkan 渲染后端，支持 Linux（Wayland）、Windows 与 macOS（MoltenVK）。
 - **分层组件生态**：`zui` 专注单线程零阻塞 GPU 渲染底座；跨平台原生窗口、HarfBuzz 排版、Flex / 虚拟列表布局、标准控件与浮层、系统托盘、原生对话框、WebView、国际化及终端画布等完整上层工具包见 [`zui-kit`](https://github.com/bintis/zui-kit)。
 
-## 桌面渲染后端
+## 桌面渲染后端（可选，实验）
 
-一个二进制只包含一个渲染后端。兼容期 `-Dbackend=auto` 默认选择 Vulkan，也可显式指定
-`-Dbackend=vulkan`。Windows 用 HWND 试验 `-Dbackend=d3d11`。macOS 在主线程提供
-NSView 与父 CALayer，试验 `-Dbackend=ca`。两种实验构建使用系统库和 FreeType，
-无需 Vulkan 头文件。Android 和 iOS 沿用原路径。
+默认构建只编译 `src/`。新的桌面渲染代码在 `desktop/`，只有显式传入构建选项才编译：
 
-在仓库根目录运行 `zig build test-contract test-replay check-native`，检查公共逻辑和
-桌面目标编译。带上所选后端参数运行 `zig build test-native` 时，需要相应桌面的窗口环境。
-`zig build test-ca` 运行不依赖 AppKit 的模型测试。
+| 选项 | 平台 | 渲染 |
+| --- | --- | --- |
+| `-Dbackend=auto`（默认） | 全部 | `src/` 的 Vulkan |
+| `-Dbackend=vulkan` | Linux、Windows、macOS | `desktop/` 的 Vulkan，增量更新 |
+| `-Dbackend=d3d11` | Windows | Direct3D 11 |
+| `-Dbackend=ca` | macOS | Core Animation |
 
-[迁移说明](MIGRATION.md)列出依赖选项、窗口所有权、实测要求和回退方法。
-下方历史基准只对应表中标注的版本。
+用法、窗口所有权和限制见[迁移说明](MIGRATION.md)。
 
 ## 性能基准测试（`gui-bench`）
 
@@ -68,7 +67,7 @@ NSView 与父 CALayer，试验 `-Dbackend=ca`。两种实验构建使用系统�
 
 ## 获取与使用
 
-[发布页](https://github.com/bintis/zui/releases)提供源码包。下例固定了较早的 Vulkan 版本。试用桌面后端时，请使用当前修订的源码。
+可在 [GitHub Releases](https://github.com/bintis/zui/releases/latest) 下载源码发布包（`.tar.gz` / `.zip`），或通过 `zig fetch` 引入对应版本：
 
 ```sh
 zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.2.tar.gz
@@ -76,7 +75,7 @@ zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.
 
 环境要求：
 - Zig `0.17.1+`
-- Vulkan 构建需要 Vulkan 头文件。自定义目录可用 `ZUI_VULKAN_INCLUDE` 指定。
+- Vulkan 头文件（必要时通过 `ZUI_VULKAN_INCLUDE` 指定路径）
 - FreeType（Linux 链接系统 `freetype`；Windows / macOS 可通过 `ZUI_FREETYPE` 指定静态库目录）
 
 运行单元测试（无需 GPU）：

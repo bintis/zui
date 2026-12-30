@@ -83,10 +83,12 @@ fn buildZuiModule(
     target: Build.ResolvedTarget,
     optimize: std.builtin.Optimize,
 ) *Build.Module {
+    const backend = b.option(Backend, "backend", "auto: src/, else desktop/") orelse .auto;
     const root = overrideRoot(b) orelse {
-        const zui = b.dependency("zui", .{ .target = target, .optimize = optimize });
-        return zui.module("zui");
+        const options = .{ .target = target, .optimize = optimize, .backend = backend };
+        return b.dependency("zui", options).module("zui");
     };
+    if (backend != .auto) @panic("-Dbackend needs the zui of this checkout, not ZUI_ROOT");
     const zui_mod = b.createModule(.{
         .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ root, "src/root.zig" }) },
         .target = target,
@@ -105,6 +107,8 @@ fn buildZuiModule(
     zui_mod.addImport("vulkan", vk_c.createModule());
     return zui_mod;
 }
+
+const Backend = enum { auto, vulkan, d3d11, ca };
 
 pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});

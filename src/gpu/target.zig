@@ -6,7 +6,6 @@ const linux = std.os.linux;
 const log = std.log.scoped(.zui);
 const vk = @import("vulkan");
 const zui = @import("../root.zig");
-const common = @import("../frame.zig");
 const gpu = @import("device.zig");
 const system = @import("window_system.zig");
 const exporting = @import("export.zig");
@@ -18,13 +17,10 @@ const allocator = std.heap.c_allocator;
 pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
-pub const part_limit = @import("../backends/layers.zig").part_limit;
+pub const part_limit = 256 << 10;
 const late_us = 1000;
 const behind_us = 2000;
-const areas = @import("../damage.zig");
-const presentation = @import("../presentation.zig");
-pub const preserve = system.wayland or builtin.os.tag == .windows;
-pub const damage_limit = areas.limit;
+pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
 const attachment = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -57,14 +53,6 @@ pub const Extra = struct {
     image: ?*const anyopaque = null,
     memory: ?*const anyopaque = null,
 };
-
-pub fn formatOf(kind: @import("../textures.zig").Storage) vk.VkFormat {
-    return switch (kind) {
-        .r8 => vk.VK_FORMAT_R8_UNORM,
-        .rgba8 => vk.VK_FORMAT_R8G8B8A8_UNORM,
-        .bc7 => vk.VK_FORMAT_BC7_UNORM_BLOCK,
-    };
-}
 
 pub const Image = struct {
     handle: vk.VkImage = null,
@@ -258,8 +246,8 @@ pub const Retired = union(enum) {
     image: Image,
     buffer: Buffer,
     set: vk.VkDescriptorSet,
-    main_set: vk.VkDescriptorSet,
-    glass_set: vk.VkDescriptorSet,
+    swapchain: vk.VkSwapchainKHR,
+    semaphore: vk.VkSemaphore,
 };
 
 pub const Mark = struct { slot: usize, round: u32 };
@@ -347,17 +335,13 @@ pub const Target = struct {
     height: u32,
     surface: vk.VkSurfaceKHR = null,
     swapchain: vk.VkSwapchainKHR = null,
-    presentation_queue: @import("present_queue.zig").Queue = .{},
     stale: bool = true,
     frames: []Image = &.{},
     finished: []vk.VkSemaphore = &.{},
     current: ?u32 = null,
     filled: bool = false,
-    encoded: bool = false,
-    history: presentation.History = .{},
     await_image: vk.VkSemaphore = null,
     canvas: Image = .{},
-    band_image: Image = .{},
     slots: [2]Slot = .{ .{}, .{} },
     slot: usize = 0,
     timer: vk.VkQueryPool = null,
@@ -366,8 +350,6 @@ pub const Target = struct {
     rendering: bool = false,
     blended: bool = false,
     mailbox: bool = false,
-    actual_mailbox: bool = false,
-    session: common.Session = .{},
     images: u32 = 0,
     modal: bool = false,
     lean: bool = true,
@@ -385,7 +367,6 @@ pub const Target = struct {
     whole: bool = true,
     fresh: bool = false,
     shots: [3]Shot = @splat(.{}),
-    overrun: Shot = .{},
     shot: usize = 0,
     unread: usize = 0,
     tapping: bool = false,
@@ -393,16 +374,80 @@ pub const Target = struct {
     laps: Laps = .{},
 
     pub fn addDamage(self: *Target, raw: [4]i32) void {
-        areas.admit(self, areas.fit(self, raw), true);
+        self.admit(self.fit(raw), true);
     }
 
     pub fn holds(self: *const Target, raw: [4]i32) bool {
-        const rects = self.damage[0..self.damaged];
-        return self.whole or areas.covered(areas.fit(self, raw), rects);
+        var rest = self.fit(raw);
+        for (self.damage[0..self.damaged]) |held| {
+            if (rest.area() == 0) break;
+            rest = cut(rest, boxOf(held)) orelse rest;
+        }
+        return self.whole or rest.area() == 0;
     }
 
     pub fn complete(self: *Target, raw: [4]i32) bool {
-        return areas.complete(self, raw);
+        const box = self.fit(raw);
+        for (self.damage[0..self.damaged]) |held| {
+            const common = box.overlap(boxOf(held)).area();
+            if (common == 0 or common == box.area()) continue;
+            self.admit(box, false);
+            return true;
+        }
+        return false;
+    }
+
+    fn fit(self: *const Target, raw: [4]i32) zui.Region {
+        const screen: zui.Region = .{ .w = @intCast(self.width), .h = @intCast(self.height) };
+        return zui.Region.edges(raw).overlap(screen);
+    }
+
+    fn admit(self: *Target, new: zui.Region, cuts: bool) void {
+        if (self.whole or new.area() == 0) return;
+        var box = new;
+        var at: usize = 0;
+        while (at < self.damaged) {
+            const held = boxOf(self.damage[at]);
+            const common = box.overlap(held).area();
+            const both = box.join(held);
+            const waste = both.area() + common - box.area() - held.area();
+            const little = !cuts or waste * 4 <= @min(box.area(), held.area());
+            if (common == 0) {
+                at += 1;
+            } else if (if (little) null else cut(box, held)) |rest| {
+                box = rest;
+            } else if (if (little) null else cut(held, box)) |rest| {
+                self.damage[at] = regionOf(rest);
+            } else {
+                box = both;
+                self.damaged -= 1;
+                self.damage[at] = self.damage[self.damaged];
+                at = 0;
+            }
+        }
+        const most = self.damage.len;
+        if (self.damaged < most) {
+            self.damage[self.damaged] = regionOf(box);
+            self.damaged += 1;
+            return;
+        }
+        var pair = [2]usize{ 0, most };
+        var least: i64 = std.math.maxInt(i64);
+        var joined = box;
+        for (0..most) |i| for (i + 1..most + 1) |j| {
+            const a = boxOf(self.damage[i]);
+            const b = if (j < most) boxOf(self.damage[j]) else box;
+            const both = a.join(b);
+            const added = both.area() - a.area() - b.area();
+            if (added >= least) continue;
+            least = added;
+            pair = .{ i, j };
+            joined = both;
+        };
+        if (pair[1] < most) self.damage[pair[1]] = regionOf(box);
+        self.damaged -= 1;
+        self.damage[pair[0]] = self.damage[self.damaged];
+        self.admit(joined, cuts);
     }
 
     pub fn changed(self: *const Target) bool {
@@ -427,15 +472,12 @@ pub const Target = struct {
         try check(system.createSurface(s, self.device.instance, display, window, &self.surface));
         self.stale = true;
         self.whole = true;
-        self.session.detached = false;
-        self.session.busy = false;
     }
 
     pub fn detach(self: *Target) void {
         const device = self.device;
         self.settle();
         for (&self.slots) |*slot| self.release(slot);
-        self.presentation_queue.close(device);
         for (self.finished) |semaphore| device.d.vkDestroySemaphore(device.handle, semaphore, null);
         self.destroyFrames();
         device.d.vkDestroySwapchainKHR(device.handle, self.swapchain, null);
@@ -443,12 +485,7 @@ pub const Target = struct {
         self.swapchain = null;
         self.surface = null;
         self.current = null;
-        self.encoded = false;
-        self.filled = false;
-        self.history.count = 0;
         self.stale = true;
-        self.session.detached = true;
-        self.session.busy = false;
     }
 
     pub fn openExport(
@@ -530,10 +567,8 @@ pub const Target = struct {
             d.vkDestroyCommandPool(device.handle, slot.pool, null);
         }
         for (&self.shots) |*shot| shot.buffer.destroy(device);
-        self.overrun.buffer.destroy(device);
         d.vkDestroyQueryPool(device.handle, self.timer, null);
         if (self.exports.len == 0) self.canvas.destroy(device);
-        self.band_image.destroy(device);
         for (self.blocks.items) |*block| {
             device.freeMemory(block.memory);
             block.parts.deinit(allocator);
@@ -569,8 +604,6 @@ pub const Target = struct {
             const free = slot.lent == 0 and self.spent(slot, keep, forever);
             if (free) slot.staging.destroy(self.device);
         }
-        self.presentation_queue.collect(self);
-        if (whole and !self.recording) self.overrun.buffer.destroy(self.device);
         return whole;
     }
 
@@ -580,15 +613,17 @@ pub const Target = struct {
     }
 
     pub fn destroy(self: *Target, item: Retired) void {
+        const d = &self.device.d;
+        const handle = self.device.handle;
         switch (item) {
             inline .image, .buffer => |object| {
                 var owned = object;
                 owned.destroy(self.device);
                 if (comptime @TypeOf(object) == Image) self.vacate(object);
             },
-            .set => |set| self.device.pipelines.?.recycle(.texture, set),
-            .main_set => |set| self.device.pipelines.?.recycle(.main, set),
-            .glass_set => |set| self.device.pipelines.?.recycle(.glass, set),
+            .set => |set| self.device.pipelines.?.free(set),
+            .swapchain => |chain| d.vkDestroySwapchainKHR(handle, chain, null),
+            .semaphore => |semaphore| d.vkDestroySemaphore(handle, semaphore, null),
         }
     }
 
@@ -692,7 +727,6 @@ pub const Target = struct {
         slot.round +%= 1;
         self.slot = next;
         self.release(slot);
-        if (self.presentation_queue.old.items.len != 0) self.presentation_queue.collect(self);
         self.collect(self.slot);
         const staging = &slot.staging;
         if (lent == 0 and self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
@@ -700,7 +734,6 @@ pub const Target = struct {
         slot.image_ns = 0;
         slot.passes = 0;
         slot.texels = 0;
-        slot.fed = 0;
         slot.rects = 0;
         try checked("vkResetCommandPool", d.vkResetCommandPool(self.device.handle, slot.pool, 0));
         const info = vk.VkCommandBufferBeginInfo{
@@ -763,9 +796,6 @@ pub const Target = struct {
 
     fn snap(self: *Target, buffer: vk.VkCommandBuffer, count: usize) !*Shot {
         const shot = &self.shots[self.shot];
-        if (shot.bytes > 0 and !self.passed(.{ .slot = shot.slot, .round = shot.round })) {
-            return error.Busy;
-        }
         const size: vk.VkExtent2D = .{ .width = self.canvas.width, .height = self.canvas.height };
         const whole = [1]vk.VkRect2D{.{ .offset = .{ .x = 0, .y = 0 }, .extent = size }};
         const lost = count == 0 or self.unread == self.shots.len;
@@ -827,11 +857,6 @@ pub const Target = struct {
         const slot = &self.slots[self.slot];
         slot.touched = self.now_ns;
         if (buffer.used > staging_keep) slot.crowded = self.now_ns;
-        return self.stagedSpan(buffer, offset, bytes);
-    }
-
-    fn stagedSpan(self: *Target, buffer: *const Buffer, offset: usize, len: usize) Span {
-        self.slots[self.slot].fed += len;
         return .{ .buffer = buffer.handle, .offset = offset, .bytes = buffer.bytes + offset };
     }
 
@@ -841,7 +866,7 @@ pub const Target = struct {
         const offset = std.mem.alignForwardAnyAlign(usize, other.lent, step);
         if (offset + bytes > buffer.size or !try self.idle(other, 0)) return null;
         other.lent = offset + bytes;
-        return self.stagedSpan(buffer, offset, bytes);
+        return .{ .buffer = buffer.handle, .offset = offset, .bytes = buffer.bytes + offset };
     }
 
     pub fn barrier(
@@ -877,46 +902,19 @@ pub const Target = struct {
         image.layout = layout;
     }
 
-    fn abandon(self: *Target) !void {
-        if (!self.stale or self.swapchain == null) return;
-        const recorded = self.encoded or self.await_image != null;
-        self.current = null;
-        self.filled = false;
-        self.encoded = false;
-        if (recorded) try self.send();
-    }
-
-    pub fn prepare(self: *Target) !void {
-        if (self.device.lost()) return error.DeviceLost;
-        if (self.exports.len > 0) {
-            self.session.busy = false;
-            return;
-        }
-        if (self.surface == null) return error.SurfaceLost;
-        try self.abandon();
-        if (self.stale and !try self.rebuild()) return error.Busy;
-        if (!self.recording) {
-            const next = (self.slot + 1) % self.slots.len;
-            if (!try self.idle(&self.slots[next], 0)) return error.Busy;
-        }
-        self.session.busy = false;
-    }
-
     pub fn begin(self: *Target) !bool {
         if (self.exports.len > 0) return self.claim();
         if (self.surface == null) return false;
-        try self.abandon();
         if (self.canvas.width != self.width or self.canvas.height != self.height) {
             try self.hold(1);
-            const read = vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-            const usage = attachment | read | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            const usage = attachment | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
             const shape: Shape = .{ .width = self.width, .height = self.height };
             const made = try Image.create(self.device, shape, gpu.color_format, usage);
             self.retire(.{ .image = self.canvas });
             self.canvas = made;
             self.whole = true;
         }
-        if (self.current) |i| return self.presentation_queue.reuse(self.device, i);
+        if (self.current != null) return true;
         _ = try self.commands();
         const device = self.device;
         const slot = &self.slots[self.slot];
@@ -930,11 +928,7 @@ pub const Target = struct {
                 self.stale = true;
                 continue;
             }
-            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT) {
-                self.session.busy = true;
-                return false;
-            }
-            if (result == vk.VK_ERROR_SURFACE_LOST_KHR) self.session.detached = true;
+            if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT) return false;
             const fine = result == vk.VK_SUCCESS or result == vk.VK_SUBOPTIMAL_KHR;
             if (!fine) {
                 _ = gpu.failedOnce("vkAcquireNextImageKHR", result);
@@ -943,11 +937,7 @@ pub const Target = struct {
             self.current, self.filled = .{ index, false };
             self.await_image = slot.acquired;
             slot.image_ns = self.frames[index].presented_ns;
-            if (!self.history.valid(index)) {
-                self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
-            }
-            if (slot.image_ns != 0) self.presentation_queue.acquired(self.mark());
-            if (!try self.presentation_queue.reuse(device, index)) return false;
+            self.frames[index].layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
             if (!self.changed()) try self.fill(index);
             return true;
         }
@@ -978,8 +968,21 @@ pub const Target = struct {
         const size: vk.VkExtent2D = .{ .width = self.width, .height = self.height };
         const full = [1]vk.VkRect2D{.{ .offset = .{ .x = 0, .y = 0 }, .extent = size }};
         const boxes = if (self.last_whole) full[0..] else self.last[0..self.last_count];
+        var regions: [damage_limit]vk.VkImageCopy = undefined;
+        for (boxes, regions[0..boxes.len]) |box, *region| {
+            const corner: vk.VkOffset3D = .{ .x = box.offset.x, .y = box.offset.y, .z = 0 };
+            region.* = .{
+                .srcSubresource = sublayers(0, 0, 1),
+                .srcOffset = corner,
+                .dstSubresource = sublayers(0, 0, 1),
+                .dstOffset = corner,
+                .extent = .{ .width = box.extent.width, .height = box.extent.height, .depth = 1 },
+            };
+        }
         const source = self.exports[from].image.handle;
-        self.copyAreas(buffer, source, general, self.canvas.handle, @ptrCast(boxes));
+        const count: u32 = @intCast(boxes.len);
+        const into = self.canvas.handle;
+        d.vkCmdCopyImage(buffer, source, general, into, write_layout, count, &regions);
         return true;
     }
 
@@ -988,12 +991,7 @@ pub const Target = struct {
         const d = &device.d;
         var limits: vk.VkSurfaceCapabilitiesKHR = undefined;
         const capabilities = device.i.vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
-        const result = capabilities(device.physical, self.surface, &limits);
-        if (result == vk.VK_ERROR_SURFACE_LOST_KHR) {
-            self.session.detached = true;
-            return error.SurfaceLost;
-        }
-        try check(result);
+        try check(capabilities(device.physical, self.surface, &limits));
         const fixed = limits.currentExtent.width != std.math.maxInt(u32);
         const low = limits.minImageExtent;
         const high = limits.maxImageExtent;
@@ -1061,17 +1059,15 @@ pub const Target = struct {
             .preTransform = transform,
             .compositeAlpha = if (blended) premultiplied else vk.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
             .presentMode = mode,
-            .clipped = @intFromBool(!preserve),
+            .clipped = 1,
             .oldSwapchain = old,
         };
-        try self.presentation_queue.reserve(self);
+        try self.hold(self.finished.len + 1);
         var swapchain: vk.VkSwapchainKHR = null;
-        const made = d.vkCreateSwapchainKHR(device.handle, &info, null, &swapchain);
-        self.presentation_queue.retire(self);
+        try check(d.vkCreateSwapchainKHR(device.handle, &info, null, &swapchain));
+        if (old != null) self.retire(.{ .swapchain = old });
+        for (self.finished) |semaphore| self.retire(.{ .semaphore = semaphore });
         self.destroyFrames();
-        self.history.count = 0;
-        if (made == vk.VK_ERROR_SURFACE_LOST_KHR) self.session.detached = true;
-        try check(made);
         self.swapchain = swapchain;
         var count: u32 = 0;
         try check(d.vkGetSwapchainImagesKHR(device.handle, swapchain, &count, null));
@@ -1092,12 +1088,6 @@ pub const Target = struct {
         for (finished) |*semaphore| {
             try check(d.vkCreateSemaphore(device.handle, &semaphore_info, null, semaphore));
         }
-        const w = @min(self.width, extent.width);
-        const h = @min(self.height, extent.height);
-        try self.presentation_queue.start(device, count);
-        self.history.reset(count, w, h);
-        self.actual_mailbox = mode == mailbox;
-        self.session.generation +%= 1;
         self.stale = false;
         return true;
     }
@@ -1164,18 +1154,12 @@ pub const Target = struct {
         d.vkCmdWriteTimestamp(slot.commands, bottom, self.timer, @intCast(self.slot * 2 + 1));
         slot.timed = true;
         self.recording = false;
-        errdefer {
-            device.invalidate();
-            slot.timed = false;
-            self.await_image = null;
-            self.current = null;
-            self.whole = true;
-            self.stale = true;
-        }
         try checked("vkEndCommandBuffer", d.vkEndCommandBuffer(slot.commands));
         const stage: vk.VkPipelineStageFlags = vk.VK_PIPELINE_STAGE_TRANSFER_BIT;
+        const present_layout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         const at = self.current orelse 0;
-        const shown = self.current != null and self.encoded;
+        const chained = self.exports.len == 0 and self.current != null;
+        const shown = chained and !self.filled and self.frames[at].layout == present_layout;
         const handed = self.exports.len > 0 and self.canvas.layout == general;
         const signal = if (shown) &self.finished[at] else if (handed) &self.signal else null;
         const info = vk.VkSubmitInfo{
@@ -1188,15 +1172,13 @@ pub const Target = struct {
             .signalSemaphoreCount = @intFromBool(signal != null),
             .pSignalSemaphores = signal,
         };
-        self.session.metrics.staged_bytes += slot.fed;
-        self.session.metrics.raster_pixels += slot.texels;
+        slot.fed = slot.staging.used;
         self.laps.end(.draw);
         slot.sent_ns = clock();
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
         self.laps.end(.submit);
         self.await_image = null;
         self.filled = self.filled or shown;
-        self.encoded = false;
         slot.pending = true;
     }
 
@@ -1231,66 +1213,31 @@ pub const Target = struct {
         return sum;
     }
 
-    fn hand(self: *Target, index: u32, count: usize) !?*Shot {
+    fn hand(self: *Target, index: u32, count: usize) !void {
         try self.move(&self.canvas, source_layout);
         const buffer = try self.commands();
         const shot = if (self.tapping) try self.snap(buffer, count) else null;
         try self.move(&self.canvas, general);
-        self.slots[self.slot].rects = @max(count, 1);
-        try self.send();
-        exporting.shut(self.fence);
-        self.fence = -1;
-        self.fence = exporting.fence(self.device, self.signal) catch |failure| {
-            self.session.detached = true;
-            return failure;
-        };
         self.last_whole = count == 0;
         self.last_count = count;
+        self.slots[self.slot].rects = @max(count, 1);
         @memcpy(self.last[0..count], self.damage[0..count]);
+        self.whole = false;
+        self.damaged = 0;
+        try self.send();
+        exporting.shut(self.fence);
+        self.fence = exporting.fence(self.device, self.signal);
         self.exports[index].image = self.canvas;
         self.exports[index].held = true;
         self.canvas = .{};
         self.current = null;
         self.previous = index;
         self.shown = @intCast(index);
-        return shot;
-    }
-
-    fn accepted(self: *Target, shot: ?*Shot) void {
-        self.whole = false;
-        self.damaged = 0;
         if (shot) |taken| {
             taken.ns = clock();
             self.shot = (self.shot + 1) % self.shots.len;
             self.unread = @min(self.unread + 1, self.shots.len);
         }
-    }
-
-    fn copyAreas(
-        self: *Target,
-        buffer: vk.VkCommandBuffer,
-        src: vk.VkImage,
-        layout: Layout,
-        dst: vk.VkImage,
-        boxes: []const zui.Box,
-    ) void {
-        if (boxes.len == 0) return;
-        const d = &self.device.d;
-        const layers = sublayers(0, 0, 1);
-        var regions: [damage_limit]vk.VkImageCopy = undefined;
-        for (boxes, regions[0..boxes.len]) |box, *part| {
-            const corner: vk.VkOffset3D = .{ .x = box.x, .y = box.y, .z = 0 };
-            part.* = .{
-                .srcSubresource = layers,
-                .srcOffset = corner,
-                .dstSubresource = layers,
-                .dstOffset = corner,
-                .extent = .{ .width = box.w, .height = box.h, .depth = 1 },
-            };
-        }
-        const count: u32 = @intCast(boxes.len);
-        d.vkCmdCopyImage(buffer, src, layout, dst, write_layout, count, &regions);
-        self.session.metrics.copied_pixels += presentation.area(boxes);
     }
 
     fn fill(self: *Target, index: u32) !void {
@@ -1301,31 +1248,25 @@ pub const Target = struct {
             std.mem.swap(vk.VkSemaphore, &self.finished[index], &slot.acquired);
             self.await_image = slot.acquired;
             self.filled = false;
+            image.layout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
         }
         try self.move(&self.canvas, source_layout);
-        const options = self.session.options;
-        const w = @min(self.canvas.width, image.width);
-        const h = @min(self.canvas.height, image.height);
-        const full = zui.Box{ .x = 0, .y = 0, .w = w, .h = h };
-        const tracked = self.history.count > 0;
-        const partial = tracked and options.partial_copy and preserve and
-            self.width == image.width and self.height == image.height;
-        const patch = self.history.plan(index, partial);
-        const boxes = if (tracked) patch.boxes() else &[_]zui.Box{full};
-        self.session.metrics.fallback = patch.reason;
-        if (boxes.len > 0) {
-            try self.move(image, write_layout);
-            if (image.width > w or image.height > h) {
-                const range = subrange(0, 1, 0, 1);
-                const value: vk.VkClearColorValue = .{ .float32 = @splat(0) };
-                const clear = self.device.d.vkCmdClearColorImage;
-                clear(buffer, image.handle, write_layout, &value, 1, &range);
-                try self.barrier(image.handle, range, write_layout, write_layout);
-            }
-            self.copyAreas(buffer, self.canvas.handle, source_layout, image.handle, boxes);
-            try self.move(image, vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-        }
-        self.encoded = true;
+        try self.move(image, write_layout);
+        const layers = sublayers(0, 0, 1);
+        const copy = vk.VkImageCopy{
+            .srcSubresource = layers,
+            .dstSubresource = layers,
+            .extent = .{
+                .width = @min(self.canvas.width, image.width),
+                .height = @min(self.canvas.height, image.height),
+                .depth = 1,
+            },
+        };
+        const canvas = self.canvas.handle;
+        const target = image.handle;
+        const d = &self.device.d;
+        d.vkCmdCopyImage(buffer, canvas, source_layout, target, write_layout, 1, &copy);
+        try self.move(image, vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
 
     pub fn present(self: *Target) !void {
@@ -1334,39 +1275,21 @@ pub const Target = struct {
         self.drawn();
         var rects: [damage_limit]vk.VkRectLayerKHR = undefined;
         const count = if (self.whole or self.fresh) 0 else self.damaged;
-        const overrun = self.tapping and self.unread == self.shots.len;
-        if (overrun) std.mem.swap(Shot, &self.shots[self.shot], &self.overrun);
-        errdefer {
-            if (overrun) std.mem.swap(Shot, &self.shots[self.shot], &self.overrun);
-            self.whole = true;
-            self.session.metrics.fallback = .failed;
-        }
-        const refresh = self.fresh;
         self.fresh = false;
-        if (self.exports.len > 0) return self.accepted(try self.hand(index, count));
-        const tracked = self.history.count > 0;
-        const damage: []const zui.Box = @ptrCast(self.damage[0..self.damaged]);
-        if (tracked) self.history.record(self.whole, damage);
-        errdefer if (tracked) self.history.finish(index, false);
-        const changes = if (tracked) self.history.pending.boxes() else damage;
-        const whole = self.whole or refresh or (tracked and self.history.pending.whole);
-        const hints: []const zui.Box = if (!device.present_regions or whole) &.{} else changes;
-        for (hints, rects[0..hints.len]) |box, *shown| {
-            shown.* = .{
-                .offset = .{ .x = box.x, .y = box.y },
-                .extent = .{ .width = box.w, .height = box.h },
-                .layer = 0,
-            };
+        for (self.damage[0..count], rects[0..count]) |box, *shown| {
+            shown.* = .{ .offset = box.offset, .extent = box.extent, .layer = 0 };
         }
-        const ready = !self.tapping and !self.changed();
-        const ahead = ready and self.filled;
-        if (!ahead and !(ready and self.encoded)) try self.fill(index);
+        if (self.exports.len > 0) return self.hand(index, count);
+        const ahead = self.filled and !self.tapping and !self.changed();
+        self.whole = false;
+        self.damaged = 0;
+        if (!ahead) try self.fill(index);
         const shot = if (self.tapping) try self.snap(try self.commands(), count) else null;
         self.slots[self.slot].rects = @max(count, 1);
         if (!ahead) try self.send();
         self.current = null;
         const region = vk.VkPresentRegionKHR{
-            .rectangleCount = @intCast(hints.len),
+            .rectangleCount = @intCast(count),
             .pRectangles = &rects,
         };
         const regions = vk.VkPresentRegionsKHR{
@@ -1376,26 +1299,25 @@ pub const Target = struct {
         };
         const info = vk.VkPresentInfoKHR{
             .sType = vk.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-            .pNext = if (hints.len > 0) &regions else null,
+            .pNext = if (device.present_regions and count > 0) &regions else null,
             .waitSemaphoreCount = 1,
             .pWaitSemaphores = &self.finished[index],
             .swapchainCount = 1,
             .pSwapchains = &self.swapchain,
             .pImageIndices = &index,
         };
-        const size = &self.frames[index];
-        const m = &self.session.metrics;
-        m.changed_pixels = presentation.area(changes);
-        m.present_pixels = common.pixels(hints, size.width, size.height);
-        const result = self.presentation_queue.offer(device, index, info);
-        if (result != vk.VK_SUCCESS and result != vk.VK_SUBOPTIMAL_KHR) {
-            self.stale = true;
-            self.session.detached = result == vk.VK_ERROR_SURFACE_LOST_KHR;
-            try checked("vkQueuePresentKHR", result);
+        const result = device.d.vkQueuePresentKHR(device.queue, &info);
+        if (shot) |taken| {
+            taken.ns = clock();
+            self.shot = (self.shot + 1) % self.shots.len;
+            self.unread = @min(self.unread + 1, self.shots.len);
         }
-        if (result == vk.VK_SUBOPTIMAL_KHR and system.rebuild_suboptimal) self.stale = true;
-        if (tracked) self.history.finish(index, true);
-        self.accepted(shot);
+        const outdated = result == vk.VK_ERROR_OUT_OF_DATE_KHR;
+        if (outdated or result == vk.VK_SUBOPTIMAL_KHR) {
+            if (outdated) _ = gpu.failedOnce("vkQueuePresentKHR", result);
+            self.stale = self.stale or outdated or system.rebuild_suboptimal;
+        } else try checked("vkQueuePresentKHR", result);
+        try self.send();
         self.frames[index].presented_ns = clock();
         device.measure(self.frames[index].presented_ns);
     }
@@ -1414,6 +1336,26 @@ pub fn regionOf(b: zui.Region) vk.VkRect2D {
         .offset = .{ .x = b.x, .y = b.y },
         .extent = .{ .width = @intCast(b.w), .height = @intCast(b.h) },
     };
+}
+
+fn cut(a: zui.Region, b: zui.Region) ?zui.Region {
+    const right = a.x + a.w;
+    const bottom = a.y + a.h;
+    const tall = b.y <= a.y and b.y + b.h >= bottom;
+    const wide = b.x <= a.x and b.x + b.w >= right;
+    var rest = a;
+    if (tall and b.x <= a.x) {
+        rest.x = std.math.clamp(b.x + b.w, a.x, right);
+        rest.w = right - rest.x;
+    } else if (tall and b.x + b.w >= right) {
+        rest.w = b.x - a.x;
+    } else if (wide and b.y <= a.y) {
+        rest.y = std.math.clamp(b.y + b.h, a.y, bottom);
+        rest.h = bottom - rest.y;
+    } else if (wide and b.y + b.h >= bottom) {
+        rest.h = b.y - a.y;
+    } else return null;
+    return rest;
 }
 
 pub fn clock() u64 {
@@ -1444,10 +1386,6 @@ const Use = struct { stage: vk.VkPipelineStageFlags, access: vk.VkAccessFlags };
 
 fn use(layout: Layout) Use {
     return switch (layout) {
-        vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR => .{
-            .stage = vk.VK_PIPELINE_STAGE_TRANSFER_BIT,
-            .access = 0,
-        },
         write_layout => .{
             .stage = vk.VK_PIPELINE_STAGE_TRANSFER_BIT,
             .access = vk.VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1622,8 +1560,6 @@ test "a full staging buffer takes the room of the other slot while that slot is 
     try std.testing.expectEqual(@as([*]u8, &rooms[1]), second.bytes);
     try std.testing.expectEqual(48, third.offset);
     try std.testing.expectEqual(64, target.slots[1].lent);
-    try std.testing.expectEqual(112, target.slots[0].fed);
-    try std.testing.expectEqual(0, target.slots[1].fed);
 }
 
 test "a target of an owned canvas keeps its staging up to 4 MiB and the rest while used" {

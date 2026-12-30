@@ -12,7 +12,7 @@ pub fn build(b: *Build) void {
     const offline = b.option(bool, "no-sdk", "Only check types without macOS SDK") orelse false;
     const root = env.get("ZUI_ROOT") orelse "../..";
     const zui = b.createModule(.{
-        .root_source_file = path(b, root, "src/root.zig"),
+        .root_source_file = path(b, root, "desktop/root.zig"),
         .target = target,
         .optimize = mode,
         .link_libc = true,
@@ -66,7 +66,7 @@ pub fn build(b: *Build) void {
     app.addOptions("options", options);
     if (!native or os == .linux) {
         const vk = b.addTranslateC(.{
-            .root_source_file = path(b, root, "src/gpu/vulkan.h"),
+            .root_source_file = path(b, root, "desktop/gpu/vulkan.h"),
             .target = target,
             .optimize = mode,
             .link_libc = true,

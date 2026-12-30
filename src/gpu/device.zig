@@ -51,7 +51,6 @@ pub const ExportCalls = struct {
     vkGetImageSubresourceLayout: Pfn("GetImageSubresourceLayout"),
 };
 const maintenance1 = "VK_KHR_swapchain_maintenance1";
-const maintenance_ext = "VK_EXT_swapchain_maintenance1";
 const exports = [_][:0]const u8{
     "VK_EXT_image_drm_format_modifier",
     "VK_EXT_external_memory_dma_buf",
@@ -134,7 +133,25 @@ pub const DeviceCalls = struct {
     vkCmdClearColorImage: Pfn("CmdClearColorImage"),
 };
 
-pub const HostHeap = @import("../host_heap.zig").HostHeap;
+pub const HostHeap = struct {
+    bytes: std.atomic.Value(usize) = .init(0),
+
+    pub const countable = @TypeOf(std.c.malloc_usable_size) != void;
+    pub var vulkan: HostHeap = .{};
+    pub var count_vulkan = false;
+
+    pub fn held(h: *HostHeap, block: ?*anyopaque, before: usize) ?*anyopaque {
+        const kept = block orelse return null;
+        _ = h.bytes.fetchAdd(std.c.malloc_usable_size(kept), .monotonic);
+        _ = h.bytes.fetchSub(before, .monotonic);
+        return kept;
+    }
+
+    pub fn free(h: *HostHeap, block: ?*anyopaque) void {
+        _ = h.bytes.fetchSub(std.c.malloc_usable_size(block), .monotonic);
+        std.c.free(block);
+    }
+};
 
 const Scope = vk.VkSystemAllocationScope;
 const narrow = @alignOf(std.c.max_align_t);
@@ -211,31 +228,10 @@ pub const Device = struct {
     host: ?*const vk.VkAllocationCallbacks = null,
     cache_key: pipeline_cache.Key = .{},
 
-    generation: u64 = 0,
     var shared: ?*Device = null;
-    var failed: ?*Device = null;
-    var generation_id: u64 = 0;
-
-    pub fn lost(self: *const Device) bool {
-        return failed == self;
-    }
-
-    fn track(result: vk.VkResult) void {
-        if (result != vk.VK_ERROR_DEVICE_LOST) return;
-        const device = shared orelse return;
-        device.invalidate();
-    }
-
-    pub fn invalidate(device: *Device) void {
-        if (device != shared or device.lost()) return;
-        generation_id +%= 1;
-        device.generation = generation_id;
-        failed = device;
-    }
 
     pub fn acquire(display: *system.Connection) !*Device {
         if (shared) |device| {
-            if (device.lost()) return error.DeviceLost;
             device.users += 1;
             return device;
         }
@@ -249,8 +245,6 @@ pub const Device = struct {
             try open(device, display);
         };
         device.users = 1;
-        generation_id +%= 1;
-        device.generation = generation_id;
         shared = device;
         return device;
     }
@@ -259,7 +253,6 @@ pub const Device = struct {
         self.users -= 1;
         if (self.users != 0) return;
         shared = null;
-        failed = null;
         _ = self.d.vkDeviceWaitIdle(self.handle);
         if (self.pipelines) |pipelines| pipelines.destroy();
         self.d.vkDestroyDevice(self.handle, self.host);
@@ -287,12 +280,12 @@ pub const Device = struct {
         var instance_names: [8][*c]const u8 = undefined;
         var instance_count = system.instance_extensions.len - @intFromBool(!enumerated);
         @memcpy(instance_names[0..instance_count], system.instance_extensions[0..instance_count]);
-        const query_name = "VK_KHR_get_surface_capabilities2";
-        const surface_khr = "VK_KHR_surface_maintenance1";
-        const surface_ext = "VK_EXT_surface_maintenance1";
-        const queries = has(offer, query_name);
-        if (queries) for ([_][:0]const u8{ query_name, surface_khr, surface_ext }) |name| {
-            if (!has(offer, name)) continue;
+        const counts = [2][:0]const u8{
+            "VK_KHR_get_surface_capabilities2",
+            "VK_KHR_surface_maintenance1",
+        };
+        const surface_maintained = has(offer, counts[0]) and has(offer, counts[1]);
+        if (surface_maintained) for (counts) |name| {
             instance_names[instance_count] = name;
             instance_count += 1;
         };
@@ -353,12 +346,7 @@ pub const Device = struct {
 
         const known = available[0..available_count];
         const regions = presentRegions(known, system.android);
-        const khr = has(offer, surface_khr) and has(known, maintenance1);
-        const ext = has(offer, surface_ext) and has(known, maintenance_ext);
-        const capability = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
-        const supports = get(instance, "vkGetPhysicalDeviceFeatures2");
-        const swapchain_maintained = queries and (khr or ext) and capability != null and
-            presentFences(physical, supports);
+        const swapchain_maintained = surface_maintained and has(known, maintenance1);
         const exportable = for (exports) |name| {
             if (!has(known, name)) break false;
         } else true;
@@ -375,14 +363,12 @@ pub const Device = struct {
             "VK_KHR_incremental_present",
             "VK_KHR_portability_subset",
             "VK_EXT_calibrated_timestamps",
+            maintenance1,
         };
         for (optional) |name| {
             if (!has(known, name)) continue;
+            if (!swapchain_maintained and std.mem.eql(u8, name, maintenance1)) continue;
             extensions[extension_count] = name;
-            extension_count += 1;
-        }
-        if (swapchain_maintained) {
-            extensions[extension_count] = if (khr) maintenance1 else maintenance_ext;
             extension_count += 1;
         }
         if (exportable) {
@@ -422,6 +408,7 @@ pub const Device = struct {
         }
         var offered: vk.VkPhysicalDeviceFeatures = undefined;
         i.vkGetPhysicalDeviceFeatures(physical, &offered);
+        const capabilities_call = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
         const handle = try createDevice(
             &i,
             physical,
@@ -473,7 +460,7 @@ pub const Device = struct {
                 @ptrCast(i.vkGetDeviceProcAddr(handle, "vkGetCalibratedTimestampsEXT"))
             else
                 null,
-            .capabilities = if (swapchain_maintained) @ptrCast(capability) else null,
+            .capabilities = if (swapchain_maintained) @ptrCast(capabilities_call) else null,
             .exporting = if (exportable) export_calls else null,
             .i = i,
             .s = s,
@@ -551,13 +538,11 @@ pub fn cpuNs() u64 {
 
 pub fn check(result: vk.VkResult) !void {
     if (result == vk.VK_SUCCESS) return;
-    Device.track(result);
     log.warn("vulkan call failed: VkResult {d}", .{result});
     return error.VulkanFailed;
 }
 
 pub fn failedOnce(comptime step: []const u8, failure: anytype) bool {
-    if (@TypeOf(failure) == vk.VkResult) Device.track(failure);
     const Seen = struct {
         var kinds: [8]@TypeOf(failure) = undefined;
         var count: usize = 0;
@@ -574,7 +559,6 @@ pub fn failedOnce(comptime step: []const u8, failure: anytype) bool {
 
 pub fn checked(comptime call: []const u8, result: vk.VkResult) !void {
     if (result == vk.VK_SUCCESS) return;
-    Device.track(result);
     const Last = struct {
         var seen: vk.VkResult = vk.VK_SUCCESS;
     };
@@ -632,19 +616,6 @@ fn deviceCall(lookup: DeviceLookup, name: [:0]const u8) vk.PFN_vkVoidFunction {
         return lookup.get(lookup.handle, call.ptr);
     }
     return lookup.get(lookup.handle, name.ptr);
-}
-
-fn presentFences(physical: vk.VkPhysicalDevice, supports: vk.PFN_vkVoidFunction) bool {
-    const read: Pfn("GetPhysicalDeviceFeatures2") = @ptrCast(supports orelse return false);
-    var maintained = vk.VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR{
-        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
-    };
-    var info = vk.VkPhysicalDeviceFeatures2{
-        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-        .pNext = &maintained,
-    };
-    read(physical, &info);
-    return maintained.swapchainMaintenance1 != 0;
 }
 
 fn createDevice(

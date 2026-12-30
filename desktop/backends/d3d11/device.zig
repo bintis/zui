@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("../../root.zig");
 const api = @import("abi.zig");
 const Ref = api.Ref;
@@ -208,6 +209,8 @@ pub fn clear(d: *Device, view0: Ref, rgba: zui.Color, rects: []const api.Rect) v
 }
 
 test "command recording restores the immediate context on success and failure" {
+    const native = builtin.os.tag == .windows or builtin.cpu.arch == .x86_64;
+    if (!native) return error.SkipZigTest;
     const Fake = struct {
         table: [*]const *const anyopaque,
         fail: bool = false,

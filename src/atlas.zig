@@ -26,22 +26,6 @@ pub const Atlas = struct {
     pending: ?*targets.Target = null,
     parked: std.ArrayList(Parked) = .empty,
 
-    const Access = @import("resources.zig").Api(Atlas);
-    pub const setLimits = Access.setLimits;
-    pub const limits = Access.limits;
-    pub const keep = Access.keep;
-    pub const setPictureListener = Access.setPictureListener;
-    pub const pictureInfo = Access.pictureInfo;
-    pub const progress = Access.progress;
-    pub const picture = Access.picture;
-    pub const pictureFullRes = Access.pictureFullRes;
-    pub const updateStream = Access.updateStream;
-    pub const pictureSize = Access.pictureSize;
-    pub const pictureTrim = Access.pictureTrim;
-    pub const glyphPage = Access.glyphPage;
-    pub const glyphUpdate = Access.glyphUpdate;
-    pub const glyphDrop = Access.glyphDrop;
-
     pub fn open(gpa: Allocator, display: *anyopaque) zui.Error!*Atlas {
         const device = gpu.Device.acquire(@ptrCast(display)) catch |failure|
             return gpu.unavailable("Device.acquire", failure);
@@ -86,7 +70,8 @@ pub const Atlas = struct {
     }
 
     pub fn unseat(a: *Atlas, at: u3, t: *targets.Target) void {
-        a.textures.unseat(at);
+        const first = @as(usize, at) * tex.canvas_scenes;
+        for (a.textures.builds[first..][0..tex.canvas_scenes]) |*build| build.* += 1;
         a.seats &= ~(@as(u8, 1) << at);
         a.seated[at] = null;
         for (a.parked.items) |*p| p.marks[at] = null;
@@ -102,20 +87,37 @@ pub const Atlas = struct {
         if (a.pending == t) a.pending = null;
     }
 
+    pub fn picture(a: *Atlas, key: []const u8, pixels: zui.Pixels) Allocator.Error!void {
+        return a.textures.store(key, pixels, a.device.compressed);
+    }
+
+    pub fn pictureFullRes(
+        a: *Atlas,
+        key: []const u8,
+        pixels: zui.Pixels,
+        opts: surface.SurfaceOptions,
+    ) Allocator.Error!void {
+        return a.textures.storeFullRes(key, pixels, opts, a.device.max_image_dim);
+    }
+
+    pub fn updateStream(a: *Atlas, key: []const u8, pixels: zui.Pixels) Allocator.Error!void {
+        return a.textures.storeFullRes(
+            key,
+            pixels,
+            .{ .streaming = true, .double_buffered = true },
+            a.device.max_image_dim,
+        );
+    }
+
     pub fn importExternal(a: *Atlas, key: []const u8, desc: surface.ExternalTexture) !void {
         var img = try importer.importImage(a.device, desc);
         errdefer img.destroy(a.device);
-        try a.parked.ensureUnusedCapacity(a.gpa, 1);
         const idx = try a.textures.attachExternal(key, desc.width, desc.height) orelse
             return error.Unavailable;
         try a.park(idx);
         a.arrays[idx] = img;
         a.held[idx] = tex.external_class;
         a.version += 1;
-    }
-
-    pub fn importKeyed(_: *Atlas, _: []const u8, _: zui.ExternalTexture, _: zui.DxgiKeys) !void {
-        return error.Unsupported;
     }
 
     pub fn dropPicture(a: *Atlas, key: []const u8) void {
@@ -126,6 +128,11 @@ pub const Atlas = struct {
                 a.park(i) catch |err| log.warn("dropPicture: park {d}: {t}", .{ i, err });
             }
         }
+    }
+
+    pub fn pictureSize(a: *const Atlas, key: []const u8) ?[2]u32 {
+        const p = a.textures.pictures.get(key) orelse return null;
+        return .{ p.width, p.height };
     }
 
     pub fn due(a: *Atlas, t: *targets.Target, key: []const u8) ?Due {
@@ -146,27 +153,57 @@ pub const Atlas = struct {
         return .{ .size = size, .at = at, .upload = x.uploads.items[at] };
     }
 
-    pub fn bindStream(a: *Atlas, at: usize) bool {
-        const t = &a.textures;
-        if (t.listener != null or t.uploads.items.len != 1) return false;
-        const u = &t.uploads.items[at];
-        if (u.stream != .copied or a.held[u.texture] != tex.surface_class) return false;
-        const image = &a.arrays[u.texture];
-        if (image.layers < 2 or image.layout != targets.read_layout) return false;
-        u.stream = .bound;
-        t.publish(u.key.?);
-        return true;
-    }
-
-    pub fn boundStream(a: *const Atlas) ?tex.Upload {
-        const items = a.textures.uploads.items;
-        if (items.len == 0 or items[0].stream != .bound) return null;
-        return items[0];
-    }
-
     pub fn sent(a: *Atlas, at: usize) void {
         const x = &a.textures;
         x.sent(x.uploads.orderedRemove(at));
+    }
+
+    pub fn pictureTrim(a: *Atlas, limit_bytes: u64) void {
+        a.textures.trim(limit_bytes);
+    }
+
+    pub fn glyphPage(a: *Atlas, colored: bool) ?u32 {
+        const class = if (colored) tex.color_glyphs else tex.glyphs;
+        const place = a.textures.page(class) orelse return null;
+        const flag: u32 = if (colored) tex.colored_page else 0;
+        return flag | (@as(u32, place.texture) << 16) | place.layer;
+    }
+
+    pub fn glyphUpdate(
+        a: *Atlas,
+        page: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        pixels: []const u8,
+        row: u32,
+    ) void {
+        const side = zui.glyph_side;
+        if (width == 0 or height == 0 or width > side or height > side) return;
+        if (x > side - width or y > side - height) return;
+        const t = &a.textures;
+        const place = t.glyph(page) orelse return;
+        const class = t.slots[place.texture].class;
+        const span = @as(usize, row) * (height - 1) + width * tex.texelBytes(class);
+        if (pixels.len < span) return;
+        const bytes = t.gpa.dupe(u8, pixels[0..span]) catch return;
+        const item: tex.Upload = .{
+            .texture = place.texture,
+            .layer = place.layer,
+            .x = x,
+            .y = y,
+            .width = width,
+            .height = height,
+            .row = row,
+            .bytes = bytes,
+        };
+        t.uploads.append(t.gpa, item) catch t.gpa.free(bytes);
+    }
+
+    pub fn glyphDrop(a: *Atlas, page: u32) void {
+        const place = a.textures.glyph(page) orelse return;
+        a.textures.give(place.texture, place.layer);
     }
 
     pub fn sync(a: *Atlas, index: usize) !void {
@@ -207,7 +244,7 @@ pub const Atlas = struct {
             .levels = k.levels,
             .array = true,
         };
-        a.arrays[index] = try Image.create(a.device, shape, targets.formatOf(k.format), usage);
+        a.arrays[index] = try Image.create(a.device, shape, k.format, usage);
         a.held[index] = class;
     }
 
@@ -320,62 +357,4 @@ test "two canvases keep a picture in use while either current build shows it" {
     t.builds[4] += 1;
     t.trim(0);
     try std.testing.expect(t.pictures.get("a") == null);
-}
-
-test "a busy stream keeps its bound layer and cannot publish a newer copy" {
-    const expect = std.testing.expect;
-    const gpa = std.testing.allocator;
-    var device: gpu.Device = undefined;
-    device.handle = null;
-    device.d.vkWaitForFences = &fenced;
-    var target: targets.Target = .{ .device = &device, .width = 8, .height = 8 };
-    target.slots[1] = .{ .pending = true, .fence = @ptrFromInt(4) };
-    var a = Atlas{ .gpa = gpa, .device = &device, .textures = try tex.Textures.init(gpa) };
-    defer a.textures.deinit();
-    const t = &a.textures;
-    var cv: @import("canvas.zig").Canvas = undefined;
-    cv.atlas = &a;
-    cv.target = &target;
-    const opts = surface.SurfaceOptions{ .streaming = true, .double_buffered = true };
-    var bytes = [_]u8{ 4, 2, 0, 255 };
-    const pixels = zui.Pixels{ .width = 1, .height = 1, .format = .rgba8, .bytes = &bytes };
-    try t.storeFullRes("video", pixels, opts, 4096);
-    const idx = t.pictures.get("video").?.texture;
-    try expect(!a.bindStream(0));
-    a.held[idx] = tex.surface_class;
-    a.arrays[idx] = .{ .width = 1, .height = 1, .layers = 2, .levels = 1 };
-    try expect(!a.bindStream(0));
-    a.sent(0);
-    a.arrays[idx].layout = targets.read_layout;
-    bytes[0] = 8;
-    try t.storeFullRes("video", pixels, opts, 4096);
-    try expect(cv.pictureUse("video") != null);
-    try expect(cv.pictureUse("video") != null);
-    try expect(a.pictureInfo("video").?.ready and t.pending());
-    try expect(a.boundStream().?.bytes[0] == 8);
-    const old = a.pictureInfo("video").?.version;
-    for (9..18) |i| {
-        bytes[0] = @intCast(i);
-        try t.storeFullRes("video", pixels, opts, 4096);
-    }
-    const latest = a.pictureInfo("video").?;
-    try expect(!latest.ready and latest.version > old and latest.queued_bytes == 4);
-    try expect(t.uploads.items.len == 2 and t.uploads.items[1].bytes[0] == 17);
-    signaled = 0;
-    try expect(cv.pictureUse("video") == null);
-    try expect(t.pending() and a.boundStream().?.bytes[0] == 8);
-    try expect(t.due("video").? == 1);
-    a.sent(0);
-    try expect(!a.pictureInfo("video").?.ready);
-    try expect(a.bindStream(0));
-    try expect(a.pictureInfo("video").?.ready);
-    t.drop("video");
-    try expect(a.boundStream() == null and !t.pending());
-
-    const owned = try gpa.dupe(u8, &bytes);
-    var moved = pixels;
-    moved.bytes = owned;
-    moved.owner = gpa;
-    try t.storeFullRes("video", moved, opts, 4096);
-    try expect(!a.bindStream(0));
 }

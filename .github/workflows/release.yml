@@ -82,6 +82,7 @@ jobs:
             build.zig.zon \
             build-support \
             src \
+            desktop \
             LICENSE \
             SPEC.md \
             MIGRATION.md \
