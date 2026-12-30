@@ -9,13 +9,14 @@ const model = @import("scene.zig");
 const sheets = @import("sheets.zig");
 const tex = @import("textures.zig");
 const targets = @import("gpu/target.zig");
-const features = @import("features.zig");
+const pipes = @import("gpu/pipelines.zig");
 const Canvas = canvas.Canvas;
 const Image = targets.Image;
 const Layer = canvas.Layer;
 
 const pane_limit = 8;
 const gap = 2;
+const side_step = 256;
 
 const Pane = struct {
     scene: usize,
@@ -50,33 +51,32 @@ pub const Panes = struct {
     }
 };
 
-fn seat(c: *const Canvas, rect: zui.Rect, pad: i32, origin: [2]f32, size: [2]u32) zui.Region {
+fn seat(c: *const Canvas, rect: zui.Rect, pad: i32, size: [2]u32) zui.Region {
     const b = c.deviceBox(rect);
     var ends: [4]i32 = undefined;
-    for (size, origin, 0..) |long, start, i| {
-        const low: i32 = @intFromFloat(start);
-        ends[i] = std.math.clamp(b[i] - pad - low, 0, @as(i32, @intCast(long)));
-        ends[i + 2] = std.math.clamp(b[i + 2] + pad - low, ends[i], @as(i32, @intCast(long)));
+    for (size, 0..) |long, i| {
+        ends[i] = std.math.clamp(b[i] - pad, 0, @as(i32, @intCast(long)));
+        ends[i + 2] = std.math.clamp(b[i + 2] + pad, ends[i], @as(i32, @intCast(long)));
     }
     return .edges(ends);
 }
 
-fn grow(c: *Canvas, layer: *Layer, need: [2]u32, comptime step: u32) !void {
+fn grow(c: *Canvas, layer: *Layer, need: [2]u32) !void {
     const image = &layer.image;
     if (image.width >= need[0] and image.height >= need[1]) return;
     try c.stock(layer, .{
-        .width = std.mem.alignForward(u32, @max(need[0], image.width), step),
-        .height = std.mem.alignForward(u32, @max(need[1], image.height), step),
+        .width = std.mem.alignForward(u32, @max(need[0], image.width), side_step),
+        .height = std.mem.alignForward(u32, @max(need[1], image.height), side_step),
     });
 }
 
-fn part(box: zui.Region, x: i32, y: i32) vk.VkImageCopy {
+fn part(box: zui.Region, row: u32) vk.VkImageCopy {
     const layers = targets.sublayers(0, 0, 1);
     return .{
         .srcSubresource = layers,
         .srcOffset = .{ .x = box.x, .y = box.y, .z = 0 },
         .dstSubresource = layers,
-        .dstOffset = .{ .x = x, .y = y, .z = 0 },
+        .dstOffset = .{ .x = 0, .y = @intCast(row), .z = 0 },
         .extent = .{ .width = @intCast(box.w), .height = @intCast(box.h), .depth = 1 },
     };
 }
@@ -98,8 +98,7 @@ fn before(c: *Canvas, scene: usize, node: u16, rect: zui.Rect) !?[tex.canvas_sce
     for (c.scenes[0 .. scene + 1], 0..) |*s, at| {
         const first = steps.items.len;
         const own = at == scene;
-        const all: u32 = @intCast(s.now.items.items.len);
-        try s.walk(rect, null, if (own) s.now.nodes.items[node].item_first else all, steps);
+        try s.steps(rect, null, steps);
         var last = first;
         const met = for (steps.items[first..]) |step| switch (step) {
             .draw => {
@@ -136,7 +135,7 @@ pub fn lift(c: *Canvas, shown: *zui.Frame) !void {
         const reach = n.backdrop_blur * c.size.scale;
         const size = [2]u32{ t.canvas.width, t.canvas.height };
         const pad: i32 = @intFromFloat(@ceil(reach));
-        const box = seat(c, c.edge(s.clipped(node)).rect, pad, @splat(0), size);
+        const box = seat(c, c.edge(s.clipped(node)).rect, pad, size);
         if (box.area() == 0) continue;
         const high = std.mem.alignForward(u32, @intCast(box.h), 4);
         const long = std.mem.alignForward(u32, @intCast(box.w), 4);
@@ -169,10 +168,10 @@ pub fn lift(c: *Canvas, shown: *zui.Frame) !void {
     };
     if (p.count == 0) return;
     const panes = p.list[0..p.count];
-    try grow(c, &p.copy, tall, 256);
-    try grow(c, &p.soft, wide, 256);
+    try grow(c, &p.copy, tall);
+    try grow(c, &p.soft, wide);
     var parts: [pane_limit]vk.VkImageCopy = undefined;
-    for (panes, parts[0..panes.len]) |*pane, *one| one.* = part(pane.box, 0, @intCast(pane.row));
+    for (panes, parts[0..panes.len]) |*pane, *one| one.* = part(pane.box, pane.row);
     try take(c, &t.canvas, &p.copy.image, parts[0..panes.len]);
     if (c.steps.items.len > first) try overlay(c, panes, tall, shown);
     try t.move(&p.copy.image, targets.read_layout);
@@ -198,7 +197,8 @@ fn overlay(c: *Canvas, panes: []const Pane, size: [2]u32, shown: *zui.Frame) !vo
         };
         t.device.d.vkCmdSetViewport(buffer, 0, 1, &port);
         t.device.d.vkCmdSetScissor(buffer, 0, 1, &cut);
-        for (&c.scenes, pane.prior[0..tex.canvas_scenes], pane.prior[1..], 0..) |*s, from, to, at| {
+        for (pane.prior[0..tex.canvas_scenes], pane.prior[1..], 0..) |from, to, at| {
+            if (from == to) continue;
             const pass: canvas.Pass = .{
                 .buffer = buffer,
                 .scene = at,
@@ -207,10 +207,25 @@ fn overlay(c: *Canvas, panes: []const Pane, size: [2]u32, shown: *zui.Frame) !vo
                 .target = image,
                 .area = cut,
             };
-            try c.play(pass, s, .{ from, to }, shown);
+            try play(c, pass, c.steps.items[from..to], shown);
         }
     }
     t.drawn();
+}
+
+fn play(c: *Canvas, pass: canvas.Pass, steps: []const model.Step, shown: *zui.Frame) !void {
+    try c.program(pass);
+    const d = &c.target.device.d;
+    const base = c.stores[@backingInt(canvas.Record.instances)].base[pass.scene];
+    const layout = c.pipelines.program_layout;
+    const offset = @offsetOf(pipes.Push, "instance_base");
+    for (steps) |step| {
+        const at: u32 = base + step.draw.first;
+        d.vkCmdPushConstants(pass.buffer, layout, pipes.stages, offset, @sizeOf(u32), &at);
+        d.vkCmdDraw(pass.buffer, 6, step.draw.count, 0, 0);
+        shown.instances += step.draw.count;
+        shown.draws += 1;
+    }
 }
 
 fn soften(c: *Canvas, panes: []Pane, size: [2]u32) !void {
@@ -251,45 +266,14 @@ fn soften(c: *Canvas, panes: []Pane, size: [2]u32) !void {
     try t.move(&soft.image, targets.read_layout);
 }
 
-pub fn draw(c: *Canvas, pass: canvas.Pass, s: *const model.Scene, at: u16) !void {
+pub fn draw(c: *Canvas, pass: canvas.Pass, s: *const model.Scene, at: u16) !bool {
+    const pane = c.panes.find(pass.scene, at) orelse return false;
     const n = s.now.nodes.items[at];
-    const t = c.target;
-    const scale = c.size.scale;
     const clip = c.edge(s.clipped(at));
     const tone = [2]f32{ n.tone[0] * n.hue[0], n.tone[1] * n.hue[1] };
     const alpha = n.alpha * n.shade;
-    if (c.panes.find(pass.scene, at)) |pane| {
-        return c.composite(pass, pane.layer, n.backdrop_blur, null, tone, alpha, clip);
-    }
-    const eff: ?glass.Effect = if (n.effect != model.none) s.now.effects.items[n.effect] else null;
-    const blur = if (eff) |e| e.blurReach() else n.backdrop_blur;
-    const pad: i32 = if (eff) |e|
-        e.padPixels(scale)
-    else
-        @intFromFloat(@ceil(n.backdrop_blur * scale));
-    const size = [2]u32{ pass.target.width, pass.target.height };
-    const box = seat(c, clip.rect, pad, pass.origin, size);
-    if (box.area() == 0) return;
-    t.drawn();
-    const layer = &c.backdrop;
-    try grow(c, layer, .{ @intCast(box.w), @intCast(box.h) }, 4);
-    const x: i32 = @intFromFloat(pass.origin[0]);
-    const y: i32 = @intFromFloat(pass.origin[1]);
-    const spot = @Vector(4, i32){ x + box.x, y + box.y, box.w, box.h };
-    layer.box = @as(@Vector(4, f32), @floatFromInt(spot));
-    try take(c, pass.target, &layer.image, &.{part(box, 0, 0)});
-    try t.move(&layer.image, targets.read_layout);
-    if (blur > 0) try c.soften(layer, blur * scale);
-    _ = try t.draw(pass.target, null, pass.area);
-    const e = eff orelse {
-        return c.composite(pass, layer.*, n.backdrop_blur, null, tone, alpha, clip);
-    };
-    if (comptime features.needs_glass_pipeline) {
-        const span: @Vector(2, u32) = layer.span();
-        const corner = [2]f32{ layer.box[0], layer.box[1] };
-        const sides: @Vector(2, f32) = @floatFromInt(span);
-        try glass.composite(c, pass, layer, e, alpha, clip, .{ corner, sides });
-    }
+    try c.composite(pass, pane.layer, n.backdrop_blur, null, tone, alpha, clip);
+    return true;
 }
 
 const Seen = struct {

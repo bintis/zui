@@ -5,7 +5,11 @@ const zui = @import("root.zig");
 const vk = @import("vulkan");
 const gpu = @import("gpu/device.zig");
 const targets = @import("gpu/target.zig");
-const Canvas = @import("canvas.zig").Canvas;
+const model = @import("scene.zig");
+const backdrops = @import("backdrop.zig");
+const canvas = @import("canvas.zig");
+const Canvas = canvas.Canvas;
+const log = std.log.scoped(.zui);
 
 pub fn vulkan(c: *const Canvas) zui.Vulkan {
     const d = c.target.device;
@@ -30,7 +34,20 @@ pub fn show(c: *Canvas, world: ?zui.World) void {
     t.spare = spare;
 }
 
-pub fn under(c: *Canvas, world: zui.World) !void {
+pub fn ground(c: *Canvas, clear: [4]f32, shown: *zui.Frame) !?[4]f32 {
+    if (c.world) |world| try under(c, world);
+    try backdrops.lift(c, shown);
+    return if (c.world == null) clear else null;
+}
+
+pub fn told(layer: *const canvas.Layer, n: *const model.Node) void {
+    if (n.blur <= 0 or layer.want == 0) return;
+    const line = "blur layer {d}: down {d}, {d:.0}x{d:.0} px, tone {d:.2} {d:.2}";
+    const box = layer.box;
+    log.info(line, .{ n.tag, layer.down, box[2], box[3], n.tone[0], n.tone[1] });
+}
+
+fn under(c: *Canvas, world: zui.World) !void {
     const t = c.target;
     const buffer = try t.commands();
     try t.move(&t.canvas, vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);

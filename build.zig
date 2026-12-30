@@ -7,23 +7,29 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const zui = b.addModule("zui", .{ .root_source_file = b.path("src/root.zig") });
     link(b, zui, target, optimize);
+    addDirect(b, zui, target, optimize);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = zui }));
     const minimal = b.createModule(.{ .root_source_file = b.path("src/minimal_check.zig") });
     link(b, minimal, target, optimize);
     const min_exe = b.addExecutable(.{ .name = "zui-minimal-check", .root_module = minimal });
     const min_run = b.addRunArtifact(min_exe);
+    const world_run = b.addRunArtifact(worldTests(b, target, optimize));
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&tests.step);
     test_step.dependOn(&min_run.step);
+    test_step.dependOn(&world_run.step);
     const windows = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
     const gnu = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
     link(b, windows, gnu, optimize);
     const check_windows = b.step("check-windows", "Compile zui for x86_64-windows-gnu");
     check_windows.dependOn(&b.addTest(.{ .root_module = windows }).step);
+    check_windows.dependOn(&worldTests(b, gnu, optimize).step);
     const macos = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
-    link(b, macos, b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }), optimize);
+    const arm = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+    link(b, macos, arm, optimize);
     const check_macos = b.step("check-macos", "Compile zui for aarch64-macos");
     check_macos.dependOn(&b.addTest(.{ .root_module = macos }).step);
+    check_macos.dependOn(&worldTests(b, arm, optimize).step);
     const mobile = [_]struct { []const u8, []const u8, []const u8 }{
         .{ "check-ios", "aarch64-ios", "ZUI_IOS_LIBC" },
         .{ "check-ios-simulator", "aarch64-ios-simulator", "ZUI_IOS_SIMULATOR_LIBC" },
@@ -49,6 +55,38 @@ pub fn build(b: *std.Build) void {
     check.dependOn(check_macos);
 }
 
+fn worldTests(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+) *std.Build.Step.Compile {
+    const module = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
+    link(b, module, target, optimize);
+    addDirect(b, module, target, optimize);
+    module.addImport("zui", module);
+    return b.addTest(.{
+        .name = "zui-world-check",
+        .root_module = module,
+        .test_runner = .{ .path = b.path("src/world_check.zig"), .mode = .simple },
+    });
+}
+
+fn addDirect(
+    b: *std.Build,
+    zui: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+) void {
+    if (target.result.os.tag != .windows) return;
+    const direct = b.addTranslateC(.{
+        .root_source_file = b.path("src/gpu/direct/direct.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    zui.addImport("direct", direct.createModule());
+}
+
 fn link(
     b: *std.Build,
     zui: *std.Build.Module,
@@ -67,15 +105,6 @@ fn link(
     const env = &b.graph.environ_map;
     if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
     zui.addImport("vulkan", vulkan.createModule());
-    if (target.result.os.tag == .windows) {
-        const direct = b.addTranslateC(.{
-            .root_source_file = b.path("src/gpu/direct/direct.h"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        });
-        zui.addImport("direct", direct.createModule());
-    }
     const desktop_linux = target.result.os.tag == .linux and !target.result.abi.isAndroid();
     if (desktop_linux) return zui.linkSystemLibrary("freetype", .{});
     const root = env.get("ZUI_FREETYPE") orelse return;

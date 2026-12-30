@@ -9,7 +9,9 @@ const Graphics = @import("../root.zig").Graphics;
 const nt = std.os.windows.ntdll;
 
 const windows = builtin.os.tag == .windows;
-const table = if (windows) @import("direct/table.zig") else struct {};
+const switches = @import("../features.zig").active;
+const direct = windows and switches.direct;
+const table = if (direct) @import("direct/table.zig") else struct {};
 pub const apple = builtin.os.tag == .macos or builtin.os.tag == .ios;
 pub const android = builtin.abi.isAndroid();
 pub const wayland = !(windows or apple or android);
@@ -59,7 +61,8 @@ pub const Library = if (windows) struct {
 } else std.DynLib;
 pub const forget = driver.forget;
 
-pub const Loader = if (windows) union(enum) {
+pub const Kind = if (switches.direct) Graphics else void;
+pub const Loader = if (direct) union(enum) {
     library: Library,
     direct,
 
@@ -81,17 +84,18 @@ pub const Loader = if (windows) union(enum) {
     }
 } else Library;
 
-pub fn openLoader(graphics: Graphics) !Loader {
-    if (windows) switch (graphics) {
+pub fn openLoader(kind: Kind) !Loader {
+    if (comptime direct) switch (kind) {
         .automatic, .vulkan => {},
         .d3d12, .d3d11 => {
-            table.kind = if (graphics == .d3d12) .d3d12 else .d3d11;
+            table.kind = if (kind == .d3d12) .d3d12 else .d3d11;
             return .direct;
         },
     };
     inline for (loaders) |name| {
         if (Library.open(name)) |library| {
-            return if (windows) .{ .library = library } else library;
+            if (comptime direct) return .{ .library = library };
+            return library;
         } else |_| {}
     }
     return error.FileNotFound;

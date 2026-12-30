@@ -10,6 +10,7 @@ const Device = gpu.Device;
 const check = gpu.check;
 const allocator = std.heap.c_allocator;
 const log = std.log.scoped(.zui);
+const fragment_file = if (features.active.world) ".frag.world.spv" else ".frag.spv";
 
 pub const stores = 5;
 pub const arrays = 64;
@@ -268,7 +269,7 @@ pub const Pipelines = struct {
         const d = &device.d;
         const vertex = try self.module(vert ++ ".vert.spv");
         defer d.vkDestroyShaderModule(device.handle, vertex, null);
-        const shading = try self.module(frag ++ ".frag.spv");
+        const shading = try self.module(frag ++ fragment_file);
         defer d.vkDestroyShaderModule(device.handle, shading, null);
         const stage_type = vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         const shaders = [_]vk.VkPipelineShaderStageCreateInfo{

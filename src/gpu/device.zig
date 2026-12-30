@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const vk = @import("vulkan");
 const zui = @import("../root.zig");
+const switches = @import("../features.zig").active;
 const system = @import("window_system.zig");
 const Pipelines = @import("pipelines.zig").Pipelines;
 const pipeline_cache = @import("pipeline_cache.zig");
@@ -159,6 +160,7 @@ pub const Trace = struct {
     pub var taken: std.atomic.Value(u64) = .init(0);
 };
 
+const windows_world = switches.world and builtin.os.tag == .windows;
 const Scope = vk.VkSystemAllocationScope;
 const narrow = @alignOf(std.c.max_align_t);
 const host_calls: vk.VkAllocationCallbacks = .{
@@ -228,7 +230,7 @@ pub const Device = struct {
     memory: vk.VkPhysicalDeviceMemoryProperties,
     present_regions: bool,
     compressed: bool,
-    indirect: bool,
+    indirect: if (switches.world) bool else void,
     import_dmabuf: bool = false,
     import_win32: bool = false,
     import_metal: bool = false,
@@ -255,16 +257,15 @@ pub const Device = struct {
         }
         const device = try std.heap.c_allocator.create(Device);
         errdefer std.heap.c_allocator.destroy(device);
-        if (builtin.os.tag == .windows) Cycles.start = Cycles.pair();
-        const order = graphicsOrder(zui.graphics);
-        for (order, 1..) |graphics, tried| {
-            device.start(graphics, display) catch |failure| {
-                if (tried == order.len) return failure;
-                log.warn("graphics {t} do not run: {t}", .{ graphics, failure });
-                continue;
+        if (comptime windows_world) Cycles.start = Cycles.pair();
+        if (comptime switches.direct) try device.openFirst(display) else {
+            const narrowed = system.choose();
+            open(device, {}, display) catch |failure| {
+                if (!narrowed) return failure;
+                log.warn("device open with the chosen driver failed: {t}", .{failure});
+                system.forget();
+                try open(device, {}, display);
             };
-            runs = graphics;
-            break;
         }
         device.users = 1;
         shared = device;
@@ -275,13 +276,26 @@ pub const Device = struct {
         self.users -= 1;
         if (self.users != 0) return;
         shared = null;
-        runs = .automatic;
+        if (comptime switches.direct) runs = .automatic;
         _ = self.d.vkDeviceWaitIdle(self.handle);
         if (self.pipelines) |pipelines| pipelines.destroy();
         self.d.vkDestroyDevice(self.handle, self.host);
         self.i.vkDestroyInstance(self.instance, self.host);
         self.library.close();
         std.heap.c_allocator.destroy(self);
+    }
+
+    fn openFirst(self: *Device, display: *system.Connection) !void {
+        const order = graphicsOrder(zui.graphics);
+        for (order, 1..) |graphics, tried| {
+            self.start(graphics, display) catch |failure| {
+                if (tried == order.len) return failure;
+                log.warn("graphics {t} do not run: {t}", .{ graphics, failure });
+                continue;
+            };
+            runs = graphics;
+            return;
+        }
     }
 
     fn start(self: *Device, graphics: zui.Graphics, display: *system.Connection) !void {
@@ -294,8 +308,8 @@ pub const Device = struct {
         };
     }
 
-    fn open(self: *Device, graphics: zui.Graphics, display: *system.Connection) !void {
-        var library = try system.openLoader(graphics);
+    fn open(self: *Device, kind: system.Kind, display: *system.Connection) !void {
+        var library = try system.openLoader(kind);
         errdefer library.close();
         const get = library.lookup(Pfn("GetInstanceProcAddr"), "vkGetInstanceProcAddr") orelse
             return missing("vkGetInstanceProcAddr");
@@ -346,7 +360,7 @@ pub const Device = struct {
         var count: u32 = found.len;
         const listed = i.vkEnumeratePhysicalDevices(instance, &count, &found);
         if (listed != vk.VK_SUCCESS and listed != vk.VK_INCOMPLETE) try check(listed);
-        if (builtin.os.tag == .windows) {
+        if (comptime windows_world) {
             std.sort.insertion(vk.VkPhysicalDevice, found[0..count], &i, strongerFirst);
         }
         var chosen: ?vk.VkPhysicalDevice = null;
@@ -482,7 +496,9 @@ pub const Device = struct {
             .memory = undefined,
             .present_regions = regions,
             .compressed = offered.textureCompressionBC != 0,
-            .indirect = offered.multiDrawIndirect & offered.drawIndirectFirstInstance != 0,
+            .indirect = if (comptime switches.world)
+                offered.multiDrawIndirect & offered.drawIndirectFirstInstance != 0
+            else {},
             .import_dmabuf = can_dmabuf,
             .import_win32 = can_win32,
             .import_metal = can_metal,
@@ -555,7 +571,9 @@ pub const Device = struct {
         const from_ns = clock();
         try check(self.d.vkAllocateMemory(self.handle, &info, null, &memory));
         const took_us = (clock() - from_ns) / std.time.ns_per_us;
-        if (Trace.on) _ = Trace.taken.fetchAdd(needs.size, .monotonic);
+        if (comptime switches.world) {
+            if (Trace.on) _ = Trace.taken.fetchAdd(needs.size, .monotonic);
+        }
         const line = "gpu memory of {d} KiB taken at {d} ns in {d} us";
         log.info(line, .{ needs.size >> 10, from_ns, took_us });
         return memory;
@@ -609,7 +627,7 @@ const Cycles = struct {
 };
 
 pub fn cpuNs() u64 {
-    if (builtin.os.tag == .windows) return Cycles.now();
+    if (comptime windows_world) return Cycles.now();
     const io = std.Io.Threaded.global_single_threaded.io();
     return @intCast(std.Io.Clock.cpu_thread.now(io).nanoseconds);
 }
@@ -708,8 +726,11 @@ fn createDevice(
 ) !vk.VkDevice {
     const features = vk.VkPhysicalDeviceFeatures{
         .textureCompressionBC = offered.textureCompressionBC,
-        .multiDrawIndirect = offered.multiDrawIndirect,
-        .drawIndirectFirstInstance = offered.drawIndirectFirstInstance,
+        .multiDrawIndirect = if (comptime switches.world) offered.multiDrawIndirect else 0,
+        .drawIndirectFirstInstance = if (comptime switches.world)
+            offered.drawIndirectFirstInstance
+        else
+            0,
     };
     const priority: f32 = 1;
     const queue_info = vk.VkDeviceQueueCreateInfo{

@@ -4,6 +4,7 @@ const std = @import("std");
 const vk = @import("vulkan");
 const zui = @import("root.zig");
 const model = @import("scene.zig");
+const features = @import("features.zig");
 const canvas = @import("canvas.zig");
 const targets = @import("gpu/target.zig");
 const pipes = @import("gpu/pipelines.zig");
@@ -470,10 +471,15 @@ fn growRecords(c: *Canvas) !void {
 pub fn freeStores(c: *Canvas) void {
     for (c.glass.frosts.items) |layer| c.drop(layer);
     c.glass.frosts.clearRetainingCapacity();
-    const panes = &c.panes;
-    for ([_]*canvas.Layer{ &c.backdrop, &c.glass.lens, &panes.copy, &panes.soft }) |layer| {
+    for ([2]*canvas.Layer{ &c.backdrop, &c.glass.lens }) |layer| {
         c.drop(layer.*);
         layer.* = .{};
+    }
+    if (comptime features.active.world) {
+        for ([2]*canvas.Layer{ &c.panes.copy, &c.panes.soft }) |layer| {
+            c.drop(layer.*);
+            layer.* = .{};
+        }
     }
     if (c.glass.buffer.handle != null) c.target.retire(.{ .buffer = c.glass.buffer });
     c.glass.buffer = .{};
