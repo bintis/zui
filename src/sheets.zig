@@ -158,7 +158,7 @@ fn open(c: *Canvas, size: [2]u32, count: u32) !void {
         .{ .width = size[0] * cells, .height = size[1] },
     };
     var images: [2]Image = undefined;
-    try t.stock(&shapes, canvas.layer_usage, pool_limit, &images);
+    try t.pool.stock(t.device, &shapes, canvas.layer_usage, pool_limit, &images);
     sheet.tall = images[0];
     sheet.wide = images[1];
     for (&sheet.sets, images) |*set, image| set.* = try c.pipelines.textureSet(image.view);
@@ -253,7 +253,7 @@ pub fn furnish(c: *Canvas) !void {
     if (wants.len == 0) return;
     const images = try c.gpa.alloc(Image, wants.len);
     defer c.gpa.free(images);
-    try t.stock(wants.items(.shape), canvas.layer_usage, targets.part_limit, images);
+    try t.pool.stock(t.device, wants.items(.shape), canvas.layer_usage, targets.part_limit, images);
     var kept: usize = 0;
     errdefer for (images[kept..]) |image| t.destroy(.{ .image = image });
     for (images, wants.items(.layer), wants.items(.soft)) |image, index, soft| {

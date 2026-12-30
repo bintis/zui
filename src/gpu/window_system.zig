@@ -10,7 +10,14 @@ const Graphics = @import("../root.zig").Graphics;
 
 const windows = builtin.os.tag == .windows;
 const switches = @import("../features.zig").active;
-const direct = windows and switches.direct;
+pub const desktop = @hasDecl(vk, "ZUI_DESKTOP");
+const only: ?Graphics = if (@hasDecl(vk, "ZUI_D3D12"))
+    .d3d12
+else if (@hasDecl(vk, "ZUI_D3D11"))
+    .d3d11
+else
+    null;
+pub const direct = windows and (switches.direct or only != null);
 const table = if (direct) @import("direct/table.zig") else struct {};
 const sets = [_]type{ gpu.InstanceCalls, gpu.DeviceCalls, Calls };
 pub const apple = builtin.os.tag == .macos or builtin.os.tag == .ios;
@@ -67,13 +74,16 @@ pub const Loader = if (direct) union(enum) {
 } else Library;
 
 pub fn openLoader(kind: Kind) !Loader {
-    if (comptime direct) switch (kind) {
-        .automatic, .vulkan => {},
-        .d3d12, .d3d11 => {
-            table.kind = if (kind == .d3d12) .d3d12 else .d3d11;
-            return .direct;
-        },
-    };
+    if (comptime direct) {
+        const wanted: Graphics = if (only) |fixed| fixed else kind;
+        switch (wanted) {
+            .automatic, .vulkan => {},
+            .d3d12, .d3d11 => {
+                table.kind = if (wanted == .d3d12) .d3d12 else .d3d11;
+                return .direct;
+            },
+        }
+    }
     inline for (loaders) |name| {
         if (Library.open(name)) |library| {
             if (comptime direct) return .{ .library = library };

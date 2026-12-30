@@ -8,7 +8,8 @@ const switches = @import("../features.zig").active;
 const system = @import("window_system.zig");
 const Pipelines = @import("pipelines.zig").Pipelines;
 const pipeline_cache = @import("pipeline_cache.zig");
-const clock = @import("target.zig").clock;
+const clock = @import("memory.zig").clock;
+const desktop = system.desktop;
 
 pub const color_format: vk.VkFormat =
     if (system.android) vk.VK_FORMAT_R8G8B8A8_UNORM else vk.VK_FORMAT_B8G8R8A8_UNORM;
@@ -53,6 +54,7 @@ pub const ExportCalls = struct {
     vkGetImageSubresourceLayout: Pfn("GetImageSubresourceLayout"),
 };
 const maintenance1 = "VK_KHR_swapchain_maintenance1";
+const maintenance_ext = "VK_EXT_swapchain_maintenance1";
 const exports = [_][:0]const u8{
     "VK_EXT_image_drm_format_modifier",
     "VK_EXT_external_memory_dma_buf",
@@ -248,11 +250,36 @@ pub const Device = struct {
     users: u32 = 0,
     host: ?*const vk.VkAllocationCallbacks = null,
     cache_key: pipeline_cache.Key = .{},
+    generation: if (desktop) u64 else void = if (desktop) 0 else {},
 
     var shared: ?*Device = null;
+    var failed: ?*Device = null;
+    var generation_id: u64 = 0;
+
+    pub fn lost(self: *const Device) bool {
+        return failed == self;
+    }
+
+    fn track(result: vk.VkResult) void {
+        if (result != vk.VK_ERROR_DEVICE_LOST) return;
+        const device = shared orelse return;
+        device.invalidate();
+    }
+
+    pub fn invalidate(device: *Device) void {
+        if (device != shared or device.lost()) return;
+        failed = device;
+        device.renew();
+    }
+
+    fn renew(device: *Device) void {
+        generation_id +%= 1;
+        device.generation = generation_id;
+    }
 
     pub fn acquire(display: *system.Connection) !*Device {
         if (shared) |device| {
+            if (comptime desktop) if (device.lost()) return error.DeviceLost;
             device.users += 1;
             return device;
         }
@@ -269,6 +296,7 @@ pub const Device = struct {
             };
         }
         device.users = 1;
+        if (comptime desktop) device.renew();
         shared = device;
         return device;
     }
@@ -278,6 +306,7 @@ pub const Device = struct {
         if (self.users != 0) return;
         shared = null;
         if (comptime switches.direct) runs = .automatic;
+        if (comptime desktop) failed = null;
         _ = self.d.vkDeviceWaitIdle(self.handle);
         if (self.pipelines) |pipelines| pipelines.destroy();
         self.d.vkDestroyDevice(self.handle, self.host);
@@ -328,15 +357,22 @@ pub const Device = struct {
         var instance_names: [8][*c]const u8 = undefined;
         var instance_count = system.instance_extensions.len - @intFromBool(!enumerated);
         @memcpy(instance_names[0..instance_count], system.instance_extensions[0..instance_count]);
-        const counts = [2][:0]const u8{
-            "VK_KHR_get_surface_capabilities2",
-            "VK_KHR_surface_maintenance1",
+        const query_name = "VK_KHR_get_surface_capabilities2";
+        const khr_name = "VK_KHR_surface_maintenance1";
+        const ext_name = "VK_EXT_surface_maintenance1";
+        const surface_khr = has(offer, query_name) and has(offer, khr_name);
+        const surface_ext = desktop and has(offer, query_name) and has(offer, ext_name);
+        const surface_names = [_]struct { bool, [*c]const u8 }{
+            .{ surface_khr or surface_ext, query_name },
+            .{ surface_khr, khr_name },
+            .{ surface_ext, ext_name },
         };
-        const surface_maintained = has(offer, counts[0]) and has(offer, counts[1]);
-        if (surface_maintained) for (counts) |name| {
+        for (surface_names) |entry| {
+            const offered, const name = entry;
+            if (!offered) continue;
             instance_names[instance_count] = name;
             instance_count += 1;
-        };
+        }
         const application = vk.VkApplicationInfo{
             .sType = vk.VK_STRUCTURE_TYPE_APPLICATION_INFO,
             .pApplicationName = "zui",
@@ -397,7 +433,13 @@ pub const Device = struct {
 
         const known = available[0..available_count];
         const regions = presentRegions(known, system.android);
-        const swapchain_maintained = surface_maintained and has(known, maintenance1);
+        const capabilities_call = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
+        const swapchain_khr = surface_khr and has(known, maintenance1);
+        const swapchain_ext = surface_ext and has(known, maintenance_ext);
+        const features_call = get(instance, "vkGetPhysicalDeviceFeatures2");
+        const swapchain_listed = swapchain_khr or swapchain_ext;
+        const swapchain_maintained = swapchain_listed and (!desktop or
+            (capabilities_call != null and presentFences(physical, features_call)));
         const exportable = for (exports) |name| {
             if (!has(known, name)) break false;
         } else true;
@@ -414,12 +456,14 @@ pub const Device = struct {
             "VK_KHR_incremental_present",
             "VK_KHR_portability_subset",
             "VK_EXT_calibrated_timestamps",
-            maintenance1,
         };
         for (optional) |name| {
             if (!has(known, name)) continue;
-            if (!swapchain_maintained and std.mem.eql(u8, name, maintenance1)) continue;
             extensions[extension_count] = name;
+            extension_count += 1;
+        }
+        if (swapchain_maintained) {
+            extensions[extension_count] = if (swapchain_khr) maintenance1 else maintenance_ext;
             extension_count += 1;
         }
         if (exportable) {
@@ -459,7 +503,6 @@ pub const Device = struct {
         }
         var offered: vk.VkPhysicalDeviceFeatures = undefined;
         i.vkGetPhysicalDeviceFeatures(physical, &offered);
-        const capabilities_call = get(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
         const handle = try createDevice(
             &i,
             physical,
@@ -575,7 +618,10 @@ pub const Device = struct {
         };
         var memory: vk.VkDeviceMemory = null;
         const from_ns = clock();
-        try check(self.d.vkAllocateMemory(self.handle, &info, null, &memory));
+        const result = self.d.vkAllocateMemory(self.handle, &info, null, &memory);
+        const busy = desktop and (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT);
+        if (busy) return error.Busy;
+        try check(result);
         const took_us = (clock() - from_ns) / std.time.ns_per_us;
         if (comptime switches.world) {
             if (Trace.on) _ = Trace.taken.fetchAdd(needs.size, .monotonic);
@@ -640,11 +686,13 @@ pub fn cpuNs() u64 {
 
 pub fn check(result: vk.VkResult) !void {
     if (result == vk.VK_SUCCESS) return;
+    if (comptime desktop) Device.track(result);
     log.warn("vulkan call failed: VkResult {d}", .{result});
     return error.VulkanFailed;
 }
 
 pub fn failedOnce(comptime step: []const u8, failure: anytype) bool {
+    if (comptime desktop and @TypeOf(failure) == vk.VkResult) Device.track(failure);
     const Seen = struct {
         var kinds: [8]@TypeOf(failure) = undefined;
         var count: usize = 0;
@@ -661,6 +709,7 @@ pub fn failedOnce(comptime step: []const u8, failure: anytype) bool {
 
 pub fn checked(comptime call: []const u8, result: vk.VkResult) !void {
     if (result == vk.VK_SUCCESS) return;
+    if (comptime desktop) Device.track(result);
     const Last = struct {
         var seen: vk.VkResult = vk.VK_SUCCESS;
     };
@@ -718,6 +767,19 @@ fn deviceCall(lookup: DeviceLookup, name: [:0]const u8) vk.PFN_vkVoidFunction {
         return lookup.get(lookup.handle, call.ptr);
     }
     return lookup.get(lookup.handle, name.ptr);
+}
+
+fn presentFences(physical: vk.VkPhysicalDevice, supports: vk.PFN_vkVoidFunction) bool {
+    const read: Pfn("GetPhysicalDeviceFeatures2") = @ptrCast(supports orelse return false);
+    var maintained = vk.VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR{
+        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+    };
+    var info = vk.VkPhysicalDeviceFeatures2{
+        .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &maintained,
+    };
+    read(physical, &info);
+    return maintained.swapchainMaintenance1 != 0;
 }
 
 fn createDevice(

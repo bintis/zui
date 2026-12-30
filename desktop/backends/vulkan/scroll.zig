@@ -4,7 +4,7 @@ const vk = @import("vulkan");
 const zui = @import("../../root.zig");
 const canvas = @import("../../canvas.zig");
 const targets = @import("../../gpu/target.zig");
-const gpu = @import("../../gpu/device.zig");
+const gpu = @import("zui_core").device;
 const Canvas = canvas.Canvas;
 const Image = targets.Image;
 

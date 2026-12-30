@@ -6,11 +6,13 @@ const gpu = @import("device.zig");
 const features = @import("../features.zig");
 const glass_mod = @import("../glass.zig");
 const pipeline_cache = @import("pipeline_cache.zig");
+const system = @import("window_system.zig");
 const Device = gpu.Device;
 const check = gpu.check;
 const allocator = std.heap.c_allocator;
 const log = std.log.scoped(.zui);
-const fragment_file = if (features.dithered) ".frag.world.spv" else ".frag.spv";
+const dithered = features.dithered or system.direct;
+const fragment_file = if (dithered) ".frag.world.spv" else ".frag.spv";
 
 pub const stores = 5;
 pub const arrays = 64;
@@ -26,6 +28,19 @@ const sampled = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 const fragment = vk.VK_SHADER_STAGE_FRAGMENT_BIT;
 const Binding = vk.VkDescriptorSetLayoutBinding;
 const SetLayout = vk.VkDescriptorSetLayout;
+const Set = vk.VkDescriptorSet;
+pub const Kind = enum { main, texture, glass };
+
+const Returned = struct {
+    sets: [32]Set = undefined,
+    count: u8 = 0,
+
+    fn take(self: *Returned) ?Set {
+        if (self.count == 0) return null;
+        self.count -= 1;
+        return self.sets[self.count];
+    }
+};
 
 pub const Push = extern struct {
     view: [2]f32,
@@ -60,6 +75,7 @@ pub const Pipelines = struct {
     glass_pipelines: [2]vk.VkPipeline = .{ null, null },
     sampler: vk.VkSampler = null,
     pool: vk.VkDescriptorPool = null,
+    ready: if (system.desktop) [3]Returned else void = if (system.desktop) @splat(.{}) else {},
     cache: vk.VkPipelineCache = null,
     cache_saved: usize = 0,
     cache_grew: bool = false,
@@ -356,15 +372,29 @@ pub const Pipelines = struct {
         return result;
     }
 
-    fn allocate(self: *Pipelines, set_layout: vk.VkDescriptorSetLayout) !vk.VkDescriptorSet {
+    pub fn allocate(self: *Pipelines, kind: Kind) !Set {
+        if (comptime system.desktop) {
+            if (self.ready[@backingInt(kind)].take()) |set| return set;
+        }
+        const set_layout = switch (kind) {
+            .main => self.main_layout,
+            .texture => self.texture_layout,
+            .glass => self.glass_set_layout,
+        };
         const info = vk.VkDescriptorSetAllocateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = self.pool,
             .descriptorSetCount = 1,
             .pSetLayouts = &set_layout,
         };
-        var set: vk.VkDescriptorSet = null;
-        try check(self.device.d.vkAllocateDescriptorSets(self.device.handle, &info, &set));
+        var set: Set = null;
+        const call = self.device.d.vkAllocateDescriptorSets;
+        const handle = self.device.handle;
+        const result = call(handle, &info, &set);
+        const full = result == vk.VK_ERROR_OUT_OF_POOL_MEMORY or
+            result == vk.VK_ERROR_FRAGMENTED_POOL;
+        const again = system.desktop and full and try self.flush();
+        try check(if (again) call(handle, &info, &set) else result);
         return set;
     }
 
@@ -373,7 +403,7 @@ pub const Pipelines = struct {
         buffers: [stores]vk.VkBuffer,
         views: [arrays]vk.VkImageView,
     ) !vk.VkDescriptorSet {
-        const set = try self.allocate(self.main_layout);
+        const set = try self.allocate(.main);
         var buffer_infos: [stores]vk.VkDescriptorBufferInfo = undefined;
         var writes: [stores + 1]vk.VkWriteDescriptorSet = undefined;
         for (&buffer_infos, writes[0..stores], buffers, 0..) |*info, *write, buffer, index| {
@@ -402,7 +432,7 @@ pub const Pipelines = struct {
     }
 
     pub fn textureSet(self: *Pipelines, view: vk.VkImageView) !vk.VkDescriptorSet {
-        const set = try self.allocate(self.texture_layout);
+        const set = try self.allocate(.texture);
         const info = self.imageInfo(view);
         const write = vk.VkWriteDescriptorSet{
             .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -422,7 +452,7 @@ pub const Pipelines = struct {
         blur_view: vk.VkImageView,
         params_buffer: vk.VkBuffer,
     ) !vk.VkDescriptorSet {
-        const set = try self.allocate(self.glass_set_layout);
+        const set = try self.allocate(.glass);
         const sharp = self.imageInfo(sharp_view);
         const blur = self.imageInfo(blur_view);
         const buf = vk.VkDescriptorBufferInfo{
@@ -468,7 +498,84 @@ pub const Pipelines = struct {
         };
     }
 
+    fn flush(self: *Pipelines) !bool {
+        const d = self.device;
+        var freed = false;
+        for (&self.ready) |*held| {
+            if (held.count == 0) continue;
+            try check(d.d.vkFreeDescriptorSets(d.handle, self.pool, held.count, &held.sets));
+            held.count = 0;
+            freed = true;
+        }
+        return freed;
+    }
+
+    pub fn recycle(self: *Pipelines, kind: Kind, set: Set) void {
+        const held = &self.ready[@backingInt(kind)];
+        if (held.count == held.sets.len) {
+            return self.free(set);
+        }
+        held.sets[held.count] = set;
+        held.count += 1;
+    }
+
     pub fn free(self: *Pipelines, set: vk.VkDescriptorSet) void {
         _ = self.device.d.vkFreeDescriptorSets(self.device.handle, self.pool, 1, &set);
     }
 };
+
+test "recycle retired descriptors by layout before giving idle capacity to another layout" {
+    if (comptime !system.desktop) return error.SkipZigTest;
+    const Driver = struct {
+        var made: usize = 0;
+        var freed: u32 = 0;
+        var pressure: bool = false;
+        fn take(
+            _: vk.VkDevice,
+            info: [*c]const vk.VkDescriptorSetAllocateInfo,
+            out: [*c]Set,
+        ) callconv(.c) vk.VkResult {
+            if (pressure and freed == 0) return vk.VK_ERROR_OUT_OF_POOL_MEMORY;
+            made += 1;
+            out[0] = @ptrFromInt(@intFromPtr(info.*.pSetLayouts[0]) + 16 * made);
+            return vk.VK_SUCCESS;
+        }
+
+        fn give(
+            _: vk.VkDevice,
+            _: vk.VkDescriptorPool,
+            n: u32,
+            _: [*c]const Set,
+        ) callconv(.c) vk.VkResult {
+            freed += n;
+            return vk.VK_SUCCESS;
+        }
+    };
+    var device: Device = undefined;
+    device.d.vkAllocateDescriptorSets = Driver.take;
+    device.d.vkFreeDescriptorSets = Driver.give;
+    var p = Pipelines{
+        .device = &device,
+        .texture_layout = @ptrFromInt(1024),
+        .glass_set_layout = @ptrFromInt(2048),
+        .main_layout = @ptrFromInt(3072),
+    };
+    var held: [4]Set = @splat(null);
+    var kinds: [4]Kind = undefined;
+    for (0..4096) |i| {
+        const lane = i % 4;
+        if (held[lane] != null) p.recycle(kinds[lane], held[lane]);
+        const glass = i % 7 == 0 or i % 7 == 5;
+        const kind: Kind = if (glass) .glass else .texture;
+        const set = try p.allocate(kind);
+        try std.testing.expect((@intFromPtr(set) > 2048) == glass);
+        for (held, 0..) |other, j| if (j != lane) try std.testing.expect(set != other);
+        held[lane] = set;
+        kinds[lane] = kind;
+    }
+    try std.testing.expect(Driver.made <= 8 and Driver.freed == 0);
+    Driver.pressure = true;
+    const main = try p.allocate(.main);
+    try std.testing.expect(@intFromPtr(main) > 3072);
+    try std.testing.expect(Driver.freed > 0);
+}

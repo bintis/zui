@@ -110,7 +110,7 @@ pub const Atlas = struct {
     }
 
     pub fn importExternal(a: *Atlas, key: []const u8, desc: surface.ExternalTexture) !void {
-        var img = try importer.importImage(a.device, desc);
+        var img = try importer.importImage(a.device, desc, null);
         errdefer img.destroy(a.device);
         const idx = try a.textures.attachExternal(key, desc.width, desc.height) orelse
             return error.Unavailable;

@@ -83,7 +83,7 @@ pub fn record(c: *Canvas, shown: zui.Frame) void {
 
 test "only a configured chain or an export slot reports a presentation mode" {
     const t = std.testing;
-    var d: @import("../../gpu/device.zig").Device = undefined;
+    var d: @import("zui_core").device.Device = undefined;
     var target = Target{ .device = &d, .width = 8, .height = 8 };
     target.mailbox = true;
     try t.expectEqual(zui.Presentation.unavailable, presentation(&target));
@@ -95,7 +95,7 @@ test "only a configured chain or an export slot reports a presentation mode" {
     target.stale = true;
     try t.expectEqual(zui.Presentation.unavailable, presentation(&target));
     target.swapchain = null;
-    var out: [1]@import("../../gpu/export.zig").Buffer = undefined;
+    var out: [1]@import("zui_core").exporting.Buffer = undefined;
     target.exports = &out;
     try t.expectEqual(zui.Presentation.dma_buf, presentation(&target));
     target.session.detached = true;

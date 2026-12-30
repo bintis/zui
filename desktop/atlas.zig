@@ -5,11 +5,11 @@ const log = std.log.scoped(.zui);
 const zui = @import("root.zig");
 const vk = @import("vulkan");
 const tex = @import("textures.zig");
-const gpu = @import("gpu/device.zig");
+const gpu = @import("zui_core").device;
 const targets = @import("gpu/target.zig");
-const pipes = @import("gpu/pipelines.zig");
+const pipes = @import("zui_core").pipelines;
 const surface = @import("zui_core").surface;
-const importer = @import("gpu/import.zig");
+const importer = @import("zui_core").importing;
 const Allocator = std.mem.Allocator;
 const Image = targets.Image;
 

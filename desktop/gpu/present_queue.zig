@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const vk = @import("vulkan");
-const gpu = @import("device.zig");
+const gpu = @import("zui_core").device;
 const targets = @import("target.zig");
 const Device = gpu.Device;
 const allocator = std.heap.c_allocator;

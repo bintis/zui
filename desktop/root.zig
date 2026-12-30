@@ -48,7 +48,7 @@ pub const Buffer = base.Buffer;
 pub const Memory = base.Memory;
 pub const Tap = base.Tap;
 pub const Error = base.Error;
-pub const DxgiKeys = struct { acquire: u64, release: u64 };
+pub const DxgiKeys = core.surface.DxgiKeys;
 
 pub const surface = core.surface;
 pub const glass_mod = @import("glass.zig");

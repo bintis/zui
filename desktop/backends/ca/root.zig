@@ -12,7 +12,7 @@ pub const Target = types.Target;
 pub const Device = resources.Device;
 pub const Image = resources.Image;
 pub const Stage = resources.Stage;
-pub const HostHeap = @import("zui_core").HostHeap;
+pub const HostHeap = @import("zui_core").device.HostHeap;
 pub const pipeline_cache = @import("zui_core").pipeline_cache;
 
 pub const Driver = struct {

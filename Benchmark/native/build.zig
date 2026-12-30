@@ -5,7 +5,6 @@ const Build = std.Build;
 const addHeader = @import("zui").addHeader;
 const desktop = @import("zui").desktop;
 const Features = enum { all, minimal, no_glass, no_wave, no_surfaces, no_external };
-const shaders = [_][]const u8{ "zui.vert", "filter.vert", "zui.frag", "filter.frag", "glass.frag" };
 
 pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});
@@ -76,21 +75,16 @@ pub fn build(b: *Build) void {
     app.addOptions("options", options);
     if (!native or os != .macos) {
         const headers = env.get("ZUI_VULKAN_INCLUDE");
+        const layered = native and os == .windows;
+        const kind = if (twelve) "d3d12" else if (layered) "d3d11" else "vulkan";
         const types = addHeader(b, .{
-            .file = path(b, root, "desktop/gpu/vulkan.h"),
+            .file = path(b, root, b.fmt("desktop/gpu/{s}.h", .{kind})),
             .target = target,
             .optimize = mode,
             .include = if (headers) |dir| &.{.{ .cwd_relative = dir }} else &.{},
         });
         for ([_]*Build.Module{ zui, core }) |module| module.addImport("vulkan", types);
         if (witness or gpu) app.addImport("vulkan", types);
-        const layered = native and os == .windows;
-        for (shaders) |shader| {
-            const dithers = layered and std.mem.endsWith(u8, shader, ".frag");
-            const name = b.fmt("{s}{s}.spv", .{ shader, if (dithers) ".world" else "" });
-            const file = path(b, root, b.fmt("src/shaders/{s}", .{name}));
-            zui.addAnonymousImport(name, .{ .root_source_file = file });
-        }
         const header = path(b, root, "src/gpu/direct/direct.h");
         if (layered) desktop.addDirect(b, core, header, target, mode);
     } else {

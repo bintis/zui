@@ -524,7 +524,7 @@ pub const Canvas = struct {
         }
         for (c.layers.items) |layer| m.layers += layer.held();
         for (c.sheets.items) |sheet| m.layers += sheet.spare();
-        for (t.blocks.items) |block| m.layers += block.spare();
+        m.layers += t.pool.spare();
         m.layers += c.backdrop.held() + c.glass.held();
         if (comptime world_on) m.layers += c.panes.held();
         m.records += c.glass.buffer.footprint;

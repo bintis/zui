@@ -1400,8 +1400,8 @@ pub const Refit = struct {
 
     fn close(b: *Bed) void {
         for (&b.target.slots) |*slot| slot.retired.deinit(std.heap.c_allocator);
-        for (b.target.blocks.items) |*block| block.parts.deinit(std.heap.c_allocator);
-        b.target.blocks.deinit(std.heap.c_allocator);
+        for (b.target.pool.blocks.items) |*block| block.parts.deinit(std.heap.c_allocator);
+        b.target.pool.blocks.deinit(std.heap.c_allocator);
         b.c.layers.deinit(b.c.gpa);
         for (b.c.sheets.items) |sheet| b.c.gpa.destroy(sheet);
         b.c.sheets.deinit(b.c.gpa);
@@ -1508,22 +1508,22 @@ test "new layer images share one block and a free part is used before a new bloc
     const small: targets.Shape = .{ .width = 40, .height = 20 };
     var first: [4]Image = undefined;
     const limit = targets.part_limit;
-    try t.stock(&.{ small, small, small, small }, 0, limit, &first);
+    try t.pool.stock(t.device, &.{ small, small, small, small }, 0, limit, &first);
     try std.testing.expectEqual(1, Refit.grants);
     for (first, [_]u64{ 0, 3200, 6400, 9600 }) |image, at| {
         try std.testing.expectEqual(at, image.part.?);
     }
     t.destroy(.{ .image = first[1] });
-    try std.testing.expectEqual(3200, t.blocks.items[0].spare());
+    try std.testing.expectEqual(3200, t.pool.blocks.items[0].spare());
     var next: [1]Image = undefined;
-    try t.stock(&.{small}, 0, limit, &next);
+    try t.pool.stock(t.device, &.{small}, 0, limit, &next);
     try std.testing.expectEqual(1, Refit.grants);
     try std.testing.expectEqual(3200, next[0].part.?);
     for ([_]Image{ first[0], next[0], first[2], first[3] }) |image| t.destroy(.{ .image = image });
-    try std.testing.expectEqual(0, t.blocks.items.len);
-    try t.stock(&.{.{ .width = 512, .height = 256 }}, 0, limit, &next);
+    try std.testing.expectEqual(0, t.pool.blocks.items.len);
+    try t.pool.stock(t.device, &.{.{ .width = 512, .height = 256 }}, 0, limit, &next);
     try std.testing.expectEqual(2, Refit.grants);
-    try std.testing.expect(next[0].part == null and t.blocks.items.len == 0);
+    try std.testing.expect(next[0].part == null and t.pool.blocks.items.len == 0);
     t.destroy(.{ .image = next[0] });
 }
 
