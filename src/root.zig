@@ -285,12 +285,6 @@ test {
         _ = @import("gpu/ahead.zig");
     }
     if (comptime features.active.direct) {
-        _ = @import("gpu/direct/formats.zig");
-        _ = @import("gpu/direct/programs.zig");
-        _ = @import("gpu/direct/record.zig");
-        _ = @import("gpu/direct/d3d12_state.zig");
-        _ = @import("gpu/direct/d3d12_plan.zig");
-        _ = @import("gpu/direct/d3d11_feed.zig");
-        if (builtin.os.tag == .windows) _ = @import("gpu/direct/d3d11_gpu.zig");
+        _ = @import("gpu/direct/table.zig");
     }
 }

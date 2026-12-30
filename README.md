@@ -83,7 +83,7 @@ pub const zui_features: zui.Features = .{ .world = true, .direct = true };
 ```
 
 - `world`: a 3D world under the interface (`Canvas.showWorld`, `Canvas.vulkan`).
-- `direct`: Direct3D 12 and Direct3D 11 on Windows. It needs `world`. A program that adds `src/root.zig` by hand must also give the import `direct` for Windows, translated from `src/gpu/direct/direct.h`.
+- `direct`: Direct3D 12 and Direct3D 11 on Windows. It does not need `world`. A program that adds `src/root.zig` by hand must also give the import `direct` for Windows, translated from `src/gpu/direct/direct.h`.
 
 ## Related Projects
 

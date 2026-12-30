@@ -45,7 +45,3 @@ pub fn release(object: anytype) void {
     const held = if (optional) (object orelse return) else object;
     _ = held.lpVtbl.*.Release.?(held);
 }
-
-pub fn guid(a: u32, b: u16, c: u16, d: [8]u8) direct.GUID {
-    return .{ .Data1 = a, .Data2 = b, .Data3 = c, .Data4 = d };
-}

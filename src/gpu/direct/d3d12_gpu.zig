@@ -9,13 +9,16 @@ const com = @import("d3d12_com.zig");
 const memory = @import("d3d12_memory.zig");
 const pipelines = @import("d3d12_pipeline.zig");
 const state = @import("d3d12_state.zig");
-const system = @import("../window_system.zig");
+const screens = @import("screen.zig");
+const shares = @import("share.zig");
+const Library = @import("library.zig").Library;
 const Turn = @import("d3d12_turn.zig").Turn;
 
 const d = com.d;
 const log = std.log.scoped(.direct);
 const Allocator = std.mem.Allocator;
 const Room = memory.Room;
+const Share = shares.Share;
 const Place = d.D3D12_CPU_DESCRIPTOR_HANDLE;
 const Serialize = @typeInfo(d.PFN_D3D12_SERIALIZE_ROOT_SIGNATURE).optional.child;
 const MakeDevice = @typeInfo(d.PFN_D3D12_CREATE_DEVICE).optional.child;
@@ -31,10 +34,6 @@ const forever = std.math.maxInt(u64);
 const endless = 0xffffffff;
 const debug_factory = 1;
 const plain_mapping = 0x1688;
-const render_target_output = 0x20;
-const present_tearing = 0x200;
-const keep_window = 1 | 2;
-const waitable = d.DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 const clear_messages = [_]d.D3D12_MESSAGE_ID{ 820, 821 };
 
 pub const Host = struct { room: Room = .{} };
@@ -42,7 +41,6 @@ pub const Buffer = struct { room: Room = .{} };
 pub const Image = struct { resource: ?*d.ID3D12Resource = null, parts: state.Parts = .{} };
 pub const View = struct { target: ?u32 = null, depths: [2]?u32 = @splat(null) };
 pub const Sampler = struct { id: u16 = 0 };
-pub const PipelineLayout = struct {};
 pub const Pipeline = pipelines.Made;
 
 pub const Set = struct {
@@ -74,8 +72,8 @@ const Card = struct { device: *d.ID3D12Device, facts: port.Limits };
 
 pub const Gpu = struct {
     gpa: Allocator,
-    base: system.Library,
-    dxgi: system.Library,
+    base: Library,
+    dxgi: Library,
     factory: *d.IDXGIFactory4,
     device: *d.ID3D12Device,
     queue: *d.ID3D12CommandQueue,
@@ -107,9 +105,9 @@ pub const Gpu = struct {
             log.err("the pack of the back end is not read: {t}", .{failure});
             return error.Unsupported;
         };
-        var base = system.Library.open("d3d12.dll") catch return missing("d3d12.dll");
+        var base = Library.open("d3d12.dll") catch return missing("d3d12.dll");
         errdefer base.close();
-        var dxgi = system.Library.open("dxgi.dll") catch return missing("dxgi.dll");
+        var dxgi = Library.open("dxgi.dll") catch return missing("dxgi.dll");
         errdefer dxgi.close();
         const make_device = base.lookup(MakeDevice, "D3D12CreateDevice") orelse
             return missing("D3D12CreateDevice");
@@ -319,6 +317,30 @@ pub const Gpu = struct {
         image.twelve = .{ .resource = try com.got(d.ID3D12Resource, what, result, found) };
     }
 
+    pub fn receive(g: *Gpu, image: *port.Image, share: Share) port.ShareFailure!void {
+        if (!share.nt or share.keys != null) return error.BadHandle;
+        const id = com.idOf(d.ID3D12Resource);
+        var found: ?*anyopaque = null;
+        const result = g.device.lpVtbl.*.OpenSharedHandle.?(g.device, share.handle, id, &found);
+        const opened = com.got(d.ID3D12Resource, "OpenSharedHandle", result, found);
+        const resource = opened catch |failure| return shares.refusal(failure);
+        var desc: d.D3D12_RESOURCE_DESC = .{};
+        _ = resource.lpVtbl.*.GetDesc.?(resource, &desc);
+        const flat = desc.Dimension == d.D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        const same = flat and shares.fits(image, .{ .format = desc.Format, .shape = .{
+            .width = @intCast(desc.Width),
+            .height = desc.Height,
+            .levels = desc.MipLevels,
+            .layers = desc.DepthOrArraySize,
+            .samples = desc.SampleDesc.Count,
+        } });
+        if (!same) {
+            com.give(resource);
+            return error.BadHandle;
+        }
+        image.twelve = .{ .resource = resource };
+    }
+
     pub fn dropImage(g: *Gpu, image: *port.Image) void {
         com.drop(image.twelve.resource);
         image.twelve.parts.drop(g.gpa);
@@ -339,10 +361,6 @@ pub const Gpu = struct {
     }
 
     pub fn dropSampler(_: *Gpu, _: *port.Sampler) void {}
-
-    pub fn makeLayout(_: *Gpu, _: *port.PipelineLayout) port.Failure!void {}
-
-    pub fn dropLayout(_: *Gpu, _: *port.PipelineLayout) void {}
 
     pub fn makePipeline(
         g: *Gpu,
@@ -507,36 +525,8 @@ pub const Gpu = struct {
 
     pub fn makeChain(g: *Gpu, chain: *port.Chain) port.Failure!void {
         const own = &chain.twelve;
-        const form = formats.of(chain.images[0].format) orelse return error.Unsupported;
-        const desc: d.DXGI_SWAP_CHAIN_DESC1 = .{
-            .Width = chain.width,
-            .Height = chain.height,
-            .Format = form.view,
-            .SampleDesc = .{ .Count = 1 },
-            .BufferUsage = render_target_output,
-            .BufferCount = chain.count,
-            .Scaling = d.DXGI_SCALING_NONE,
-            .SwapEffect = d.DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            .AlphaMode = d.DXGI_ALPHA_MODE_IGNORE,
-            .Flags = g.chainFlags(),
-        };
-        const factory = g.factory;
-        const window = com.windowOf(chain.window);
-        var plain: [*c]d.IDXGISwapChain1 = null;
-        const made = factory.lpVtbl.*.CreateSwapChainForHwnd.?(
-            factory,
-            @ptrCast(g.queue),
-            window,
-            &desc,
-            null,
-            null,
-            &plain,
-        );
-        try com.check("CreateSwapChainForHwnd", made);
-        const first: *d.IDXGISwapChain1 = plain;
-        defer com.give(first);
-        _ = factory.lpVtbl.*.MakeWindowAssociation.?(factory, window, keep_window);
-        const link = com.query(d.IDXGISwapChain3, first) orelse return missing("IDXGISwapChain3");
+        const queue: *d.IUnknown = @ptrCast(g.queue);
+        const link = try screens.make(g.factory, queue, chain, chain.count, g.tearing);
         const calls = link.lpVtbl;
         const latency = calls.*.SetMaximumFrameLatency.?(link, @max(1, chain.count - 1));
         com.check("SetMaximumFrameLatency", latency) catch {};
@@ -547,17 +537,8 @@ pub const Gpu = struct {
 
     pub fn resizeChain(g: *Gpu, chain: *port.Chain) port.Failure!void {
         const link = chain.twelve.chain orelse return error.Unsupported;
-        const form = formats.of(chain.images[0].format) orelse return error.Unsupported;
         g.leaveBuffers(chain);
-        const resized = link.lpVtbl.*.ResizeBuffers.?(
-            link,
-            chain.count,
-            chain.width,
-            chain.height,
-            form.view,
-            g.chainFlags(),
-        );
-        try com.check("ResizeBuffers", resized);
+        try screens.resize(link, chain, chain.count, g.tearing);
         try takeBuffers(chain);
     }
 
@@ -568,11 +549,6 @@ pub const Gpu = struct {
         if (own.gate) |gate| _ = d.CloseHandle(gate);
         com.drop(own.chain);
         own.* = .{};
-    }
-
-    fn chainFlags(g: *const Gpu) d.UINT {
-        const tearing = d.DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
-        return if (g.tearing) waitable | tearing else waitable;
     }
 
     fn takeBuffers(chain: *port.Chain) port.Failure!void {
@@ -606,9 +582,7 @@ pub const Gpu = struct {
     pub fn show(g: *Gpu, chain: *port.Chain) port.Shown {
         const own = &chain.twelve;
         const link = own.chain orelse return .lost;
-        const torn = !chain.paced and g.tearing;
-        const flags: d.UINT = if (torn) present_tearing else 0;
-        const result = link.lpVtbl.*.Present.?(link, @intFromBool(chain.paced), flags);
+        const result = screens.present(link, chain.mode, g.tearing);
         own.ready = result < 0;
         com.check("Present", result) catch |failure| {
             g.tell();
@@ -868,7 +842,7 @@ fn missing(comptime what: []const u8) port.Failure {
     return error.Unsupported;
 }
 
-fn turnDebugOn(base: *system.Library) bool {
+fn turnDebugOn(base: *Library) bool {
     const get = base.lookup(GetDebug, "D3D12GetDebugInterface") orelse return false;
     var found: ?*anyopaque = null;
     const result = get(com.idOf(d.ID3D12Debug), &found);

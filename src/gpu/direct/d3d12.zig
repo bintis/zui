@@ -9,7 +9,6 @@ const own = if (builtin.os.tag == .windows) @import("d3d12_gpu.zig") else struct
     pub const View = struct {};
     pub const Sampler = struct {};
     pub const Set = struct {};
-    pub const PipelineLayout = struct {};
     pub const Pipeline = struct {};
     pub const Stamps = struct {};
     pub const Chain = struct {};
@@ -22,7 +21,6 @@ pub const Image = own.Image;
 pub const View = own.View;
 pub const Sampler = own.Sampler;
 pub const Set = own.Set;
-pub const PipelineLayout = own.PipelineLayout;
 pub const Pipeline = own.Pipeline;
 pub const Stamps = own.Stamps;
 pub const Chain = own.Chain;

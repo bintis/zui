@@ -9,6 +9,7 @@ const memory = @import("d3d12_memory.zig");
 const pipelines = @import("d3d12_pipeline.zig");
 const state = @import("d3d12_state.zig");
 const gpus = @import("d3d12_gpu.zig");
+const Cut = @import("d3d11_feed.zig").Cut;
 
 const d = com.d;
 const Gpu = gpus.Gpu;
@@ -166,6 +167,7 @@ pub const Turn = struct {
     }
 
     fn move(t: *Turn, image: *port.Image, span: Span, want: u32) void {
+        if (image.shared) return;
         const parts = &image.twelve.parts;
         if (!parts.split and state.holds(parts.whole, want)) return;
         if (image.chain != null and want != state.rest) t.show(image);
@@ -509,22 +511,11 @@ pub const Turn = struct {
         const tool = g.tools.take(g, false, to.format) catch return;
         const sampler = g.blitSampler(given.linear) orelse return;
         const size = sizeOf(from, source.mipLevel);
-        const wide: f32 = @floatFromInt(size.width);
-        const high: f32 = @floatFromInt(size.height);
-        const corners = region.srcOffsets;
-        const words: Blit = .{ .source = .{
-            real(corners[0].x) / wide,
-            real(corners[0].y) / high,
-            real(corners[1].x - corners[0].x) / wide,
-            real(corners[1].y - corners[0].y) / high,
-        } };
-        const spots = region.dstOffsets;
+        const cut: Cut = .of(region, .{ size.width, size.height });
+        const words: Blit = .{ .source = cut.source };
         const box: vk.VkRect2D = .{
-            .offset = .{ .x = spots[0].x, .y = spots[0].y },
-            .extent = .{
-                .width = @intCast(spots[1].x - spots[0].x),
-                .height = @intCast(spots[1].y - spots[0].y),
-            },
+            .offset = .{ .x = cut.spot[0], .y = cut.spot[1] },
+            .extent = .{ .width = @intCast(cut.spot[2]), .height = @intCast(cut.spot[3]) },
         };
         for (0..goal.layerCount) |n| {
             const layer: u32 = @intCast(n);
@@ -838,10 +829,6 @@ const Part = struct {
 
 fn whole(place: i32) u32 {
     return @intCast(place);
-}
-
-fn real(value: i32) f32 {
-    return @floatFromInt(value);
 }
 
 fn addressOf(bound: *const Bound, param: *const pipelines.Param) u64 {

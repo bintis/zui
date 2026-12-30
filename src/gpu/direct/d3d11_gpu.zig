@@ -10,66 +10,46 @@ const com = @import("d3d11_com.zig");
 const feeds = @import("d3d11_feed.zig");
 const runs = @import("d3d11_run.zig");
 const states = @import("d3d11_state.zig");
-const Library = @import("../window_system.zig").Library;
-const windowOf = @import("d3d12_com.zig").windowOf;
+const screens = @import("screen.zig");
+const shares = @import("share.zig");
+const base = @import("d3d12_com.zig");
+const Library = @import("library.zig").Library;
+const isDynamic = @import("d3d12_plan.zig").isDynamic;
+const Share = shares.Share;
 
 const Allocator = std.mem.Allocator;
 const Failure = port.Failure;
-const windows = std.os.windows;
-const nt = windows.ntdll;
 const log = std.log.scoped(.direct);
 const forever = std.math.maxInt(u64);
-const buffers_least = 2;
 const latency = 2;
 const name_most = 128;
 const wait_timeout = 258;
-const present_tearing = 0x200;
-const waitable: direct.UINT = direct.DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-const tearing: direct.UINT = direct.DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
-const factory_id = com.guid(
-    0xc1b6694f,
-    0xff09,
-    0x44a9,
-    .{ 0xb0, 0x3c, 0x77, 0x90, 0x0a, 0x0a, 0x1d, 0x17 },
-);
-const adapter_id = com.guid(
-    0x29038f61,
-    0x3839,
-    0x4626,
-    .{ 0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05 },
-);
-const device_id = com.guid(
+const device_id = base.guid(
     0x8ffde202,
     0xa0e7,
     0x45df,
     .{ 0x9e, 0x01, 0xe8, 0x37, 0x80, 0x1b, 0x5e, 0xa0 },
 );
-const context_id = com.guid(
+const context_id = base.guid(
     0x917600da,
     0xf58c,
     0x4c33,
     .{ 0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24 },
 );
-const fence_id = com.guid(
+const fence_id = base.guid(
     0xaffde9d1,
     0x1df7,
     0x4bb7,
     .{ 0x8a, 0x34, 0x0f, 0x46, 0x25, 0x1d, 0xab, 0x80 },
 );
-const swap_id = com.guid(
-    0x94d99bdb,
-    0xf1f8,
-    0x4ab0,
-    .{ 0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1 },
-);
-const texture_id = com.guid(
+const texture_id = base.guid(
     0x6f15aaf2,
     0xd208,
     0x4e89,
     .{ 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c },
 );
-const messages_id = com.guid(
+const messages_id = base.guid(
     0x6543dbb6,
     0x1b48,
     0x42f5,
@@ -119,7 +99,6 @@ pub const View = struct {
 
 pub const Sampler = struct { state: ?*direct.ID3D11SamplerState = null };
 pub const Set = struct {};
-pub const PipelineLayout = struct {};
 
 pub const Link = struct {
     stage: port.Stage,
@@ -164,18 +143,6 @@ pub const Chain = struct {
     turn: u32 = 0,
 };
 
-const Lock = struct {
-    word: windows.SRWLOCK = .{},
-
-    fn enter(l: *Lock) void {
-        nt.RtlAcquireSRWLockExclusive(&l.word);
-    }
-
-    fn leave(l: *Lock) void {
-        nt.RtlReleaseSRWLockExclusive(&l.word);
-    }
-};
-
 const Card = struct {
     device: com.Device,
     context: com.Context,
@@ -201,8 +168,6 @@ pub const Gpu = struct {
     event: direct.HANDLE,
     about: port.Limits,
     tears: bool,
-    lock: Lock = .{},
-    forge: Lock = .{},
     shaders: std.AutoHashMapUnmanaged(usize, *direct.IUnknown) = .empty,
     run: runs.Run,
     sent: u64 = 0,
@@ -218,7 +183,7 @@ pub const Gpu = struct {
         const make_factory = dxgi.lookup(MakeFactory, "CreateDXGIFactory2") orelse
             return com.refuse("no CreateDXGIFactory2");
         var factory: ?*direct.IDXGIFactory6 = null;
-        const listed = make_factory(0, &factory_id, @ptrCast(&factory));
+        const listed = make_factory(0, base.idOf(direct.IDXGIFactory6), @ptrCast(&factory));
         try com.check("CreateDXGIFactory2", listed);
         errdefer com.release(factory);
         const card = try choose(factory.?, make_device);
@@ -431,11 +396,7 @@ pub const Gpu = struct {
     }
 
     pub fn dropBuffer(g: *Gpu, buffer: *port.Buffer) void {
-        if (buffer.host != null) {
-            g.lock.enter();
-            defer g.lock.leave();
-            g.run.reads.forget(buffer);
-        }
+        if (buffer.host != null) g.run.reads.forget(buffer);
         const own = &buffer.eleven;
         own.dropRaws();
         own.raws.deinit(g.gpa);
@@ -475,13 +436,47 @@ pub const Gpu = struct {
     }
 
     pub fn dropImage(g: *Gpu, image: *port.Image) void {
-        {
-            g.lock.enter();
-            defer g.lock.leave();
-            g.run.leave(image);
-        }
+        g.run.leave(image);
         com.release(image.eleven.texture);
         image.eleven = .{};
+    }
+
+    pub fn receive(g: *Gpu, image: *port.Image, share: Share) port.ShareFailure!void {
+        const d = g.device;
+        const v = d.lpVtbl;
+        var found: ?*anyopaque = null;
+        const opened = if (share.nt)
+            v.*.OpenSharedResource1.?(d, share.handle, &texture_id, &found)
+        else
+            v.*.OpenSharedResource.?(d, share.handle, &texture_id, &found);
+        com.check("OpenSharedResource", opened) catch |failure| return shares.refusal(failure);
+        const source: *direct.ID3D11Texture2D = @ptrCast(@alignCast(found.?));
+        defer com.release(source);
+        var desc: direct.D3D11_TEXTURE2D_DESC = .{};
+        source.lpVtbl.*.GetDesc.?(source, &desc);
+        const same = shares.fits(image, .{ .format = desc.Format, .shape = .{
+            .width = desc.Width,
+            .height = desc.Height,
+            .levels = desc.MipLevels,
+            .layers = desc.ArraySize,
+            .samples = desc.SampleDesc.Count,
+        } });
+        const mutex = base.query(direct.IDXGIKeyedMutex, source);
+        defer com.release(mutex);
+        if (!same or (share.keys != null and mutex == null)) return error.BadHandle;
+        try g.makeImage(image);
+        errdefer g.dropImage(image);
+        const keys: [2]u64 = share.keys orelse .{ 0, 0 };
+        if (mutex) |one| {
+            const taken: u32 = @bitCast(one.lpVtbl.*.AcquireSync.?(one, keys[0], 0));
+            if (taken == wait_timeout) return error.Busy;
+            if (taken != 0) return error.BadHandle;
+        }
+        const c = g.context;
+        c.lpVtbl.*.CopyResource.?(c, @ptrCast(image.eleven.texture), @ptrCast(source));
+        const given = if (mutex) |one| one.lpVtbl.*.ReleaseSync.?(one, keys[1]) else 0;
+        c.lpVtbl.*.Flush.?(c);
+        try com.check("ReleaseSync", given);
     }
 
     pub fn makeView(g: *Gpu, view: *port.View) Failure!void {
@@ -549,10 +544,6 @@ pub const Gpu = struct {
         sampler.eleven = .{};
     }
 
-    pub fn makeLayout(_: *Gpu, _: *port.PipelineLayout) Failure!void {}
-
-    pub fn dropLayout(_: *Gpu, _: *port.PipelineLayout) void {}
-
     pub fn dropSet(_: *Gpu, _: *port.Set) void {}
 
     pub fn makePipeline(
@@ -602,8 +593,6 @@ pub const Gpu = struct {
     }
 
     fn shader(g: *Gpu, comptime stage: port.Stage, code: []const u8) Failure!*direct.IUnknown {
-        g.forge.enter();
-        defer g.forge.leave();
         const key = @intFromPtr(code.ptr);
         if (g.shaders.get(key)) |known| return known;
         try g.shaders.ensureUnusedCapacity(g.gpa, 1);
@@ -636,19 +625,13 @@ pub const Gpu = struct {
     }
 
     pub fn dropStamps(g: *Gpu, stamps: *port.Stamps) void {
-        {
-            g.lock.enter();
-            defer g.lock.leave();
-            g.run.unmark(stamps);
-        }
+        g.run.unmark(stamps);
         for (stamps.eleven.marks) |*mark| com.release(mark.query);
         g.gpa.free(stamps.eleven.marks);
         stamps.eleven = .{};
     }
 
     pub fn readStamps(g: *Gpu, stamps: *port.Stamps, first: u32, out: []u64) bool {
-        g.lock.enter();
-        defer g.lock.leave();
         const marks = stamps.eleven.marks[first..][0..out.len];
         for (marks) |*mark| if (!mark.ready) return false;
         for (out, marks) |*ns, *mark| ns.* = mark.ns;
@@ -656,13 +639,10 @@ pub const Gpu = struct {
     }
 
     pub fn submit(g: *Gpu, lists: []const *port.Commands) Failure!u64 {
-        g.lock.enter();
-        defer g.lock.leave();
         _ = try g.reap();
         const ticket = g.sent + 1;
         const played = g.run.submit(lists, ticket);
         g.tell();
-        try played;
         const c = g.context;
         const signaled = c.lpVtbl.*.Signal.?(c, g.fence, ticket);
         com.check("Signal", signaled) catch |failure| {
@@ -671,11 +651,12 @@ pub const Gpu = struct {
         };
         c.lpVtbl.*.Flush.?(c);
         g.sent = ticket;
+        try played;
         return ticket;
     }
 
     pub fn reached(g: *Gpu, ticket: u64, timeout_ns: u64) Failure!bool {
-        if (try g.look() >= ticket) return true;
+        if (try g.reap() >= ticket) return true;
         if (timeout_ns == 0) return false;
         const patience = feeds.milliseconds(timeout_ns);
         const f = g.fence;
@@ -683,22 +664,14 @@ pub const Gpu = struct {
             const asked = f.lpVtbl.*.SetEventOnCompletion.?(f, ticket, g.event);
             try com.check("SetEventOnCompletion", asked);
             const late = direct.WaitForSingleObject(g.event, patience) != 0;
-            if (try g.look() >= ticket) return true;
+            if (try g.reap() >= ticket) return true;
             if (late) return false;
         }
     }
 
     pub fn idle(g: *Gpu) void {
         _ = g.reached(g.sent, forever) catch false;
-        g.lock.enter();
-        defer g.lock.leave();
         g.run.rest();
-    }
-
-    fn look(g: *Gpu) Failure!u64 {
-        g.lock.enter();
-        defer g.lock.leave();
-        return g.reap();
     }
 
     fn reap(g: *Gpu) Failure!u64 {
@@ -735,37 +708,11 @@ pub const Gpu = struct {
     }
 
     pub fn makeChain(g: *Gpu, chain: *port.Chain) Failure!void {
-        const window = windowOf(chain.window);
-        const form = formats.of(chain.images[0].format) orelse
-            return com.refuse("the format of a swapchain is unknown");
-        const desc: direct.DXGI_SWAP_CHAIN_DESC1 = .{
-            .Width = chain.width,
-            .Height = chain.height,
-            .Format = form.view,
-            .SampleDesc = .{ .Count = 1 },
-            .BufferUsage = direct.DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            .BufferCount = @max(chain.count, buffers_least),
-            .Scaling = direct.DXGI_SCALING_NONE,
-            .SwapEffect = direct.DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            .AlphaMode = direct.DXGI_ALPHA_MODE_IGNORE,
-            .Flags = g.swapFlags(),
-        };
-        const f = g.factory;
-        const v = f.lpVtbl;
-        var plain: ?*direct.IDXGISwapChain1 = null;
-        const create = v.*.CreateSwapChainForHwnd.?;
         const device: *direct.IUnknown = @ptrCast(g.device);
-        const made = create(f, device, window, &desc, null, null, @ptrCast(&plain));
-        try com.check("CreateSwapChainForHwnd", made);
-        defer com.release(plain);
-        var own: Chain = .{};
+        const factory: *direct.IDXGIFactory4 = @ptrCast(g.factory);
+        const swap = try screens.make(factory, device, chain, buffersOf(chain), g.tears);
+        var own: Chain = .{ .swap = swap };
         errdefer com.release(own.swap);
-        const p = plain.?;
-        const asked = p.lpVtbl.*.QueryInterface.?(p, &swap_id, @ptrCast(&own.swap));
-        try com.check("QueryInterface of IDXGISwapChain3", asked);
-        const keys = direct.DXGI_MWA_NO_ALT_ENTER | direct.DXGI_MWA_NO_WINDOW_CHANGES;
-        _ = v.*.MakeWindowAssociation.?(f, window, keys);
-        const swap = own.swap.?;
         const eased = swap.lpVtbl.*.SetMaximumFrameLatency.?(swap, latency);
         try com.check("SetMaximumFrameLatency", eased);
         own.ready = swap.lpVtbl.*.GetFrameLatencyWaitableObject.?(swap);
@@ -776,19 +723,9 @@ pub const Gpu = struct {
 
     pub fn resizeChain(g: *Gpu, chain: *port.Chain) Failure!void {
         const own = &chain.eleven;
-        const form = formats.of(chain.images[0].format) orelse
-            return com.refuse("the format of a swapchain is unknown");
         g.bare(own);
         const swap = own.swap orelse return com.refuse("a resize of a closed swapchain");
-        const resized = swap.lpVtbl.*.ResizeBuffers.?(
-            swap,
-            @max(chain.count, buffers_least),
-            chain.width,
-            chain.height,
-            form.view,
-            g.swapFlags(),
-        );
-        try com.check("ResizeBuffers", resized);
+        try screens.resize(swap, chain, buffersOf(chain), g.tears);
         try g.back(own);
     }
 
@@ -798,13 +735,7 @@ pub const Gpu = struct {
         com.release(own.swap);
         if (own.ready != null) _ = direct.CloseHandle(own.ready);
         own.* = .{};
-        g.lock.enter();
-        defer g.lock.leave();
         g.run.rest();
-    }
-
-    fn swapFlags(g: *const Gpu) direct.UINT {
-        return if (g.tears) waitable | tearing else waitable;
     }
 
     fn back(g: *Gpu, own: *Chain) Failure!void {
@@ -826,14 +757,12 @@ pub const Gpu = struct {
         com.release(own.back);
         own.color = null;
         own.back = null;
-        g.lock.enter();
-        defer g.lock.leave();
         g.run.rest();
     }
 
     pub fn next(_: *Gpu, chain: *port.Chain) ?u32 {
         const own = &chain.eleven;
-        if (chain.paced and !own.taken) {
+        if (chain.mode == .fifo and !own.taken) {
             const waits = direct.WaitForSingleObject(own.ready, 0) == wait_timeout;
             if (waits) return null;
             own.taken = true;
@@ -842,13 +771,9 @@ pub const Gpu = struct {
     }
 
     pub fn show(g: *Gpu, chain: *port.Chain) port.Shown {
-        g.lock.enter();
-        defer g.lock.leave();
         const own = &chain.eleven;
         const swap = own.swap orelse return .lost;
-        const torn = !chain.paced and g.tears;
-        const flags: direct.UINT = if (torn) present_tearing else 0;
-        const shown = swap.lpVtbl.*.Present.?(swap, @intFromBool(chain.paced), flags);
+        const shown = screens.present(swap, chain.mode, g.tears);
         g.run.bound.aimed = false;
         com.check("Present", shown) catch |failure| {
             if (failure != error.DeviceLost) return .resized;
@@ -857,15 +782,13 @@ pub const Gpu = struct {
         };
         own.turn +%= 1;
         own.taken = false;
-        var room: direct.RECT = .{};
-        const window = windowOf(chain.window);
-        if (direct.GetClientRect(window, &room) == 0) return .fine;
-        const wide: u32 = @intCast(room.right - room.left);
-        const high: u32 = @intCast(room.bottom - room.top);
-        const same = wide == chain.width and high == chain.height;
-        return if (same or wide == 0 or high == 0) .fine else .resized;
+        return .fine;
     }
 };
+
+fn buffersOf(chain: *const port.Chain) u32 {
+    return chain.count - @intFromBool(chain.kept);
+}
 
 fn choose(factory: *direct.IDXGIFactory6, make: MakeDevice) Failure!Card {
     const debug = std.c.getenv("ZUI_DIRECT_DEBUG") != null;
@@ -875,7 +798,8 @@ fn choose(factory: *direct.IDXGIFactory6, make: MakeDevice) Failure!Card {
     while (true) : (index += 1) {
         var adapter: ?*direct.IDXGIAdapter1 = null;
         const list = v.*.EnumAdapterByGpuPreference.?;
-        const found = list(factory, index, fastest, &adapter_id, @ptrCast(&adapter));
+        const id = base.idOf(direct.IDXGIAdapter1);
+        const found = list(factory, index, fastest, id, @ptrCast(&adapter));
         if (found < 0) return com.refuse("no adapter has Direct3D 11.4 on feature level 11_0");
         const one = adapter orelse continue;
         defer com.release(one);
@@ -984,13 +908,7 @@ fn tearsIn(factory: *direct.IDXGIFactory6) bool {
 }
 
 fn codeOf(program: *const port.Program, variant: u32) []const u8 {
-    const at = if (variant < program.variants.len) variant else 0;
-    return program.variants[at];
-}
-
-pub fn isDynamic(kind: vk.VkDescriptorType) bool {
-    return kind == vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC or
-        kind == vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+    return program.variants[if (program.variants.len > 1) variant else 0];
 }
 
 pub fn isUniform(kind: vk.VkDescriptorType) bool {

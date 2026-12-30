@@ -10,6 +10,7 @@ const com = @import("d3d11_com.zig");
 const feeds = @import("d3d11_feed.zig");
 const states = @import("d3d11_state.zig");
 const Reads = @import("d3d11_read.zig").Reads;
+const isDynamic = @import("d3d12_plan.zig").isDynamic;
 
 const Allocator = std.mem.Allocator;
 const Failure = port.Failure;
@@ -276,7 +277,7 @@ pub const Run = struct {
         var turn: usize = 0;
         for (set.layout.slots) |slot| {
             const given = slot orelse continue;
-            const moves = eleven.isDynamic(given.kind);
+            const moves = isDynamic(given.kind);
             for (set.held[given.first..][0..given.count]) |held| {
                 const offset = if (moves) hold.offsets[turn] else 0;
                 turn += @intFromBool(moves);
@@ -949,7 +950,10 @@ pub const Run = struct {
         for (own.raws.items) |*one| {
             if (one.first == first and one.count == count) return one.view;
         }
-        if (own.raws.items.len == raws_most) own.dropRaws();
+        if (own.raws.items.len == raws_most) {
+            r.settle();
+            own.dropRaws();
+        }
         own.raws.ensureUnusedCapacity(r.gpa, 1) catch return null;
         const desc: direct.D3D11_SHADER_RESOURCE_VIEW_DESC = .{
             .Format = direct.DXGI_FORMAT_R32_TYPELESS,

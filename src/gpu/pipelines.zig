@@ -10,7 +10,7 @@ const Device = gpu.Device;
 const check = gpu.check;
 const allocator = std.heap.c_allocator;
 const log = std.log.scoped(.zui);
-const fragment_file = if (features.active.world) ".frag.world.spv" else ".frag.spv";
+const fragment_file = if (features.dithered) ".frag.world.spv" else ".frag.spv";
 
 pub const stores = 5;
 pub const arrays = 64;

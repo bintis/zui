@@ -108,7 +108,8 @@ fn before(c: *Canvas, scene: usize, node: u16, rect: zui.Rect) !?[tex.canvas_sce
             .layer => return null,
             .backdrop => |index| {
                 if (own and index == node) break true;
-                if (s.now.nodes.items[index].effect != model.none) return null;
+                const below = &s.now.nodes.items[index];
+                if (below.effect != model.none or tinted(below)) return null;
             },
         } else !own;
         if (!met) return null;
@@ -116,6 +117,10 @@ fn before(c: *Canvas, scene: usize, node: u16, rect: zui.Rect) !?[tex.canvas_sce
         for (ends[at + 1 ..]) |*end| end.* = last;
     }
     return ends;
+}
+
+fn tinted(n: *const model.Node) bool {
+    return n.tone[0] * n.hue[0] != 1 or n.tone[1] * n.hue[1] != 1;
 }
 
 pub fn lift(c: *Canvas, shown: *zui.Frame) !void {
@@ -344,5 +349,35 @@ test "panes over a world share one copy and one blur pass and do not break the l
             const to = [2]i32{ got.dstOffset.x, got.dstOffset.y };
             try std.testing.expectEqual(want, from ++ size ++ to);
         }
+    }
+}
+
+test "a pane over a pane with a tone takes the ordinary path, so it shows that tone" {
+    const bench = @import("canvas_test.zig");
+    var b: bench.Bed = undefined;
+    try bench.Loads.open(&b);
+    defer bench.Loads.close(&b);
+    b.device.d.vkCmdCopyImage = &Seen.copy;
+    const c = &b.c;
+    const s = c.scene(0);
+    const low: zui.Rect = .{ .x = 100, .y = 10, .w = 60, .h = 40 };
+    const high: zui.Rect = .{ .x = 120, .y = 20, .w = 20, .h = 20 };
+    var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
+    c.world = .{ .context = &b, .draw = &Seen.world };
+    for ([_]f32{ 1, 0.5 }, [_]u32{ 2, 1 }) |tone, copies| {
+        s.begin();
+        s.push(0, .{ .clip = .{ .rect = low }, .backdrop_blur = 8, .tone = .{ tone, 1 } });
+        s.pop();
+        s.push(0, .{ .clip = .{ .rect = high }, .backdrop_blur = 8 });
+        s.pop();
+        s.end();
+        for (&b.target.slots) |*slot| {
+            slot.pending = false;
+            slot.timed = false;
+        }
+        b.target.whole = true;
+        try c.draw(@splat(0), &shown);
+        try b.target.send();
+        try std.testing.expectEqual(copies, Seen.count);
     }
 }

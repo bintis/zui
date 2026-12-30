@@ -177,7 +177,7 @@ pub fn seenDesc(
     var desc: direct.D3D11_SHADER_RESOURCE_VIEW_DESC = .{ .Format = format };
     if (samples > 1) {
         desc.ViewDimension = direct.D3D11_SRV_DIMENSION_TEXTURE2DMS;
-    } else if (array) {
+    } else if (array or part.layer != 0) {
         desc.ViewDimension = direct.D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
         desc.unnamed_0 = .{ .Texture2DArray = .{
             .MostDetailedMip = part.level,
@@ -287,6 +287,14 @@ test "a filter keeps its three parts, its comparison and its open last level" {
     try testing.expect(soft.MaxLOD == 1000);
     const flat = samplerOf(&.{ .magFilter = vk.VK_FILTER_LINEAR });
     try testing.expect(flat.Filter == direct.D3D11_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT);
+}
+
+test "a flat view of a later layer keeps its layer" {
+    const flat = seenDesc(28, 1, false, .{ .level = 0, .layer = 3 });
+    try testing.expect(flat.ViewDimension == direct.D3D11_SRV_DIMENSION_TEXTURE2DARRAY);
+    try testing.expect(flat.unnamed_0.Texture2DArray.FirstArraySlice == 3);
+    const first = seenDesc(28, 1, false, .{ .level = 0, .layer = 0 });
+    try testing.expect(first.ViewDimension == direct.D3D11_SRV_DIMENSION_TEXTURE2D);
 }
 
 test "a pipeline without a depth test writes no depth" {

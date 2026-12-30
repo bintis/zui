@@ -6,7 +6,7 @@ const Writer = std.Io.Writer;
 
 pub const Code = struct { program: program.Program, variants: []const []const u8 };
 
-const magic = "FWPROG01";
+const magic = "ZUIPROG1";
 const none = 255;
 
 pub fn write(out: *Writer, codes: []const Code) Writer.Error!void {
@@ -41,7 +41,7 @@ test "a pack holds each program with its registers and variants, little endian" 
     const codes = [_]Code{
         .{
             .program = .{
-                .name = "hero.frag",
+                .name = "tint.frag",
                 .stage = .fragment,
                 .source = 0x0102030405060708,
                 .shape = .{ .bindings = &bindings, .push = 2, .variants = 2 },
@@ -57,7 +57,7 @@ test "a pack holds each program with its registers and variants, little endian" 
     var out: Writer = .fixed(&buffer);
     try write(&out, &codes);
     const expected = magic ++ "\x02\x00\x00\x00" ++
-        "\x09\x00hero.frag" ++ "\x01" ++ "\x08\x07\x06\x05\x04\x03\x02\x01" ++ "\x02\xff" ++
+        "\x09\x00tint.frag" ++ "\x01" ++ "\x08\x07\x06\x05\x04\x03\x02\x01" ++ "\x02\xff" ++
         "\x02" ++ "\x00\x01\x03\x40\x05" ++ "\x03\x01\x04\x01\x45" ++
         "\x02" ++ "\x03\x00\x00\x00" ++ "one" ++ "\x04\x00\x00\x00" ++ "four" ++
         "\x01\x00a" ++ "\x00" ++ "\x01\x00\x00\x00\x00\x00\x00\x00" ++ "\xff\x00" ++

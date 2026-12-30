@@ -14,7 +14,8 @@ const Device = gpu.Device;
 const check = gpu.check;
 const checked = gpu.checked;
 const allocator = std.heap.c_allocator;
-const paced = @import("../features.zig").active.world;
+const switches = @import("../features.zig").active;
+const paced = switches.world;
 
 pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
@@ -1024,6 +1025,9 @@ pub const Target = struct {
         const extent: vk.VkExtent2D =
             if (turned) .{ .width = size.height, .height = size.width } else size;
         if (extent.width == 0 or extent.height == 0) return false;
+        if (comptime switches.direct) if (gpu.runs == .d3d12 or gpu.runs == .d3d11) {
+            for (&self.slots) |*slot| if (!try self.idle(slot, 0)) return false;
+        };
         var modes: [8]vk.VkPresentModeKHR = @splat(vk.VK_PRESENT_MODE_FIFO_KHR);
         var mode_count: u32 = modes.len;
         const listed = device.i.vkGetPhysicalDeviceSurfacePresentModesKHR;
@@ -1556,6 +1560,68 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
     Fake.limits.currentExtent = .{ .width = 0, .height = 0 };
     try std.testing.expectEqual(false, try target.rebuild());
     try std.testing.expectEqual(6, Fake.created);
+}
+
+test "a resize under Direct3D leaves frames out while the card draws the last one" {
+    if (comptime !switches.direct) return error.SkipZigTest;
+    const Fake = struct {
+        var ended = false;
+        fn capabilities(
+            _: vk.VkPhysicalDevice,
+            _: vk.VkSurfaceKHR,
+            out: [*c]vk.VkSurfaceCapabilitiesKHR,
+        ) callconv(.c) vk.VkResult {
+            out.* = .{ .currentExtent = .{ .width = 64, .height = 48 } };
+            return vk.VK_SUCCESS;
+        }
+        fn modes(
+            _: vk.VkPhysicalDevice,
+            _: vk.VkSurfaceKHR,
+            count: [*c]u32,
+            _: [*c]vk.VkPresentModeKHR,
+        ) callconv(.c) vk.VkResult {
+            count.* = 1;
+            return vk.VK_SUCCESS;
+        }
+        fn wait(
+            _: vk.VkDevice,
+            _: u32,
+            _: [*c]const vk.VkFence,
+            _: vk.VkBool32,
+            _: u64,
+        ) callconv(.c) vk.VkResult {
+            return if (ended) vk.VK_SUCCESS else vk.VK_TIMEOUT;
+        }
+        fn reset(_: vk.VkDevice, _: u32, _: [*c]const vk.VkFence) callconv(.c) vk.VkResult {
+            return vk.VK_SUCCESS;
+        }
+        fn create(
+            _: vk.VkDevice,
+            _: [*c]const vk.VkSwapchainCreateInfoKHR,
+            _: [*c]const vk.VkAllocationCallbacks,
+            _: [*c]vk.VkSwapchainKHR,
+        ) callconv(.c) vk.VkResult {
+            return vk.VK_ERROR_INITIALIZATION_FAILED;
+        }
+    };
+    var device: Device = undefined;
+    device.i.vkGetPhysicalDeviceSurfaceCapabilitiesKHR = &Fake.capabilities;
+    device.i.vkGetPhysicalDeviceSurfacePresentModesKHR = &Fake.modes;
+    device.d.vkCreateSwapchainKHR = &Fake.create;
+    device.d.vkWaitForFences = &Fake.wait;
+    device.d.vkResetFences = &Fake.reset;
+    device.capabilities = null;
+    const ran = gpu.runs;
+    defer gpu.runs = ran;
+    gpu.runs = .d3d11;
+    var target: Target = .{ .device = &device, .width = 8, .height = 8, .recording = true };
+    defer target.slots[0].retired.deinit(allocator);
+    target.slots[1].pending = true;
+    try std.testing.expectEqual(false, try target.rebuild());
+    try std.testing.expect(target.slots[1].pending);
+    Fake.ended = true;
+    try std.testing.expectError(error.VulkanFailed, target.rebuild());
+    try std.testing.expect(!target.slots[1].pending);
 }
 
 test "a staging buffer goes 2 s after its last use, a large one 2 s after its last large use" {

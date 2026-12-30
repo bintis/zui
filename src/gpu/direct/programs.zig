@@ -8,9 +8,9 @@ const Allocator = std.mem.Allocator;
 const Class = port.Binding.Class;
 const log = std.log.scoped(.direct);
 const gpa = std.heap.c_allocator;
-const magic = "FWPROG01";
+const magic = "ZUIPROG1";
 const none = 255;
-const own = if (builtin.os.tag == .windows) @embedFile("../../shaders/direct.bin") else "";
+const own = if (builtin.os.tag == .windows) @embedFile("direct.bin") else "";
 const classes = [_]Class{ .texture, .sampler, .constants, .bytes };
 
 pub const Error = error{ BadPrograms, OutOfMemory };

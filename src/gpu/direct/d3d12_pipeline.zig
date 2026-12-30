@@ -206,12 +206,13 @@ fn dropBlob(blob: [*c]d.ID3DBlob) void {
 }
 
 fn codeOf(program: *const port.Program, variant: u32) d.D3D12_SHADER_BYTECODE {
-    const code = program.variants[@min(variant, program.variants.len - 1)];
+    const code = program.variants[if (program.variants.len > 1) variant else 0];
     return .{ .pShaderBytecode = code.ptr, .BytecodeLength = code.len };
 }
 
-fn factorOf(factor: vk.VkBlendFactor, alpha: bool) d.D3D12_BLEND {
+fn factorOf(factor: vk.VkBlendFactor, alpha: bool) port.Failure!d.D3D12_BLEND {
     return switch (factor) {
+        vk.VK_BLEND_FACTOR_ZERO => d.D3D12_BLEND_ZERO,
         vk.VK_BLEND_FACTOR_ONE => d.D3D12_BLEND_ONE,
         vk.VK_BLEND_FACTOR_SRC_COLOR => if (alpha)
             d.D3D12_BLEND_SRC_ALPHA
@@ -233,18 +234,27 @@ fn factorOf(factor: vk.VkBlendFactor, alpha: bool) d.D3D12_BLEND {
         vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA => d.D3D12_BLEND_INV_SRC_ALPHA,
         vk.VK_BLEND_FACTOR_DST_ALPHA => d.D3D12_BLEND_DEST_ALPHA,
         vk.VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA => d.D3D12_BLEND_INV_DEST_ALPHA,
-        else => d.D3D12_BLEND_ZERO,
+        vk.VK_BLEND_FACTOR_SRC_ALPHA_SATURATE => if (alpha)
+            d.D3D12_BLEND_ONE
+        else
+            d.D3D12_BLEND_SRC_ALPHA_SAT,
+        else => {
+            com.once("a blend factor is unknown");
+            return error.Unsupported;
+        },
     };
 }
 
-fn blendOf(given: *const vk.VkPipelineColorBlendAttachmentState) d.D3D12_RENDER_TARGET_BLEND_DESC {
+fn blendOf(
+    given: *const vk.VkPipelineColorBlendAttachmentState,
+) port.Failure!d.D3D12_RENDER_TARGET_BLEND_DESC {
     return .{
         .BlendEnable = @intFromBool(given.blendEnable != 0),
-        .SrcBlend = factorOf(given.srcColorBlendFactor, false),
-        .DestBlend = factorOf(given.dstColorBlendFactor, false),
+        .SrcBlend = try factorOf(given.srcColorBlendFactor, false),
+        .DestBlend = try factorOf(given.dstColorBlendFactor, false),
         .BlendOp = given.colorBlendOp + 1,
-        .SrcBlendAlpha = factorOf(given.srcAlphaBlendFactor, true),
-        .DestBlendAlpha = factorOf(given.dstAlphaBlendFactor, true),
+        .SrcBlendAlpha = try factorOf(given.srcAlphaBlendFactor, true),
+        .DestBlendAlpha = try factorOf(given.dstAlphaBlendFactor, true),
         .BlendOpAlpha = given.alphaBlendOp + 1,
         .LogicOp = d.D3D12_LOGIC_OP_NOOP,
         .RenderTargetWriteMask = @intCast(given.colorWriteMask & 0xf),
@@ -267,6 +277,10 @@ pub fn make(g: *Gpu, pipeline: *port.Pipeline, recipe: *const port.Recipe) port.
     const strip = recipe.topology == vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     if (!strip and recipe.topology != vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {
         com.once("only triangle lists and strips are drawn");
+        return error.Unsupported;
+    }
+    if (raster.cullMode > vk.VK_CULL_MODE_BACK_BIT) {
+        com.once("both faces are culled");
         return error.Unsupported;
     }
     const biased = raster.depthBiasEnable != 0;
@@ -316,7 +330,7 @@ pub fn make(g: *Gpu, pipeline: *port.Pipeline, recipe: *const port.Recipe) port.
         const form = formats.of(format) orelse return error.Unsupported;
         desc.RTVFormats[at] = form.view;
         const target = &desc.BlendState.RenderTarget[at];
-        target.* = if (at < recipe.blends.len) blendOf(&recipe.blends[at]) else .{
+        target.* = if (at < recipe.blends.len) try blendOf(&recipe.blends[at]) else .{
             .SrcBlend = d.D3D12_BLEND_ONE,
             .DestBlend = d.D3D12_BLEND_ZERO,
             .BlendOp = d.D3D12_BLEND_OP_ADD,

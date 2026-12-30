@@ -27,8 +27,9 @@ pub fn vulkan(c: *const Canvas) zui.Vulkan {
 }
 
 pub fn show(c: *Canvas, world: ?zui.World) void {
-    c.world = world;
     const t = c.target;
+    t.whole = t.whole or (world == null and c.world != null);
+    c.world = world;
     const spare: u32 = if (world == null) 0 else t.slots.len;
     t.stale = t.stale or t.spare != spare;
     t.spare = spare;
@@ -70,11 +71,14 @@ test "a shown world asks one more swapchain image for each slot of the target" {
     var target: targets.Target = .{ .device = undefined, .width = 8, .height = 6, .stale = false };
     var c: Canvas = undefined;
     c.target = &target;
+    c.world = null;
     const world: zui.World = .{ .context = &target, .draw = &stagedWorld };
     for ([_]?zui.World{ world, world, null }, [_]bool{ true, false, true }) |given, stale| {
         target.stale = false;
+        target.whole = false;
         show(&c, given);
         try std.testing.expectEqual(stale, target.stale);
+        try std.testing.expectEqual(given == null, target.whole);
         try std.testing.expectEqual(if (given == null) 0 else target.slots.len, target.spare);
     }
     try std.testing.expect(c.world == null);

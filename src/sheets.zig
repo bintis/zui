@@ -32,7 +32,7 @@ const Sweep = struct {
     spot: [4]f32,
     source: [4]f32 = .{ 0, 0, 1, 1 },
     ways: []const f32 = &.{1},
-    grain: f32 = if (features.active.world) 1 else 0,
+    grain: f32 = if (features.dithered) 1 else 0,
 };
 
 pub const Cell = struct {

@@ -91,6 +91,14 @@ pub fn objectOf(comptime T: type, handle: anytype) ?*T {
     return @ptrCast(@alignCast(handle));
 }
 
+pub fn chained(comptime T: type, first: ?*const anyopaque, wanted: c_uint) ?*const T {
+    var at: ?*const vk.VkBaseInStructure = @ptrCast(@alignCast(first));
+    while (at) |one| : (at = one.pNext) {
+        if (one.sType == wanted) return @ptrCast(@alignCast(one));
+    }
+    return null;
+}
+
 pub fn layoutOf(bindings: []const vk.VkDescriptorSetLayoutBinding) ?port.SetLayout {
     var made: port.SetLayout = .{};
     for (bindings) |*one| {
@@ -149,7 +157,13 @@ fn targetOf(given: *const vk.VkRenderingAttachmentInfo, clear: [4]f32) ?port.Tar
         .clears = given.loadOp == vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
         .fresh = given.loadOp == vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .clear = clear,
-        .read_only = given.imageLayout == vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        .read_only = switch (given.imageLayout) {
+            vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+            vk.VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+            vk.VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+            => true,
+            else => false,
+        },
     };
 }
 
@@ -287,6 +301,29 @@ test "a pass keeps its targets after the call that gave them" {
     const second = pass.depth.?;
     try testing.expect(second.view == &depth and second.resolve == null);
     try testing.expect(second.read_only and !second.clears and !second.fresh);
+}
+
+test "a depth is read only in each layout that says so, and only there" {
+    var image = plainImage();
+    var depth = viewOf(&image);
+    const cases = [_]struct { vk.VkImageLayout, bool }{
+        .{ vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, true },
+        .{ vk.VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, true },
+        .{ vk.VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, true },
+        .{ vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, false },
+        .{ vk.VK_IMAGE_LAYOUT_GENERAL, false },
+    };
+    for (cases) |case| {
+        var record: Record = .init(testing.allocator);
+        defer record.deinit();
+        const given: vk.VkRenderingAttachmentInfo = .{
+            .imageView = @ptrCast(&depth),
+            .imageLayout = case[0],
+        };
+        record.begin(&.{ .pDepthAttachment = &given });
+        const pass = record.commands.list.items[0].begin;
+        try testing.expectEqual(case[1], pass.depth.?.read_only);
+    }
 }
 
 test "each set takes its own part of the dynamic offsets" {

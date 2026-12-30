@@ -633,11 +633,11 @@ test "the position comes first between the stages; the base constants get a regi
 }
 
 test "constant 0 makes four variants, another constant fails" {
-    const source = "static const int veil_pass = SPIRV_CROSS_CONSTANT_ID_0;";
+    const source = "static const int first_pass = SPIRV_CROSS_CONSTANT_ID_0;";
     try expectRewrite(source, .{}, .fragment, .{ .text = source, .shape = .{ .variants = 4 } });
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const other = "static const int veil_pass = SPIRV_CROSS_CONSTANT_ID_1;";
+    const other = "static const int first_pass = SPIRV_CROSS_CONSTANT_ID_1;";
     const made = rewrite(arena.allocator(), other, .{}, .fragment);
     try std.testing.expectError(error.UnknownConstant, made);
 }

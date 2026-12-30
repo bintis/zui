@@ -4,15 +4,16 @@ const std = @import("std");
 const vk = @import("vulkan");
 const twelve = @import("d3d12.zig");
 const eleven = @import("d3d11.zig");
+const Mount = @import("screen.zig").Mount;
 
 pub const sets_most = 4;
 pub const bindings_most = 16;
 pub const offsets_most = 4;
 pub const colors_most = 2;
 pub const push_most = 128;
-pub const frames_most = 3;
 
 pub const Failure = error{ OutOfMemory, DeviceLost, Unsupported };
+pub const ShareFailure = Failure || error{ Busy, BadHandle };
 pub const Kind = enum { d3d12, d3d11 };
 
 pub const Limits = struct {
@@ -22,7 +23,6 @@ pub const Limits = struct {
     device_bytes: u64 = 0,
     shared_bytes: u64 = 0,
     image_side: u32 = 16384,
-    /// The period of one timestamp tick.
     tick_ns: f32 = 1,
 };
 
@@ -36,7 +36,6 @@ pub const Offer = bitpack struct {
     samples: u32 = 1,
 };
 
-/// The memory a processor writes or reads. A device memory has no Host.
 pub const Host = struct {
     bytes: []align(16) u8,
     read_back: bool,
@@ -48,7 +47,6 @@ pub const Buffer = struct {
     size: u64,
     usage: vk.VkBufferUsageFlags,
     host: ?*Host = null,
-    /// The place of the buffer in its host memory.
     at: u64 = 0,
     twelve: twelve.Buffer = .{},
     eleven: eleven.Buffer = .{},
@@ -62,7 +60,7 @@ pub const Image = struct {
     samples: u32,
     format: vk.VkFormat,
     usage: vk.VkImageUsageFlags,
-    /// Set for an image of a swapchain; the back end keeps the resource.
+    shared: bool = false,
     chain: ?*Chain = null,
     index: u32 = 0,
     twelve: twelve.Image = .{},
@@ -89,7 +87,6 @@ pub const Sampler = struct {
 
 pub const Slot = struct {
     kind: vk.VkDescriptorType,
-    /// The place of the first resource of the slot in Set.held.
     first: u32,
     count: u32,
 };
@@ -109,7 +106,6 @@ pub const Held = union(enum) {
 pub const Set = struct {
     layout: *const SetLayout,
     held: []Held,
-    /// Grows with each write, so a back end knows that its copy is old.
     writes: u32 = 0,
     twelve: twelve.Set = .{},
     eleven: eleven.Set = .{},
@@ -118,13 +114,10 @@ pub const Set = struct {
 pub const PipelineLayout = struct {
     sets: [sets_most]?*const SetLayout = @splat(null),
     push_bytes: u32 = 0,
-    twelve: twelve.PipelineLayout = .{},
-    eleven: eleven.PipelineLayout = .{},
 };
 
 pub const Stage = enum { vertex, fragment };
 
-/// One resource of a shader, and the register that its bytecode reads it from.
 pub const Binding = struct {
     pub const Class = enum { texture, sampler, constants, bytes };
     class: Class,
@@ -134,17 +127,13 @@ pub const Binding = struct {
     register: u8,
 };
 
-/// Shader model 5.0 bytecode, the same for both back ends. The words of a specialization
-/// constant are variants: variant v is the code for the value v of constant 0.
 pub const Program = struct {
     name: []const u8,
     stage: Stage,
-    /// std.hash.Wyhash.hash(0, the SPIR-V file).
     source: u64,
     variants: []const []const u8,
     bindings: []const Binding,
     push_register: ?u8 = null,
-    /// The constants { int base_vertex; int base_instance; }.
     base_register: ?u8 = null,
 };
 
@@ -156,7 +145,6 @@ pub const Pipeline = struct {
     eleven: eleven.Pipeline = .{},
 };
 
-/// The state of a pipeline while it is made. The pointers live as long as the call.
 pub const Recipe = struct {
     variant: u32,
     stride: u32,
@@ -171,7 +159,6 @@ pub const Recipe = struct {
 };
 
 pub const Fence = struct {
-    /// The submission that signals the fence; zero is a fence that has no work.
     ticket: u64 = 0,
     signaled: bool = false,
 };
@@ -182,12 +169,16 @@ pub const Stamps = struct {
     eleven: eleven.Stamps = .{},
 };
 
+pub const Mode = enum { fifo, mailbox, immediate };
+
 pub const Chain = struct {
     window: *anyopaque,
-    width: u32,
-    height: u32,
-    count: u32,
-    paced: bool,
+    mount: ?*const Mount = null,
+    kept: bool = false,
+    width: u32 = 0,
+    height: u32 = 0,
+    count: u32 = 0,
+    mode: Mode = .fifo,
     images: [8]Image = undefined,
     twelve: twelve.Chain = .{},
     eleven: eleven.Chain = .{},
@@ -197,7 +188,6 @@ pub const Target = struct {
     view: *View,
     resolve: ?*View = null,
     clears: bool = false,
-    /// The old content has no use.
     fresh: bool = false,
     clear: [4]f32 = @splat(0),
     read_only: bool = false,
@@ -246,7 +236,6 @@ pub const Command = union(enum) {
 
 pub const Blit = struct { from: *Image, to: *Image, region: vk.VkImageBlit, linear: bool };
 
-/// The recorded commands; passes, blits and pushed bytes live in the arena until a reset.
 pub const Commands = struct {
     arena: std.heap.ArenaAllocator,
     list: std.ArrayList(Command) = .empty,
@@ -254,27 +243,6 @@ pub const Commands = struct {
 
 pub const Shown = enum { fine, resized, lost };
 
-/// Each back end is one file with a struct Gpu that has these functions:
-///
-///   open(gpa) Failure!*Gpu                          close(g)
-///   limits(g) Limits                                offer(g, format) Offer
-///   makeHost(g, *Host, size) Failure!void           dropHost
-///   makeBuffer(g, *Buffer) Failure!void             dropBuffer
-///   makeImage(g, *Image) Failure!void               dropImage
-///   makeView(g, *View) Failure!void                 dropView
-///   makeSampler(g, *Sampler) Failure!void           dropSampler
-///   makeLayout(g, *PipelineLayout) Failure!void     dropLayout
-///   makePipeline(g, *Pipeline, *const Recipe) Failure!void    dropPipeline
-///   dropSet(g, *Set)                                a set is prepared at its first use
-///   makeStamps(g, *Stamps) Failure!void             dropStamps
-///   readStamps(g, *Stamps, first, out: []u64) bool  false while the work runs
-///   submit(g, lists: []const *Commands) Failure!u64 the ticket of the work, from 1 up
-///   reached(g, ticket, timeout_ns) Failure!bool     idle(g)
-///   makeChain(g, *Chain) Failure!void               resizeChain, dropChain
-///   next(g, *Chain) ?u32                            the image to draw now, null: none is free
-///   show(g, *Chain) Shown
-///
-/// The caller drops an object only after the work that uses it has ended.
 pub const Gpu = union(Kind) {
     d3d12: *twelve.Gpu,
     d3d11: *eleven.Gpu,

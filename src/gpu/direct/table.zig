@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
 const vk = @import("vulkan");
 const d = @import("direct");
 const port = @import("port.zig");
@@ -10,14 +11,14 @@ const com = @import("d3d12_com.zig");
 const formats = @import("formats.zig");
 const programs = @import("programs.zig");
 const records = @import("record.zig");
-const device = @import("../device.zig");
-const system = @import("../window_system.zig");
+const Mount = @import("screen.zig").Mount;
+const Share = @import("share.zig").Share;
 
 const own = @This();
 const gpa = std.heap.c_allocator;
-const Pfn = device.Pfn;
 const Record = records.Record;
 const some = records.some;
+const chained = records.chained;
 const objectOf = records.objectOf;
 const Result = vk.VkResult;
 const Hooks = [*c]const vk.VkAllocationCallbacks;
@@ -27,6 +28,8 @@ const no_memory = vk.VK_ERROR_OUT_OF_HOST_MEMORY;
 const buffer_step = 256;
 const image_step = 1 << 16;
 const local_memory = 0b001;
+const premultiplied = vk.VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+const read_usage: u32 = vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 const shown_least = 2;
 const chain_least = 3;
 const chain_most = @typeInfo(@FieldType(port.Chain, "images")).array.len;
@@ -47,28 +50,54 @@ const Extra = struct {
     vkCmdDrawIndexedIndirect: Pfn("CmdDrawIndexedIndirect"),
 };
 
-fn find(name: []const u8) vk.PFN_vkVoidFunction {
-    inline for (.{ device.InstanceCalls, device.DeviceCalls, system.Calls, Extra }) |Calls| {
-        inline for (@typeInfo(Calls).@"struct".field_names) |field| {
-            if (std.mem.eql(u8, field, name)) {
-                const call: @FieldType(Calls, field) = &@field(own, field);
-                return @ptrCast(call);
-            }
+fn Pfn(comptime name: []const u8) type {
+    return @typeInfo(@field(vk, "PFN_vk" ++ name)).optional.child;
+}
+
+pub fn Table(comptime sets: []const type) type {
+    return struct {
+        const Self = @This();
+
+        pub fn vkGetInstanceProcAddr(
+            _: vk.VkInstance,
+            name: [*c]const u8,
+        ) callconv(.c) vk.PFN_vkVoidFunction {
+            return find(std.mem.sliceTo(name, 0));
+        }
+
+        fn vkGetDeviceProcAddr(
+            _: vk.VkDevice,
+            name: [*c]const u8,
+        ) callconv(.c) vk.PFN_vkVoidFunction {
+            return find(std.mem.sliceTo(name, 0));
+        }
+
+        fn find(name: []const u8) vk.PFN_vkVoidFunction {
+            inline for (sets) |Calls| if (callOf(Self, Calls, name)) |call| return call;
+            return callOf(Self, Extra, name);
+        }
+    };
+}
+
+fn callOf(comptime Doors: type, comptime Calls: type, name: []const u8) vk.PFN_vkVoidFunction {
+    inline for (@typeInfo(Calls).@"struct".field_names) |field| {
+        if (std.mem.eql(u8, field, name)) {
+            const given = &@field(if (@hasDecl(Doors, field)) Doors else own, field);
+            const opens = comptime std.mem.eql(u8, field, "vkCreateWin32SurfaceKHR");
+            const call: @FieldType(Calls, field) = if (opens) @ptrCast(given) else given;
+            return @ptrCast(call);
         }
     }
     return null;
 }
 
-pub fn vkGetInstanceProcAddr(
-    _: vk.VkInstance,
-    name: [*c]const u8,
-) callconv(.c) vk.PFN_vkVoidFunction {
-    return find(std.mem.sliceTo(name, 0));
-}
-
-fn vkGetDeviceProcAddr(_: vk.VkDevice, name: [*c]const u8) callconv(.c) vk.PFN_vkVoidFunction {
-    return find(std.mem.sliceTo(name, 0));
-}
+const WindowInfo = extern struct {
+    sType: vk.VkStructureType,
+    pNext: ?*const anyopaque,
+    flags: vk.VkFlags,
+    display: ?*anyopaque,
+    window: *anyopaque,
+};
 
 fn Answer(comptime name: []const u8) type {
     return @typeInfo(@TypeOf(@field(twelve.Gpu, name))).@"fn".return_type.?;
@@ -79,6 +108,7 @@ const Root = struct {
     facts: port.Limits,
     layouts: std.heap.ArenaAllocator = .init(gpa),
     lists: std.ArrayList(*port.Commands) = .empty,
+    waiting: ?*port.Image = null,
 
     fn ask(root: *Root, comptime name: []const u8, args: anytype) Answer(name) {
         return switch (root.gpu) {
@@ -94,6 +124,7 @@ const Shown = struct { surface: *Surface };
 
 const Surface = struct {
     window: *anyopaque,
+    mount: ?Mount = null,
     chain: port.Chain = undefined,
     open: bool = false,
     shown: ?*Shown = null,
@@ -116,8 +147,12 @@ const Surface = struct {
     ) port.Failure!void {
         const chain = &s.chain;
         const extent = info.imageExtent;
+        const kept = info.clipped == vk.VK_FALSE;
+        const blended = info.compositeAlpha == premultiplied;
+        const mount: ?*const Mount = if (!blended) null else if (s.mount) |*one| one else null;
+        if (s.open and (chain.kept != kept or chain.mount != mount)) s.close(root);
         if (!s.open) {
-            chain.* = .{ .window = s.window, .width = 0, .height = 0, .count = 0, .paced = true };
+            chain.* = .{ .window = s.window, .mount = mount, .kept = kept };
             for (&chain.images, 0..) |*image, n| image.* = .{
                 .width = 0,
                 .height = 0,
@@ -136,10 +171,14 @@ const Surface = struct {
         }
         chain.width = extent.width;
         chain.height = extent.height;
-        chain.count = std.math.clamp(info.minImageCount, chain_least, chain_most);
-        chain.paced = info.presentMode == vk.VK_PRESENT_MODE_FIFO_KHR;
+        chain.count = countOf(info.minImageCount, kept and kind == .d3d11);
+        chain.mode = modeOf(info.presentMode);
         if (!s.open) {
-            try root.ask("makeChain", .{chain});
+            root.ask("makeChain", .{chain}) catch |failure| {
+                if (chain.mount == null) return failure;
+                s.unmount();
+                try root.ask("makeChain", .{chain});
+            };
             s.open = true;
             return;
         }
@@ -149,10 +188,31 @@ const Surface = struct {
     }
 
     fn close(s: *Surface, root: *Root) void {
-        if (s.open) root.ask("dropChain", .{&s.chain});
+        if (!s.open) return;
+        root.ask("dropChain", .{&s.chain});
+        if (s.chain.mount) |mount| mount.show(null) catch {};
         s.open = false;
     }
+
+    fn unmount(s: *Surface) void {
+        if (s.mount) |*mount| mount.close();
+        s.mount = null;
+        s.chain.mount = null;
+    }
 };
+
+fn countOf(asked: u32, spare: bool) u32 {
+    const more: u32 = @intFromBool(spare);
+    return std.math.clamp(asked, chain_least, chain_most - more) + more;
+}
+
+fn modeOf(given: vk.VkPresentModeKHR) port.Mode {
+    return switch (given) {
+        vk.VK_PRESENT_MODE_IMMEDIATE_KHR => .immediate,
+        vk.VK_PRESENT_MODE_MAILBOX_KHR => .mailbox,
+        else => .fifo,
+    };
+}
 
 fn rootOf(handle: anytype) *Root {
     return objectOf(Root, handle).?;
@@ -162,8 +222,10 @@ fn recordOf(handle: Commands) *Record {
     return objectOf(Record, handle).?;
 }
 
-fn resultOf(failure: port.Failure) Result {
+fn resultOf(failure: port.ShareFailure) Result {
     return switch (failure) {
+        error.Busy => vk.VK_NOT_READY,
+        error.BadHandle => vk.VK_ERROR_INVALID_EXTERNAL_HANDLE,
         error.OutOfMemory => vk.VK_ERROR_OUT_OF_DEVICE_MEMORY,
         error.DeviceLost => vk.VK_ERROR_DEVICE_LOST,
         error.Unsupported => vk.VK_ERROR_FEATURE_NOT_PRESENT,
@@ -363,7 +425,10 @@ fn vkEnumerateDeviceExtensionProperties(
     count: [*c]u32,
     out: [*c]vk.VkExtensionProperties,
 ) callconv(.c) Result {
-    const names = [_]vk.VkExtensionProperties{extension("VK_KHR_swapchain")};
+    const names = [_]vk.VkExtensionProperties{
+        extension("VK_KHR_swapchain"),
+        extension("VK_KHR_external_memory_win32"),
+    };
     return give(&names, count, out);
 }
 
@@ -409,12 +474,12 @@ fn vkGetPhysicalDeviceWin32PresentationSupportKHR(
 
 fn vkCreateWin32SurfaceKHR(
     _: vk.VkInstance,
-    info: *const system.Info,
+    info: *const WindowInfo,
     _: ?*const vk.VkAllocationCallbacks,
     out: *vk.VkSurfaceKHR,
 ) callconv(.c) Result {
     const surface = gpa.create(Surface) catch return no_memory;
-    surface.* = .{ .window = info.surface };
+    surface.* = .{ .window = info.window, .mount = Mount.of(info.window) };
     out.* = @ptrCast(surface);
     return success;
 }
@@ -426,6 +491,7 @@ fn vkDestroySurfaceKHR(
 ) callconv(.c) void {
     const surface = objectOf(Surface, given) orelse return;
     surface.close(rootOf(handle));
+    surface.unmount();
     gpa.destroy(surface);
 }
 
@@ -438,6 +504,7 @@ fn vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
     const size = surface.size() orelse return vk.VK_ERROR_SURFACE_LOST_KHR;
     const extent: vk.VkExtent2D = .{ .width = size[0], .height = size[1] };
     const side = rootOf(handle).facts.image_side;
+    const plain: u32 = vk.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     out.* = .{
         .minImageCount = shown_least,
         .maxImageCount = chain_most,
@@ -447,7 +514,7 @@ fn vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
         .maxImageArrayLayers = 1,
         .supportedTransforms = vk.VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         .currentTransform = vk.VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-        .supportedCompositeAlpha = vk.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        .supportedCompositeAlpha = if (surface.mount != null) plain | premultiplied else plain,
         .supportedUsageFlags = transfer | vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
     };
     return success;
@@ -461,6 +528,7 @@ fn vkGetPhysicalDeviceSurfacePresentModesKHR(
 ) callconv(.c) Result {
     const modes = [_]vk.VkPresentModeKHR{
         vk.VK_PRESENT_MODE_FIFO_KHR,
+        vk.VK_PRESENT_MODE_MAILBOX_KHR,
         vk.VK_PRESENT_MODE_IMMEDIATE_KHR,
     };
     return give(&modes, count, out);
@@ -598,11 +666,25 @@ fn vkCreateImage(
         .format = info.*.format,
         .usage = info.*.usage,
     };
-    return make(rootOf(handle), "makeImage", image, out);
+    const root = rootOf(handle);
+    const kinds = vk.VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+    if (chained(vk.VkExternalMemoryImageCreateInfo, info.*.pNext, kinds) == null) {
+        return make(root, "makeImage", image, out);
+    }
+    if (image.usage & ~read_usage != 0 or formats.of(image.format) == null) {
+        gpa.destroy(image);
+        return refuse("shared images of this format or use");
+    }
+    image.shared = true;
+    root.waiting = image;
+    out.* = @ptrCast(image);
+    return success;
 }
 
 fn vkDestroyImage(handle: vk.VkDevice, given: vk.VkImage, _: Hooks) callconv(.c) void {
-    drop(port.Image, rootOf(handle), "dropImage", given);
+    const root = rootOf(handle);
+    if (root.waiting == objectOf(port.Image, given)) root.waiting = null;
+    drop(port.Image, root, "dropImage", given);
 }
 
 fn vkGetImageMemoryRequirements(
@@ -700,12 +782,17 @@ fn vkGetBufferMemoryRequirements(
     out: [*c]vk.VkMemoryRequirements,
 ) callconv(.c) void {
     const buffer = objectOf(port.Buffer, given).?;
-    const copies: u32 = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     out.* = .{
         .size = std.mem.alignForward(u64, buffer.size, buffer_step),
         .alignment = buffer_step,
-        .memoryTypeBits = if (buffer.usage & ~copies == 0) 0b101 else 0b011,
+        .memoryTypeBits = memoryOf(buffer.usage),
     };
+}
+
+fn memoryOf(usage: vk.VkBufferUsageFlags) u32 {
+    const copies = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (usage & ~@as(u32, copies) == 0) return 0b101;
+    return if (usage & vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT != 0) 0b010 else 0b011;
 }
 
 fn vkBindBufferMemory(
@@ -731,17 +818,28 @@ fn vkAllocateMemory(
     out: [*c]vk.VkDeviceMemory,
 ) callconv(.c) Result {
     const memory = gpa.create(Memory) catch return no_memory;
-    memory.* = .{};
-    if (info.*.memoryTypeIndex != 0) {
-        memory.host = .{ .bytes = &.{}, .read_back = info.*.memoryTypeIndex == 2 };
-        const args = .{ &memory.host.?, info.*.allocationSize };
-        rootOf(handle).ask("makeHost", args) catch |failure| {
-            gpa.destroy(memory);
-            return resultOf(failure);
-        };
-    }
+    fill(rootOf(handle), memory, info) catch |failure| {
+        gpa.destroy(memory);
+        return resultOf(failure);
+    };
     out.* = @ptrCast(memory);
     return success;
+}
+
+fn fill(
+    root: *Root,
+    memory: *Memory,
+    info: *const vk.VkMemoryAllocateInfo,
+) port.ShareFailure!void {
+    memory.* = .{};
+    if (try Share.of(info.pNext)) |share| {
+        const image = root.waiting orelse return error.BadHandle;
+        try root.ask("receive", .{ image, share });
+        root.waiting = null;
+    } else if (info.memoryTypeIndex != 0) {
+        memory.host = .{ .bytes = &.{}, .read_back = info.memoryTypeIndex == 2 };
+        try root.ask("makeHost", .{ &memory.host.?, info.allocationSize });
+    }
 }
 
 fn vkFreeMemory(handle: vk.VkDevice, given: vk.VkDeviceMemory, _: Hooks) callconv(.c) void {
@@ -816,27 +914,11 @@ fn vkCreatePipelineLayout(
         return refuse("this layout of a pipeline");
     }
     for (layout.sets[0..sets.len], sets) |*to, given| to.* = objectOf(port.SetLayout, given);
-    root.ask("makeLayout", .{layout}) catch |failure| return resultOf(failure);
     out.* = @ptrCast(layout);
     return success;
 }
 
-fn vkDestroyPipelineLayout(
-    handle: vk.VkDevice,
-    given: vk.VkPipelineLayout,
-    _: Hooks,
-) callconv(.c) void {
-    const layout = objectOf(port.PipelineLayout, given) orelse return;
-    rootOf(handle).ask("dropLayout", .{layout});
-}
-
-fn chained(comptime T: type, first: ?*const anyopaque, wanted: c_uint) ?*const T {
-    var at: ?*const vk.VkBaseInStructure = @ptrCast(@alignCast(first));
-    while (at) |one| : (at = one.pNext) {
-        if (one.sType == wanted) return @ptrCast(@alignCast(one));
-    }
-    return null;
-}
+fn vkDestroyPipelineLayout(_: vk.VkDevice, _: vk.VkPipelineLayout, _: Hooks) callconv(.c) void {}
 
 fn variantOf(info: *const vk.VkSpecializationInfo) port.Failure!u32 {
     var variant: u32 = 0;
@@ -860,6 +942,10 @@ fn makePipeline(
         const special = stage.pSpecializationInfo;
         if (special != null) variant = try variantOf(special);
     }
+    for (stages) |given| if (given) |program| {
+        const known = program.variants.len;
+        if (known > 1 and variant >= known) return error.Unsupported;
+    };
     const kinds = vk.VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     const targets = chained(vk.VkPipelineRenderingCreateInfo, info.pNext, kinds) orelse
         return error.Unsupported;
@@ -1460,4 +1546,68 @@ fn vkCmdClearColorImage(
         .layer = range.baseArrayLayer,
         .layers = @min(range.layerCount, image.layers - range.baseArrayLayer),
     } });
+}
+
+const testing = std.testing;
+
+test "a call struct gets each of its names, and no name that it does not have" {
+    const Few = struct { vkCmdEndRendering: Pfn("CmdEndRendering") };
+    const found = callOf(struct {}, Few, "vkCmdEndRendering");
+    const wanted: vk.PFN_vkVoidFunction = @ptrCast(&vkCmdEndRendering);
+    try testing.expect(found == wanted and found != null);
+    try testing.expect(callOf(struct {}, Few, "vkCmdDraw") == null);
+}
+
+test "a window offers a paced mode, a mode of the newest image and a torn mode" {
+    var modes: [4]vk.VkPresentModeKHR = undefined;
+    var count: u32 = modes.len;
+    const result = vkGetPhysicalDeviceSurfacePresentModesKHR(null, null, &count, &modes);
+    try testing.expectEqual(success, result);
+    var known: std.EnumSet(port.Mode) = .empty;
+    for (modes[0..count]) |mode| known.insert(modeOf(mode));
+    try testing.expectEqual(3, count);
+    try testing.expectEqual(3, known.count());
+}
+
+test "a device offers the import of shared textures, and a short list says so" {
+    var room: [4]vk.VkExtensionProperties = undefined;
+    var count: u32 = room.len;
+    const all = vkEnumerateDeviceExtensionProperties(null, null, &count, &room);
+    try testing.expectEqual(success, all);
+    const shares = for (room[0..count]) |*one| {
+        const name = std.mem.sliceTo(&one.extensionName, 0);
+        if (std.mem.eql(u8, name, "VK_KHR_external_memory_win32")) break true;
+    } else false;
+    try testing.expect(shares);
+    count = 1;
+    const cut = vkEnumerateDeviceExtensionProperties(null, null, &count, &room);
+    try testing.expectEqual(vk.VK_INCOMPLETE, cut);
+    try testing.expectEqual(1, count);
+}
+
+test "a window has the images that were asked, and one more where the index is counted" {
+    try testing.expectEqual(3, countOf(0, false));
+    try testing.expectEqual(5, countOf(5, false));
+    try testing.expectEqual(chain_most, countOf(20, false));
+    try testing.expectEqual(4, countOf(3, true));
+    try testing.expectEqual(chain_most, countOf(20, true));
+}
+
+test "constants go to memory that the processor writes" {
+    const uniform: u32 = vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    const copies: u32 = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    try testing.expectEqual(0, memoryOf(uniform | copies) & local_memory);
+    try testing.expect(memoryOf(copies) & local_memory != 0);
+    try testing.expect(memoryOf(vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) & local_memory != 0);
+}
+
+test {
+    _ = formats;
+    _ = programs;
+    _ = records;
+    _ = @import("share.zig");
+    _ = @import("d3d12_state.zig");
+    _ = @import("d3d12_plan.zig");
+    _ = @import("d3d11_feed.zig");
+    if (builtin.os.tag == .windows) _ = @import("d3d11_gpu.zig");
 }

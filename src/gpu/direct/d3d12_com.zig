@@ -8,7 +8,7 @@ const log = std.log.scoped(.direct);
 const removed = [_]u32{ 0x887a0005, 0x887a0006, 0x887a0007, 0x887a0020 };
 const no_memory = 0x8007000e;
 
-fn guid(first: u32, second: u16, third: u16, rest: [8]u8) d.IID {
+pub fn guid(first: u32, second: u16, third: u16, rest: [8]u8) d.IID {
     return .{ .Data1 = first, .Data2 = second, .Data3 = third, .Data4 = rest };
 }
 
@@ -61,6 +61,9 @@ const ids = struct {
     const chain = guid(0x94d99bdb, 0xf1f8, 0x4ab0, .{
         0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1,
     });
+    const mutex = guid(0x9d8e1289, 0xd7b3, 0x465f, .{
+        0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d,
+    });
 };
 
 pub fn idOf(comptime T: type) *const d.IID {
@@ -81,6 +84,7 @@ pub fn idOf(comptime T: type) *const d.IID {
         d.IDXGIFactory6 => &ids.chooser,
         d.IDXGIAdapter1 => &ids.adapter,
         d.IDXGISwapChain3 => &ids.chain,
+        d.IDXGIKeyedMutex => &ids.mutex,
         else => @compileError("no GUID is written for " ++ @typeName(T)),
     };
 }
