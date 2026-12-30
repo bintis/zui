@@ -6,7 +6,6 @@ const model = @import("scene.zig");
 const features = @import("features.zig");
 const sheets = @import("sheets.zig");
 const glass = @import("glass.zig");
-const surf = @import("surface.zig");
 const tex = @import("textures.zig");
 const vk = @import("vulkan");
 const system = @import("gpu/window_system.zig");
@@ -19,14 +18,19 @@ const Image = targets.Image;
 const Scene = model.Scene;
 const Atlas = @import("atlas.zig").Atlas;
 
-const epoch_limit_ns = 1000 * std.time.ns_per_s;
+const common = @import("frame.zig");
+const queries = @import("backends/vulkan/status.zig");
+const scrolling = @import("backends/vulkan/scroll.zig");
+const epoch_limit_ns = common.epoch_limit_ns;
 pub const layer_parts = 4;
 pub const glass_parts = layer_parts + 1;
 const quiet_share = 4;
 const busy_share = 8;
-const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
+const commands = @import("backends/commands.zig");
+const strides = commands.strides;
 const store_step = 256 / 32;
-const pixel_limit = 1 << 20;
+const coverage_mod = @import("damage.zig");
+const layers_plan = @import("backends/layers.zig");
 const grain = 0.99 / 255.0;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
@@ -43,7 +47,7 @@ const transfer_access = vk.VK_ACCESS_TRANSFER_READ_BIT | vk.VK_ACCESS_TRANSFER_W
 const shader_read = vk.VK_ACCESS_SHADER_READ_BIT;
 const transfer_write = vk.VK_ACCESS_TRANSFER_WRITE_BIT;
 
-const Record = enum { instances, transforms, clips, gradients, motions };
+const Record = commands.Record;
 const Stage = enum { paint, painted, blur, ready };
 
 pub fn screen(phone: bool) zui.Options {
@@ -51,10 +55,7 @@ pub fn screen(phone: bool) zui.Options {
     return .{ .present = .mailbox, .spare = true };
 }
 
-pub fn cleared(blended: bool, background: zui.Color) [4]f32 {
-    const a = if (blended) std.math.clamp(background[3], 0, 1) else 1;
-    return .{ background[0] * a, background[1] * a, background[2] * a, a };
-}
+pub const cleared = common.cleared;
 
 const Store = struct {
     buffer: targets.Buffer = .{},
@@ -96,21 +97,9 @@ pub const Layer = struct {
         };
     }
 
-    pub fn span(layer: Layer) [2]u32 {
-        return .{ layer.image.width * layer.down, layer.image.height * layer.down };
-    }
-
-    pub fn limit(layer: Layer, texels: Image) [2]f32 {
-        const V = @Vector(2, f32);
-        const box: V = .{ layer.box[2], layer.box[3] };
-        const full: V = @floatFromInt(@as(@Vector(2, u32), layer.span()));
-        const half: V = @floatFromInt(@Vector(2, u32){ texels.width, texels.height });
-        const covered = @floor(box / (full / half));
-        return @max(@as(V, @splat(0)), (covered - @as(V, @splat(0.5))) / half);
-    }
+    pub const span = layers_plan.span;
+    pub const limit = layers_plan.limit;
 };
-
-const Fit = struct { box: [4]f32, need: [2]u32, down: u32 };
 
 const unclaimed: u16 = model.none - 1;
 
@@ -129,6 +118,7 @@ pub const Canvas = struct {
     target: *targets.Target,
     pipelines: *pipes.Pipelines,
     size: zui.Size,
+    coverage: coverage_mod.View = undefined,
     atlas: *Atlas,
     seat: u3 = 0,
     version: u64 = 0,
@@ -150,6 +140,33 @@ pub const Canvas = struct {
     owns: bool = false,
     exported: [2]zui.Buffer = undefined,
     glass: glass.Stores = .{},
+    bands: @import("scroll.zig").State = .{},
+
+    const Access = @import("frame.zig").Access(Canvas);
+    pub const scroll = Access.scroll;
+    pub const picture = Access.picture;
+    pub const pictureSize = Access.pictureSize;
+    pub const glyphPage = Access.glyphPage;
+    pub const glyphUpdate = Access.glyphUpdate;
+    pub const glyphDrop = Access.glyphDrop;
+    pub const setVisible = Access.setVisible;
+    pub const setOptimizations = Access.setOptimizations;
+    pub const hit = Access.hit;
+    pub const scene = Access.scene;
+    pub const damage = Access.damage;
+    pub const damageAll = Access.damageAll;
+    pub const deviceBox = Access.deviceBox;
+    pub const pictureFullRes = Access.pictureFullRes;
+    pub const updateStream = Access.updateStream;
+    pub const importKeyed = Access.importKeyed;
+    pub const dropPicture = Access.dropPicture;
+    pub const edge = Access.edge;
+    pub const layerFit = Access.layerFit;
+    const logical = Access.logical;
+    pub const prepare = queries.prepare;
+    pub const status = queries.status;
+    pub const capabilities = queries.capabilities;
+    pub const diagnostics = queries.diagnostics;
 
     pub fn open(gpa: Allocator, surface: zui.Surface, size: zui.Size) zui.Error!*Canvas {
         const atlas = try Atlas.openOwned(gpa, surface.display);
@@ -229,10 +246,11 @@ pub const Canvas = struct {
             .seat = seat,
             .spares = opt.spare,
         };
+        c.coverage = .bind(target, &c.size);
         for (&c.scenes, 0..) |*s, at| {
             s.* = Scene.init(gpa, &atlas.textures, @intCast(@as(u5, c.seat) * c.scenes.len + at));
             s.scale = size.scale;
-            s.home = c;
+            s.home = &c.coverage;
         }
         errdefer c.release();
         for (std.enums.values(Record)) |table| {
@@ -259,7 +277,8 @@ pub const Canvas = struct {
         for (c.layers.items) |layer| c.drop(layer);
         sheets.clean(c);
         glass.freeStores(c);
-        if (c.set != null) t.destroy(.{ .set = c.set });
+        scrolling.clear(c);
+        if (c.set != null) t.destroy(.{ .main_set = c.set });
         for (&c.transforms, &c.motions) |*transforms, *motions| {
             transforms.deinit(c.gpa);
             motions.deinit(c.gpa);
@@ -275,10 +294,13 @@ pub const Canvas = struct {
         if (layer.set != null) c.target.retire(.{ .set = layer.set });
         if (layer.soft.handle != null) c.target.retire(.{ .image = layer.soft });
         if (layer.soft_set != null) c.target.retire(.{ .set = layer.soft_set });
-        if (layer.bound.set != null) c.target.retire(.{ .set = layer.bound.set });
+        if (layer.bound.set != null) c.target.retire(.{ .glass_set = layer.bound.set });
     }
 
     pub fn resize(c: *Canvas, size: zui.Size) void {
+        const presented = c.target.session.submitted > 0;
+        const scale_changed = presented and c.size.scale != size.scale;
+        if (c.target.session.paused(c.size) or scale_changed) c.target.whole = true;
         c.size = size;
         c.target.resize(size.width, size.height);
         for (&c.scenes) |*s| s.scale = size.scale;
@@ -294,72 +316,22 @@ pub const Canvas = struct {
         c.target.detach();
     }
 
-    pub fn scene(c: *Canvas, index: u8) *Scene {
-        return &c.scenes[index];
-    }
-
-    pub fn damage(c: *Canvas, rect: zui.Rect) void {
-        c.target.addDamage(c.deviceBox(rect));
-    }
-
-    pub fn damageAll(c: *Canvas) void {
-        const t = c.target;
-        const scale = c.size.scale;
-        for (&c.scenes) |*s| {
-            t.whole = t.whole or s.whole;
-            for (s.damage.items) |rect| c.damage(rect);
-            s.damage.clearRetainingCapacity();
-            s.whole = false;
-        }
-        var grew = !t.whole and t.damaged > 0;
-        while (grew) {
-            grew = false;
-            for (&c.scenes) |*s| for (s.now.nodes.items, 0..) |*n, at| {
-                if (!n.hasBackdrop()) continue;
-                const pad: f32 = if (n.effect != model.none) pad: {
-                    const e = &s.now.effects.items[n.effect];
-                    if (!e.reads()) continue;
-                    break :pad @floatFromInt(e.padPixels(scale));
-                } else @ceil(n.backdrop_blur * scale);
-                const rect = c.edge(s.clipped(@intCast(at))).rect;
-                if (rect.w <= 0 or rect.h <= 0) continue;
-                if (t.complete(c.deviceBox(model.widen(rect, pad / scale)))) grew = true;
-            };
-        }
-    }
-
-    pub fn deviceBox(c: *const Canvas, r: zui.Rect) [4]i32 {
-        const s = c.size.scale;
-        return .{
-            pixel(@floor(r.x * s)),        pixel(@floor(r.y * s)),
-            pixel(@ceil((r.x + r.w) * s)), pixel(@ceil((r.y + r.h) * s)),
-        };
-    }
-
-    pub fn pictureFullRes(
-        c: *Canvas,
-        key: []const u8,
-        pixels: zui.Pixels,
-        opts: surf.SurfaceOptions,
-    ) Allocator.Error!void {
-        return c.atlas.pictureFullRes(key, pixels, opts);
-    }
-
-    pub fn updateStream(c: *Canvas, key: []const u8, pixels: zui.Pixels) Allocator.Error!void {
-        return c.atlas.updateStream(key, pixels);
-    }
-
-    pub fn importExternal(c: *Canvas, key: []const u8, desc: surf.ExternalTexture) !void {
-        return c.atlas.importExternal(key, desc);
-    }
-
-    pub fn dropPicture(c: *Canvas, key: []const u8) void {
-        c.atlas.dropPicture(key);
+    pub fn importExternal(c: *Canvas, key: []const u8, desc: zui.ExternalTexture) !void {
+        return Access.importExternal(c, key, desc);
     }
 
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32 {
+        if (c.atlas.boundStream() != null) {
+            const p = c.atlas.textures.pictures.getPtr(key) orelse return null;
+            if (p.ready) return .{ p.width, p.height };
+            c.flushStream() catch |err| {
+                if (err != error.Busy) _ = gpu.failedOnce("Canvas.flushStream", err);
+                return null;
+            };
+        }
         const due = c.atlas.due(c.target, key) orelse return null;
         const item = due.upload orelse return due.size;
+        if (!c.target.recording and c.atlas.bindStream(due.at)) return due.size;
         c.record(item) catch |failure| {
             if (failure != error.Busy) _ = gpu.failedOnce("Canvas.record", failure);
             return null;
@@ -383,7 +355,7 @@ pub const Canvas = struct {
         const image = &c.atlas.arrays[u.texture];
         try c.target.move(image, write_layout);
         try c.copyLevels(c.atlas.held[u.texture], image, u, span);
-        t.pictures.getPtr(key).?.ready = true;
+        t.publish(key);
         return true;
     }
 
@@ -403,6 +375,7 @@ pub const Canvas = struct {
         const t = c.target;
         if (t.recording or t.changed() or t.exports.len > 0) return false;
         if (!t.trim(targets.staging_keep)) return true;
+        if (c.bands.active == null) scrolling.clear(c);
         if (c.spares) c.spare(tex.rest_share);
         var done: u64 = 0;
         for (&c.scenes) |*s| for (s.now.nodes.items, 0..) |*n, at| {
@@ -430,12 +403,12 @@ pub const Canvas = struct {
         var image = try Image.create(t.device, shape, gpu.color_format, layer_usage);
         errdefer image.destroy(t.device);
         const set = try c.pipelines.textureSet(image.view);
-        errdefer c.pipelines.free(set);
+        errdefer c.pipelines.recycle(.texture, set);
         var soft: Image = .{};
         if (blurred) soft = try Image.create(t.device, shape, gpu.color_format, layer_usage);
         errdefer soft.destroy(t.device);
         const soft_set = if (blurred) try c.pipelines.textureSet(soft.view) else null;
-        errdefer if (blurred) c.pipelines.free(soft_set);
+        errdefer if (blurred) c.pipelines.recycle(.texture, soft_set);
         try c.crop(&layer.image, &image);
         if (blurred) try c.crop(&layer.soft, &soft);
         c.drop(layer.*);
@@ -479,6 +452,7 @@ pub const Canvas = struct {
         for (c.layers.items) |layer| c.drop(layer);
         sheets.clean(c);
         glass.freeStores(c);
+        scrolling.clear(c);
         c.layers.clearAndFree(c.gpa);
         const whole = for (c.scenes) |s| {
             if (!s.diff) break false;
@@ -516,11 +490,13 @@ pub const Canvas = struct {
         for (c.layers.items) |layer| m.layers += layer.held();
         for (c.sheets.items) |sheet| m.layers += sheet.spare();
         for (t.blocks.items) |block| m.layers += block.spare();
-        m.layers += c.backdrop.held() + c.glass.held();
+        m.layers += c.backdrop.held() + c.glass.held() + t.band_image.footprint;
         m.records += c.glass.buffer.footprint;
         for (c.stores) |store| m.records += store.buffer.footprint;
         for (t.slots) |slot| m.staging += slot.staging.footprint;
+        if (c.atlas.boundStream()) |u| m.staging += u.bytes.len;
         for (t.shots) |shot| m.taps += shot.buffer.footprint;
+        m.taps += t.overrun.buffer.footprint;
         return m;
     }
 
@@ -547,31 +523,26 @@ pub const Canvas = struct {
     }
 
     pub fn frame(c: *Canvas, now_ns: u64, background: zui.Color) zui.Frame {
-        c.target.now_ns = now_ns;
-        c.target.laps.start();
+        const t = c.target;
+        t.session.metrics = .{};
+        if (t.session.paused(c.size) or t.session.detached or t.device.lost()) return common.idle;
+        t.session.busy = false;
+        t.now_ns = now_ns;
+        t.laps.start();
         c.atlas.collect();
-        c.atlas.textures.start();
         defer c.atlas.textures.running = false;
-        c.atlas.textures.frame += 1;
-        var active = false;
-        for (&c.scenes) |*s| active = s.advance(now_ns) or active;
-        if (now_ns -% c.epoch_ns > epoch_limit_ns) {
-            c.epoch_ns = now_ns;
-            for (&c.scenes) |*s| s.moved = true;
-        }
+        const active = common.sample(c, now_ns);
         c.glass.used = 0;
         c.glass.planned = false;
-        const seconds: f64 = @floatFromInt(now_ns -% c.epoch_ns);
-        c.now = @floatCast(seconds / std.time.ns_per_s);
         const loaded = c.still() or !std.meta.isError(c.upload());
         c.damageAll();
         c.target.laps.end(.upload);
         var shown: zui.Frame = .{ .drawn = false, .more = false, .instances = 0, .draws = 0 };
         shown.drawn = c.show(loaded, background, &shown);
-        const unread = c.target.unread > 0;
-        shown.more = active or c.atlas.textures.pending() or c.target.changed() or unread;
-        for (&c.scenes) |*s| shown.step_ns = @min(shown.step_ns, s.step_ns);
-        shown.clear = c.target.blended;
+        common.finish(c, &shown, active);
+        queries.record(c, shown);
+        if (t.device.lost() or t.session.detached) shown.more = false;
+        if (!shown.drawn and shown.more and t.changed() and !t.stale) t.session.busy = true;
         shown.buffer = c.target.shown;
         shown.fence = c.target.fence;
         c.target.shown = null;
@@ -604,6 +575,13 @@ pub const Canvas = struct {
         c.atlas.sync(index) catch t.clear(@intCast(index));
     }
 
+    fn flushStream(c: *Canvas) !void {
+        const command = c.atlas.boundStream() orelse return;
+        try c.atlas.own(c.target);
+        try c.record(command);
+        c.atlas.sent(0);
+    }
+
     fn upload(c: *Canvas) !void {
         c.copying = false;
         const t = &c.atlas.textures;
@@ -611,6 +589,7 @@ pub const Canvas = struct {
         const busy = c.target.changed() or for (&c.scenes) |*s| {
             if (s.whole or s.damage.items.len > 0) break true;
         } else false;
+        try c.flushStream();
         t.arrange(busy);
         for (0..pipes.arrays) |index| try c.atlas.sync(index);
         for (0..2) |phase| {
@@ -733,26 +712,11 @@ pub const Canvas = struct {
                 .draw => |r| r,
                 .layer, .backdrop => continue,
             };
-            if (range.count == 0) continue;
-            var p: usize = range.first >> 8;
-            const last = @as(usize, range.first) + range.count - 1;
-            const p1 = @min(last >> 8, (total - 1) >> 8);
-            while (p <= p1) {
-                if ((s.sent.items[p >> 6] >> @intCast(p & 63)) & 1 != 0) {
-                    p += 1;
-                    continue;
-                }
-                var end_p = p + 1;
-                while (end_p <= p1) : (end_p += 1) {
-                    if ((s.sent.items[end_p >> 6] >> @intCast(end_p & 63)) & 1 != 0) break;
-                }
-                const first_i = p << 8;
-                const end_i = @min(end_p << 8, total);
-                const bytes = std.mem.sliceAsBytes(s.now.instances.items[first_i..end_i]);
-                try c.put(.instances, @as(u64, base) + first_i, bytes);
-                while (p < end_p) : (p += 1) {
-                    s.sent.items[p >> 6] |= @as(u64, 1) << @intCast(p & 63);
-                }
+            var pages = commands.Pages.pending(s, range.first, range.count);
+            while (pages.next()) |part| {
+                const data = s.now.instances.items[part[0]..part[1]];
+                try c.put(.instances, @as(u64, base) + part[0], std.mem.sliceAsBytes(data));
+                pages.finish(part[1]);
             }
         }
     }
@@ -943,7 +907,7 @@ pub const Canvas = struct {
         }
         try t.hold(1);
         const set = try c.pipelines.mainSet(handles, views);
-        if (c.set != null) t.retire(.{ .set = c.set });
+        if (c.set != null) t.retire(.{ .main_set = c.set });
         c.set = set;
         c.stale = false;
     }
@@ -984,7 +948,7 @@ pub const Canvas = struct {
             shape.levels = @min(k.levels, 2);
             const span = try t.reserve(64, 16);
             try t.hold(1);
-            var image = try Image.create(t.device, shape, k.format, usage);
+            var image = try Image.create(t.device, shape, targets.formatOf(k.format), usage);
             defer t.retire(.{ .image = image });
             try t.move(&image, write_layout);
             if (!k.block) try c.wipe(&image, 0);
@@ -1012,21 +976,7 @@ pub const Canvas = struct {
             rect.* = c.logical(@floatFromInt(sides));
         }
         const rects = logicals[0..areas.len];
-        var used: u16 = 0;
-        for (&c.scenes) |*s| {
-            const nodes = s.now.nodes.items;
-            for (nodes, 0..) |*n, at| {
-                n.image = model.none;
-                if (!n.layered() or bare(nodes, at)) continue;
-                var up = n.parent;
-                while (up != model.none and !nodes[up].layered()) up = nodes[up].parent;
-                const inner = up != model.none and nodes[up].image != model.none;
-                const box = c.edge(s.clipped(@intCast(at))).rect;
-                if (!inner and !model.touches(box, rects)) continue;
-                n.image = used;
-                used += 1;
-            }
-        }
+        const used = layers_plan.mark(c, rects);
         c.used_layers = used;
         while (c.layers.items.len < used) try c.layers.append(c.gpa, .{});
         while (!c.owns and c.layers.items.len > layered(&c.scenes)) {
@@ -1044,8 +994,10 @@ pub const Canvas = struct {
         try sheets.furnish(c);
         t.laps.end(.made);
         try c.paintLayers(rects, shown);
+        try scrolling.update(c, shown);
         t.laps.end(.layers);
         const clear = cleared(t.blended, background);
+        t.session.clear = clear;
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
         for (areas, rects) |area, rect| {
             const buffer = try t.draw(&t.canvas, clear, area);
@@ -1058,22 +1010,12 @@ pub const Canvas = struct {
                     .target = &t.canvas,
                     .area = area,
                 };
-                try c.run(pass, s, rect, null, shown);
+                if (c.bands.active == index) {
+                    try scrolling.show(c, pass, shown);
+                } else try c.run(pass, s, rect, null, shown);
             }
             t.drawn();
         }
-    }
-
-    pub fn edge(c: *const Canvas, k: ?zui.Clip) zui.Clip {
-        const s = c.size.scale;
-        const w: f32 = @floatFromInt(c.target.width);
-        const h: f32 = @floatFromInt(c.target.height);
-        return k orelse .{ .rect = .{ .w = w / s, .h = h / s } };
-    }
-
-    fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
-        const at = sides / @as(@Vector(4, f32), @splat(c.size.scale));
-        return .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
     }
 
     fn paintLayers(c: *Canvas, rects: []const zui.Rect, shown: *zui.Frame) !void {
@@ -1085,7 +1027,7 @@ pub const Canvas = struct {
             const group: u16 = @intCast(at);
             const room = c.layerFit(s, group);
             layer.box = room.box;
-            if (layer.key != 0 and layer.key == layer.want) continue;
+            if (t.session.reuseLayer(layer.key != 0 and layer.key == layer.want)) continue;
             layer.key = 0;
             layer.down = room.down;
             layer.tag = n.tag;
@@ -1185,37 +1127,11 @@ pub const Canvas = struct {
         if (alone) t.drawn();
     }
 
-    pub fn layerFit(c: *const Canvas, s: *const Scene, at: u16) Fit {
-        const nodes = s.now.nodes.items;
-        const rect = c.edge(s.within(at, nodes[at].inner)).rect;
-        const corners = c.deviceBox(rect);
-        const free = nodes[at].inner != nodes[at].clip;
-        const low: i32 = if (free) -pixel_limit else 0;
-        const wide: i32 = if (free) pixel_limit else @intCast(c.target.width);
-        const high: i32 = if (free) pixel_limit else @intCast(c.target.height);
-        const left = std.math.clamp(corners[0], low, wide - 1);
-        const top = std.math.clamp(corners[1], low, high - 1);
-        const right = std.math.clamp(corners[2], left + 1, wide);
-        const bottom = std.math.clamp(corners[3], top + 1, high);
-        const down = glass.shrink(nodes[at].blur * c.size.scale);
-        var start: f32 = @floatFromInt(top);
-        var size = [2]u32{ @intCast(right - left), @intCast(bottom - top) };
-        if (down > 1 and top == corners[1] and bottom == corners[3] and drifts(nodes, at)) {
-            start = rect.y * c.size.scale;
-            const long = @ceil(rect.h * c.size.scale - 1.0 / 256.0);
-            size[1] = @intFromFloat(@max(1, long));
-        }
-        return .{
-            .box = .{ @floatFromInt(left), start, @floatFromInt(size[0]), @floatFromInt(size[1]) },
-            .need = .{ (size[0] + down - 1) / down, (size[1] + down - 1) / down },
-            .down = down,
-        };
-    }
-
     fn layerSlot(c: *Canvas, s: *const Scene, at: u16, claim: bool) u16 {
         const room = c.layerFit(s, at);
         const key = s.layerKey(at, room.box);
         const small = sheets.packs(s.now.nodes.items, at, room.need);
+        const tag = s.now.nodes.items[at].tag;
         var chosen: usize = 0;
         var least: u64 = std.math.maxInt(u64);
         const matched = for (c.layers.items, 0..) |item, index| {
@@ -1229,7 +1145,9 @@ pub const Canvas = struct {
                 item.image.width < room.need[0] or item.image.height < room.need[1];
             const area = @as(u64, item.image.width) * item.image.height;
             const cost = (@as(u64, @intFromBool(grows)) << 48) | area;
-            if (cost < least) {
+            const retained = small and !grows and tag != 0 and item.tag == tag;
+            const prefer = cost == least and retained and c.layers.items[chosen].tag != tag;
+            if (cost < least or prefer) {
                 least = cost;
                 chosen = index;
             }
@@ -1270,12 +1188,11 @@ pub const Canvas = struct {
         most: [2]f32,
     ) !void {
         const zero: [4]f32 = @splat(0);
-        var part = vk.VkRect2D{
+        const part = vk.VkRect2D{
             .offset = .{ .x = 0, .y = 0 },
-            .extent = .{ .width = to.width, .height = to.height },
+            .extent = sheets.extentOf(.{ to.width, to.height }, most),
         };
         try sheets.aim(c, from, to, zero, part);
-        part.extent = sheets.extentOf(.{ to.width, to.height }, most);
         const size = @Vector(2, f32){ @floatFromInt(to.width), @floatFromInt(to.height) };
         try sheets.sweep(c, to, .{
             .size = size,
@@ -1301,15 +1218,21 @@ pub const Canvas = struct {
         defer c.steps.shrinkRetainingCapacity(first);
         try s.steps(area, from, &c.steps);
         if (c.steps.items.len == first) return;
-        try c.program(pass);
+        var bound = false;
         const d = &c.target.device.d;
         const base = c.stores[@backingInt(Record.instances)].base[pass.scene];
         const layout = c.pipelines.program_layout;
         for (c.steps.items[first..]) |step| switch (step) {
             .draw => |range| {
                 const at: u32 = base + range.first;
-                const offset = @offsetOf(pipes.Push, "instance_base");
-                d.vkCmdPushConstants(pass.buffer, layout, pipes.stages, offset, @sizeOf(u32), &at);
+                if (bound) {
+                    const offset = @offsetOf(pipes.Push, "instance_base");
+                    const size = @sizeOf(u32);
+                    d.vkCmdPushConstants(pass.buffer, layout, pipes.stages, offset, size, &at);
+                } else {
+                    try c.program(pass, at);
+                    bound = true;
+                }
                 d.vkCmdDraw(pass.buffer, 6, range.count, 0, 0);
                 shown.instances += range.count;
                 shown.draws += 1;
@@ -1320,12 +1243,12 @@ pub const Canvas = struct {
                 const own: ?zui.Clip = if (n.box()) |r| .{ .rect = r } else null;
                 const clip = c.edge(if (n.fade == null) s.clipped(at) else own);
                 try c.composite(pass, c.layers.items[n.image], 0, n.fade, .{ 1, 1 }, 1, clip);
-                try c.program(pass);
+                bound = false;
             },
             .backdrop => |at| {
                 if (comptime features.needs_glass_pipeline) {
                     if (try glass.drawPane(c, pass, s, at)) {
-                        try c.program(pass);
+                        bound = false;
                         continue;
                     }
                 }
@@ -1392,12 +1315,12 @@ pub const Canvas = struct {
                 } else {
                     try c.composite(pass, c.backdrop, n.backdrop_blur, null, tone, a, clip);
                 }
-                try c.program(pass);
+                bound = false;
             },
         };
     }
 
-    fn program(c: *Canvas, pass: Pass) !void {
+    fn program(c: *Canvas, pass: Pass, first: u32) !void {
         const d = &c.target.device.d;
         const p = c.pipelines;
         const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -1411,6 +1334,7 @@ pub const Canvas = struct {
             .scale = c.size.scale,
             .now = c.now,
             .bases = bases,
+            .instance_base = first,
         };
         const size = @sizeOf(pipes.Push);
         d.vkCmdPushConstants(pass.buffer, p.program_layout, pipes.stages, 0, size, &push);
@@ -1426,57 +1350,14 @@ pub const Canvas = struct {
         alpha: f32,
         k: zui.Clip,
     ) !void {
-        const lim = pass.viewport orelse [2]u32{ pass.target.width, pass.target.height };
-        var box: [4]i32 = undefined;
-        var spot: [4]f32 = undefined;
-        const share = @as(f32, @floatFromInt(lim[0])) / pass.view[0];
-        const sight = model.widen(k.rect, blur + 1 / c.size.scale).ends();
-        for (lim, layer.span(), pass.origin, 0..) |end, long, start, i| {
-            const lo = (layer.box[i] - start) * share;
-            const hi = (layer.box[i] + layer.box[i + 2] - start) * share;
-            spot[i] = lo;
-            spot[i + 2] = 1 / (@as(f32, @floatFromInt(long)) * share);
-            const near = @max(lo, (sight[i] * c.size.scale - start) * share);
-            const last = @min(hi, (sight[i + 2] * c.size.scale - start) * share);
-            box[i] = @max(0, @as(i32, @intFromFloat(@floor(near))));
-            box[i + 2] = @min(@as(i32, @intFromFloat(@ceil(last))), @as(i32, @intCast(end)));
-        }
-        const cut = targets.regionOf(zui.Region.edges(box).overlap(targets.boxOf(pass.area)));
-        if (cut.extent.width == 0 or cut.extent.height == 0) return;
-        const r = k.rect;
+        const area = targets.boxOf(pass.area);
+        const setup = layers_plan.compose(c, pass, area, layer, blur, fade, tone, alpha, k);
+        const plan = setup orelse return;
+        const cut = targets.regionOf(plan.cut);
+        const whole = plan.whole;
+        var values = plan.values;
         const d = &c.target.device.d;
         const p = c.pipelines;
-        const scale = c.size.scale;
-        var at = [2]f32{ layer.box[0], layer.box[1] };
-        var size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
-        const whole = layer.cell != null or at[1] == @floor(at[1]);
-        var part: [4]f32 = .{ 0, 0, 1, 1 };
-        if (layer.cell) |cell| {
-            const row: f32 = @floatFromInt(cell.sheet.top(cell.at) * layer.down);
-            const high: f32 = @floatFromInt(cell.sheet.tall.height * layer.down);
-            part = .{ 0, row / high, 1, size[1] / high };
-            at[1] -= row;
-            size[1] = high;
-        }
-        const unit = scale * share;
-        const left, const top = .{ layer.box[0] * share, layer.box[1] * share };
-        const widths: @Vector(4, f32) = fade orelse [4]f32{ 0, 0, 0, 0 };
-        const spread = blur * scale / 12 / size[1];
-        const most = if (blur > 0) layer.limit(layer.soft) else [2]f32{ 0, 0 };
-        var values: pipes.Filter = .{
-            .destination = .{
-                2 * (at[0] - pass.origin[0]) / pass.view[0] - 1,
-                2 * (at[1] - pass.origin[1]) / pass.view[1] - 1,
-                2 * size[0] / pass.view[0],
-                2 * size[1] / pass.view[1],
-            },
-            .edge_width = widths * @as(@Vector(4, f32), @splat(unit)),
-            .edge_box = .{ r.x * unit - left, r.y * unit - top, r.w * unit, r.h * unit },
-            .spot = spot,
-            .source = part,
-            .filter_value = .{ tone[0], tone[1], alpha, k.radius * unit },
-            .blur = if (blur > 0) .{ 0, spread, most[0], most[1] } else @splat(0),
-        };
         const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
         d.vkCmdBindPipeline(pass.buffer, graphics, try p.filter());
         const filter = p.filter_layout;
@@ -1517,34 +1398,7 @@ pub const Canvas = struct {
     }
 };
 
-fn bare(nodes: []const model.Node, at: usize) bool {
-    if (nodes[at].item_end > nodes[at].item_first) return false;
-    for (nodes[at + 1 ..]) |n| {
-        if (n.parent == model.none or n.parent < at) break;
-        if (n.hasBackdrop()) return false;
-    }
-    return true;
-}
-
-fn drifts(nodes: []const model.Node, at: usize) bool {
-    for (nodes[at..], at..) |*n, index| {
-        if (index > at and (n.parent == model.none or n.parent < at)) break;
-        if (n.hasBackdrop() or (n.layered() and n.blur <= 0)) return false;
-    }
-    return true;
-}
-
-pub fn layered(scenes: []const Scene) usize {
-    var count: usize = 0;
-    for (scenes) |*s| {
-        for (s.now.nodes.items) |n| count += @intFromBool(n.layered());
-    }
-    return count;
-}
-
-fn pixel(value: f32) i32 {
-    return @intFromFloat(std.math.clamp(value, -pixel_limit, pixel_limit));
-}
+pub const layered = layers_plan.layered;
 
 test "pooled layer size leaves limit texel, paint pass, and composite scissor invariant" {
     const Mock = struct {
@@ -1555,7 +1409,15 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         var push_view: [2]f32 = .{ 0, 0 };
         var draws: usize = 0;
         var grains: usize = 0;
-        fn begin(_: vk.VkCommandBuffer, _: [*c]const vk.VkRenderingInfo) callconv(.c) void {}
+        var passes: usize = 0;
+        var rendered: [3]vk.VkRect2D = undefined;
+        fn begin(
+            _: vk.VkCommandBuffer,
+            info: [*c]const vk.VkRenderingInfo,
+        ) callconv(.c) void {
+            rendered[passes] = info[0].renderArea;
+            passes += 1;
+        }
         fn finish(_: vk.VkCommandBuffer) callconv(.c) void {}
         fn draw(_: vk.VkCommandBuffer, _: u32, _: u32, _: u32, _: u32) callconv(.c) void {
             draws += 1;
@@ -1683,10 +1545,11 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         .size = .{ .width = 3840, .height = 2160, .scale = 2 },
         .atlas = &atlas,
     };
+    c.coverage = .bind(&target, &c.size);
     for (&c.scenes, 0..) |*s, at| {
         s.* = Scene.init(gpa, &atlas.textures, @intCast(at));
         s.scale = 2;
-        s.home = &c;
+        s.home = &c.coverage;
     }
     defer {
         for (&c.scenes) |*s| s.deinit();
@@ -1724,6 +1587,7 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         c.layers.items[0] = .{ .image = img, .soft = img, .want = 1 };
         Mock.sc_count = 0;
         Mock.grains = 0;
+        Mock.passes = 0;
         Mock.push_view = .{ 0, 0 };
         Mock.paint_vp = .{ .x = 0, .y = 0, .width = 0, .height = 0, .minDepth = 0, .maxDepth = 1 };
         try c.paintLayers(&.{}, &shown);
@@ -1736,6 +1600,9 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         try std.testing.expectEqual(@as(u32, @min(sz[1], 76)), Mock.scissors[3].extent.height);
         try std.testing.expectEqual(6, Mock.sc_count);
         try std.testing.expectEqual(2, Mock.grains);
+        try std.testing.expectEqual(3, Mock.passes);
+        try std.testing.expectEqual(Mock.scissors[3], Mock.rendered[1]);
+        try std.testing.expectEqual(Mock.scissors[5], Mock.rendered[2]);
         try std.testing.expectEqual(Mock.scissors[3].extent, Mock.scissors[5].extent);
         Mock.sc_count = 0;
         try c.composite(pass, c.layers.items[0], 24, null, .{ 1, 1 }, 1, clip);
@@ -1970,4 +1837,45 @@ test "a card that only moves keeps its layer key and a change of its pixels make
     _ = s.advance(100 * std.time.ns_per_ms);
     try std.testing.expectEqual(@as(f32, 10), s.now.nodes.items[1].delta[5]);
     try std.testing.expectEqual(other, Card.now(&c));
+}
+
+test "partial damage keeps equal cost blur cells stable without bypassing cache checks" {
+    var textures = try tex.Textures.init(std.testing.allocator);
+    defer textures.deinit();
+    var target: targets.Target = undefined;
+    var c: Canvas = undefined;
+    @import("canvas_test.zig").stage(&c, &target, &textures, 1);
+    defer for (&c.scenes) |*scene| scene.deinit();
+    const s = c.scene(0);
+    s.begin();
+    s.push(19, .{ .blur = 6, .clip = .{ .rect = .{ .w = 44, .h = 32 } } });
+    s.item(20, model.square(20, 1));
+    s.pop();
+    s.end();
+    _ = s.advance(0);
+    const room = c.layerFit(s, 0);
+    const key = s.layerKey(0, room.box);
+    try std.testing.expect(key != 0);
+    try std.testing.expect(sheets.packs(s.now.nodes.items, 0, room.need));
+    try std.testing.expect(room.need[0] <= 64 and room.need[1] <= 64);
+    var sheet = sheets.Sheet{ .size = .{ 64, 64 }, .cells = 2 };
+    var slots = [_]Layer{ .{ .tag = 18 }, .{ .tag = 19 } };
+    for (&slots, 0..) |*slot, i| {
+        slot.cell = .{ .sheet = &sheet, .at = @intCast(i) };
+        slot.image = .{ .width = 64, .height = 64 };
+    }
+    c.layers = .initBuffer(&slots);
+    c.layers.items.len = slots.len;
+    try std.testing.expectEqual(model.none - 1, c.layerSlot(s, 0, true));
+    try std.testing.expectEqual(1, c.layerSlot(s, 0, false));
+    try std.testing.expectEqual(0, slots[1].key);
+    try std.testing.expectEqual(key, slots[1].want);
+    try std.testing.expectEqual(0, c.layerSlot(s, 0, false));
+    for (&slots) |*slot| slot.taken = false;
+    slots[1].image.width += 1;
+    try std.testing.expectEqual(0, c.layerSlot(s, 0, false));
+    slots[0].taken = false;
+    slots[0].key = key;
+    slots[1].image.width = 64;
+    try std.testing.expectEqual(0, c.layerSlot(s, 0, true));
 }

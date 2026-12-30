@@ -17,11 +17,27 @@ Zig で書かれた、Blazing Fast かつ超低メモリ消費、240Hz アプリ
 
 ## 特徴
 
-- **高速な GPU レンダリング**：シングルスレッド・ノンブロッキングな Vulkan インスタンス描画。リテインドシーン差分（scene diff）と部分ダーティ矩形（damage rect）再描画に対応。
+- **高速な GPU レンダリング** シングルスレッドでシーンを保持し、インスタンスをまとめて変更領域を再描画します。
 - **低メモリ・低 VRAM 消費**：必要に応じて拡張されるテクスチャ配列チャンク、キャンバス間で共有可能な `Atlas`、ステージングバッファとオフスクリーンレイヤーの自動解放（`trim`）。
 - **コア描画機能**：角丸矩形、グラデーション、ドロップシャドウ、FreeType によるベクターパスラスタライズ、グリフアトラス、オフスクリーンフェード／ブラーレイヤー、グループアニメーション（cubic / spring / decay）、ヒットテスト。
-- **クロスプラットフォーム**：単一の Vulkan バックエンドで Linux（Wayland）、Windows、macOS（MoltenVK）に対応。
+- **クロスプラットフォーム** Linux Wayland は Vulkan を使用します。Windows では D3D11、macOS では Core Animation を試せます。既存のビルドでは Vulkan を維持し、macOS では MoltenVK を使用します。
 - **レイヤードなエコシステム**：`zui` はシングルスレッド・ノンブロッキングな GPU 描画基盤に特化し、ネイティブウィンドウ・HarfBuzz 組版・Flex / 仮想リストレイアウト・ウィジェット・システムトレイ・ダイアログ・WebView・国際化・ターミナルキャンバスなどの上位ツールキットは [`zui-kit`](https://github.com/bintis/zui-kit) で提供。
+
+## デスクトップの描画バックエンド
+
+各バイナリは描画バックエンドを一つだけ使用します。移行期間中の既定値
+`-Dbackend=auto` は Vulkan を選びます。`-Dbackend=vulkan` でも指定できます。
+Windows では HWND と `-Dbackend=d3d11`、macOS ではメインスレッド上の NSView と
+親 CALayer に `-Dbackend=ca` を指定します。どちらも実験段階です。システムライブラリと
+FreeType を使用し、Vulkan ヘッダは不要です。Android と iOS の設定は従来どおりです。
+
+リポジトリのルートで `zig build test-contract test-replay check-native` を実行すると、
+共通処理と各ターゲットのコンパイルを確認できます。`zig build test-native` にバックエンドを
+指定して実行するには、対象 OS のデスクトップ環境が必要です。`zig build test-ca` は
+AppKit を使わずにモデルを検証します。
+
+依存関係、ウィンドウの管理、実測条件と切り戻しは[移行ガイド](MIGRATION.md)を参照してください。
+以下の測定結果は表に記載されたバージョンに限ります。
 
 ## ベンチマーク（`gui-bench`）
 
@@ -54,7 +70,7 @@ Zig で書かれた、Blazing Fast かつ超低メモリ消費、240Hz アプリ
 
 ## 入手とクイックスタート
 
-[GitHub Releases](https://github.com/bintis/zui/releases/latest) からソースパッケージ（`.tar.gz` / `.zip`）をダウンロードするか、`zig fetch` で依存関係に追加してください：
+[リリース一覧](https://github.com/bintis/zui/releases)からソースを入手できます。以下の例は以前の Vulkan 版を指定しています。新しいデスクトップ機能はこのリビジョンのソースでお試しください。
 
 ```sh
 zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.2.tar.gz
@@ -62,7 +78,7 @@ zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.
 
 動作要件：
 - Zig `0.17.1+`
-- Vulkan ヘッダ（必要に応じて環境変数 `ZUI_VULKAN_INCLUDE` でパスを指定）
+- Vulkan を選ぶ場合は Vulkan ヘッダが必要です。検索先は `ZUI_VULKAN_INCLUDE` で指定できます。
 - FreeType（Linux ではシステムの `freetype` をリンク。Windows / macOS では `ZUI_FREETYPE` で静的ライブラリディレクトリを指定可能）
 
 ユニットテストの実行（GPU 不要）：

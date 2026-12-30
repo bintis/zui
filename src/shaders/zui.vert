@@ -9,6 +9,11 @@ layout(location = 1) flat out uint index;
 layout(location = 2) flat out float alpha;
 layout(location = 3) out vec2 clip_point[4];
 layout(location = 7) flat out vec4 swing;
+#ifdef ZUI_SIMPLE_BOX
+layout(location = 8) flat out vec4 solid;
+layout(location = 9) flat out vec4 bounds;
+layout(location = 10) flat out uint packed_fill;
+#endif
 
 const vec2 corners[6] = vec2[](
     vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
@@ -159,6 +164,24 @@ void main() {
     local = at - o.rect.xy;
     vec3 point = m * vec3(at, 1.0);
     gl_Position = vec4((point.xy * scale - origin) / view * 2.0 - 1.0, 0.0, 1.0);
+#ifdef ZUI_SIMPLE_BOX
+    solid = vec4(0.0);
+    bounds = vec4(0.0);
+    packed_fill = o.fill;
+    if (box && o.flags == 0u && o.edge_width <= 0.0 && o.tone == vec2(1.0) &&
+            o.radii == vec4(o.radii.x)) {
+        if (o.clip == none) {
+            solid = vec4(o.rect.zw, o.radii.x, -1.0);
+        } else {
+            uvec2 first = clipRecord(o.clip);
+            float radius = uintBitsToFloat(first.x);
+            if ((first.y >> 16) == none && radius >= 0.0) {
+                bounds = uintBitsToFloat(clip_words[(clip_base + o.clip) * 2u]);
+                solid = vec4(o.rect.zw, o.radii.x, radius);
+            }
+        }
+    }
+#endif
     uint clip = o.clip;
     for (int k = 0; k < 4; k++) {
         clip_point[k] = vec2(0.0);

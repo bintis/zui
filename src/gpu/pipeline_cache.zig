@@ -5,9 +5,10 @@ const builtin = @import("builtin");
 const vk = @import("vulkan");
 const Device = @import("device.zig").Device;
 
-pub const limit = 1 << 20;
-const header_size = 32;
-const version_one = 1;
+const header = @import("../cache_header.zig");
+pub const limit = header.limit;
+const header_size = header.header_size;
+const version_one = header.version_one;
 const path_max = 4096;
 const file_name = "/pipelines.cache";
 const read_flags: std.c.O = .{ .CLOEXEC = true };
@@ -17,17 +18,8 @@ const map_flags: std.c.MAP = .{ .TYPE = .PRIVATE };
 
 pub var directory: []const u8 = "";
 
-pub const Key = struct { vendor: u32 = 0, device: u32 = 0, uuid: [16]u8 = @splat(0) };
-
-pub fn accepts(bytes: []const u8, key: Key) bool {
-    if (bytes.len < header_size or bytes.len > limit) return false;
-    const size = std.mem.readInt(u32, bytes[0..4], .little);
-    if (size < header_size or size > bytes.len) return false;
-    if (std.mem.readInt(u32, bytes[4..8], .little) != version_one) return false;
-    if (std.mem.readInt(u32, bytes[8..12], .little) != key.vendor) return false;
-    if (std.mem.readInt(u32, bytes[12..16], .little) != key.device) return false;
-    return std.mem.eql(u8, bytes[16..32], &key.uuid);
-}
+pub const Key = header.Key;
+pub const accepts = header.accepts;
 
 pub fn create(device: *const Device, saved: *usize) vk.VkPipelineCache {
     var buffer: [path_max]u8 = undefined;

@@ -17,6 +17,16 @@ layout(push_constant) uniform Frame {
     uint gradient_base;
     uint motion_base;
     uint instance_base;
+#ifdef ZUI_LINEAR_INTERIOR
+    uint stop_count;
+    vec4 paint_span;
+    vec4 stop_points;
+    uvec4 stop_colors;
+    vec4 box_radii;
+    float border_width;
+    uint border_color;
+    uint draw_border;
+#endif
 };
 
 const uint none = 0xffffu;

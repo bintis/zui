@@ -102,15 +102,16 @@ pub fn choose(offered: []const u64, known: []const Known, out: []u64) []u64 {
     return out[0..count];
 }
 
-pub fn fence(device: *gpu.Device, semaphore: vk.VkSemaphore) i32 {
-    const calls = device.exporting orelse return -1;
+pub fn fence(device: *gpu.Device, semaphore: vk.VkSemaphore) !i32 {
+    const calls = device.exporting orelse return error.Unavailable;
     const info = vk.VkSemaphoreGetFdInfoKHR{
         .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
         .semaphore = semaphore,
         .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
     };
     var fd: c_int = -1;
-    return if (calls.vkGetSemaphoreFdKHR(device.handle, &info, &fd) == vk.VK_SUCCESS) fd else -1;
+    try gpu.checked("vkGetSemaphoreFdKHR", calls.vkGetSemaphoreFdKHR(device.handle, &info, &fd));
+    return fd;
 }
 
 pub fn shut(fd: i32) void {
