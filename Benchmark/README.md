@@ -4,7 +4,7 @@ Wayland + Vulkan benchmark application implementing the [`huacnlee/gui-bench`](h
 
 ## Requirements (Linux)
 
-- Zig `0.17.1+`
+- Zig `0.18.0-dev.2038+a539e62dd` (the pinned version; the oldest that builds is `0.18.0-dev.1452+1261d08ff`)
 - `pkg-config`, `wayland-client`, `wayland-protocols`, `wayland-scanner`
 - `freetype2`, `harfbuzz`, `fontconfig`, `xkbcommon`
 - Vulkan headers (`ZUI_VULKAN_INCLUDE` if outside `/usr/include`) and Vulkan loader (`libvulkan.so.1`)

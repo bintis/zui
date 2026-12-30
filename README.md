@@ -6,9 +6,11 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui?include_prereleases&style=flat-square)](https://github.com/bintis/zui/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.17.1%2B-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2038%2Ba539e62dd-f7a41d?style=flat-square)](https://ziglang.org/)
 
 A Blazing Fast, ultra-low-memory UI framework written in Zig, purpose-built for 240Hz apps.
+
+**Version `0.1.5` · pinned Zig `0.18.0-dev.2038+a539e62dd`**
 
 </div>
 
@@ -74,11 +76,12 @@ Across full-tree `app/3000` (all 3,000 real order rows and 3,000 wrapped message
 Download the source archive (`.tar.gz` / `.zip`) from [GitHub Releases](https://github.com/bintis/zui/releases/latest), or fetch a release directly with `zig fetch`:
 
 ```sh
-zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.2.tar.gz
+zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.5/zui-0.1.5.tar.gz
 ```
 
 Requirements:
-- Zig `0.17.1+`
+- Zig `0.18.0-dev.2038+a539e62dd`. Each release is built and tested with this pinned version. The oldest version that builds is `0.18.0-dev.1452+1261d08ff`.
+- Network access on the first build with a new Zig. New Zig versions have no built-in C translator, so the build fetches the official package [`translate_c`](https://codeberg.org/ziglang/translate-c). The pinned version contacts the server even when the package is in its cache. If the server refuses the connection, run the build again.
 - Vulkan headers (set `ZUI_VULKAN_INCLUDE` if not in your system include path)
 - FreeType (links system `freetype` on Linux; set `ZUI_FREETYPE` to the static library directory on Windows / macOS)
 
@@ -109,6 +112,8 @@ pub const zui_features: zui.Features = .{ .world = true, .direct = true };
 
 The project version is managed centrally in [build.zig.zon](./build.zig.zon) (`.version`). Updating `.version` on `main`, pushing a matching `v*` tag, or triggering the workflow manually automatically packages the source archives and publishes a GitHub Release.
 
+[.zigversion](./.zigversion) holds the pinned Zig version. The Release workflow stops when a README does not name both the project version and the pinned Zig version.
+
 ## Contributing
 
 Contributions are warmly welcome! To keep `zui` fast, lean, and predictable at 240Hz, we kindly ask contributors to keep a few guidelines in mind before opening a Pull Request:
@@ -116,6 +121,7 @@ Contributions are warmly welcome! To keep `zui` fast, lean, and predictable at 2
 - **Discuss in an Issue First (AI-Assisted Code Welcome)**: We do **not** reject AI-assisted or AI-generated code — you are welcome to use whatever tools make you productive. However, because rendering APIs and internals are evolving quickly, please **open an Issue first** to align on the problem, design, and scope before submitting non-trivial features or refactors. Every contributor remains responsible for understanding, verifying, and polishing the code they submit.
 - **Elegant, Reusable Design**: Keep code minimal, idiomatic, and reusable on a single-threaded, non-blocking hot path. Reuse existing primitives and data structures instead of duplicating helpers or adding single-purpose workarounds.
 - **Pass `zig build test` & Zig Lints (`zig build check`)**: Please run `zig build test` and `zig build check` locally before opening a PR (Windows/macOS cross-compilation checks, 2-line MIT SPDX headers, `<= 100` code points per `.zig` line, `<= 2000` lines per file, no inline comments, and code-size discipline).
+- **Changes in `desktop/`**: also run `zig build test-desktop test-contract test-replay test-ca check-package`.
 - **Pass the 240Hz Gate in Core & Host**: Holding every core interaction within the 240Hz single-frame budget (`<= 4.16 ms`) at minimal memory/VRAM footprint is a hard requirement. Before merging, PRs must pass both the Zig lint suite and the **240Hz performance & acceptance gate** across [`./Benchmark`](./Benchmark) (`gui-bench`) and the upstream host application.
 
 ## License
