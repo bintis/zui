@@ -52,7 +52,7 @@ pub fn capabilities(c: *const Canvas) zui.Capabilities {
         .transparent = mode != .unavailable and t.blended,
         .readback = true,
         .bc7 = d.compressed,
-        .gpu_timing = t.timer != null,
+        .gpu_timing = t.timer != null and d.tick > 0,
         .dma_buf = imports and d.import_dmabuf,
         .dxgi_shared = imports and d.import_win32,
         .iosurface = imports and d.import_metal,
