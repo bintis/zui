@@ -3,7 +3,6 @@
 const std = @import("std");
 const zui = @import("../root.zig");
 const tex = @import("../textures.zig");
-const common = @import("../frame.zig");
 const Allocator = std.mem.Allocator;
 const features = @import("../features.zig");
 
@@ -102,6 +101,7 @@ pub fn Shared(comptime Impl: type) type {
             if (!features.active.external_import) return error.Unsupported;
             if (desc.width == 0 or desc.height == 0) return error.InvalidDimensions;
             if (a.device.lost) return error.Unavailable;
+            if (a.textures.available(key) == null) return error.Unavailable;
             var input = Image.external(a.device, desc, keys) catch |err| {
                 if (err == error.DeviceLost) a.device.lost = true;
                 return err;

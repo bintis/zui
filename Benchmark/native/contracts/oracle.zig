@@ -165,8 +165,8 @@ pub fn flip(model: anytype, count: usize, physical: usize) !void {
             grid.rebuild();
             model.rebuild(count, width, height);
         }
-        const x: i32 = @intCast(i * 13 % (width - 1));
-        const y: i32 = @intCast(i * 7 % height);
+        const x: i32 = @intCast((i * 13) % (width - 1));
+        const y: i32 = @intCast((i * 7) % height);
         const dirty = [_]Box{.{ .x = x, .y = y, .w = 2, .h = 1 }};
         grid.write(&dirty);
         model.update(&dirty);

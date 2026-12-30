@@ -3,15 +3,9 @@
 const std = @import("std");
 const zui = @import("../../root.zig");
 const model = @import("../../scene.zig");
-const areas = @import("../../damage.zig");
 const pixels = @import("pixels.zig");
 const Plane = pixels.Plane;
-const V = pixels.V;
-const Point = pixels.Point;
-const pair = pixels.pair;
-const all = pixels.all;
 const real = pixels.real;
-const clamp = pixels.clamp;
 const raster = @import("raster.zig");
 const Pass = raster.Pass;
 const shapes = @import("../layers.zig");
@@ -241,8 +235,8 @@ fn backdrop(self: *Paint, c: anytype, index: usize, pass: Pass, at: u16) !void {
     const b = common.within(c, pass.origin, pass.view, corners, margin);
     const from = Region.edges(common.texelBox(pass, b)).overlap(pass.target.bounds());
     if (from.area() == 0) return;
-    const w = (@as(u32, @intCast(from.w)) + down - 1) / down;
-    const h = (@as(u32, @intCast(from.h)) + down - 1) / down;
+    const w = (@as(u32, @intCast(b[2] - b[0])) + down - 1) / down;
+    const h = (@as(u32, @intCast(b[3] - b[1])) + down - 1) / down;
     const radius = if (spec) |e| e.blurReach() else n.backdrop_blur;
     const size = [2]f32{ real(b[2] - b[0]), real(b[3] - b[1]) };
     const corner = [2]f32{ real(b[0]), real(b[1]) };

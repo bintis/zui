@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const zui = @import("../../root.zig");
-const model = @import("../../scene.zig");
-const areas = @import("../../damage.zig");
 const pixels = @import("pixels.zig");
 const Plane = pixels.Plane;
 const V = pixels.V;
@@ -14,9 +12,7 @@ const real = pixels.real;
 const clamp = pixels.clamp;
 const raster = @import("raster.zig");
 const Pass = raster.Pass;
-const shapes = @import("../layers.zig");
 const glass = @import("../../glass.zig");
-const Allocator = std.mem.Allocator;
 const filter = @import("filter.zig");
 const Layer = filter.Layer;
 const Params = glass.GpuParams;

@@ -62,7 +62,7 @@ fn markers(cv: *Canvas, mono: u32) !void {
     var glyph: [7 * 23]u8 = @splat(0);
     for (zui_rows, 0..) |row, y| for (0..15) |x| {
         const shift: u4 = @intCast(14 - x);
-        if (row >> shift & 1 == 1) glyph[y * 23 + x + x / 5] = 255;
+        if ((row >> shift) & 1 == 1) glyph[y * 23 + x + x / 5] = 255;
     };
     cv.atlas.glyphUpdate(mono, 2, 40, 17, 7, &glyph, 23);
     @memset(&glyph, 0);

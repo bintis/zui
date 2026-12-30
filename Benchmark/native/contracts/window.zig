@@ -122,7 +122,7 @@ test "sparse rotation copies less than one percent even with dropped submissions
     var copied: u64 = 0;
     const frames = 8192;
     for (0..frames) |i| {
-        h.record(false, &.{dot(@intCast(i * 173 % 1800))});
+        h.record(false, &.{dot(@intCast((i * 173) % 1800))});
         const patch = h.plan(i % 3, true);
         for (patch.boxes()) |r| copied += @as(u64, r.w) * r.h;
         h.finish(i % 3, i % 197 != 0);

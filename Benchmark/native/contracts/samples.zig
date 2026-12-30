@@ -82,7 +82,7 @@ fn judge(a: []const Pixel, b: []const Pixel, kind: Kind, scale: usize) Tally {
         const which = if (flat(a, i))
             Mask.solid
         else
-            masks(kind, (i % w * 4 + 2) / scale, (i / w * 4 + 2) / scale);
+            masks(kind, ((i % w) * 4 + 2) / scale, ((i / w) * 4 + 2) / scale);
         list[@backingInt(which)].add(i, x, y);
     }
     return list;

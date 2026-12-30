@@ -13,7 +13,6 @@ pub const sampled = 8;
 pub const target = 32;
 pub const staging = 3;
 pub const cpu_read = 0x20000;
-pub const cpu_write = 0x10000;
 pub const dont_wait = 0x100000;
 pub const occluded = 0x087a0001;
 pub const Error = error{ Busy, Unavailable, OutOfMemory, SurfaceLost, DeviceLost };

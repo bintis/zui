@@ -70,6 +70,7 @@ pub const Picture = struct {
     levels: u8,
     tex_h: u32 = 0,
     ready: bool = false,
+    streamed: bool = false,
     version: u64 = 0,
     used: u64 = 0,
     seen: [scene_ids]u16 = @splat(0),
@@ -173,8 +174,10 @@ pub const Textures = struct {
     serial: u64 = 0,
     published: u64 = 0,
     listener: ?resources.Listener = null,
+    telling: std.debug.SafetyLock = .{},
 
     fn nextVersion(t: *Textures) u64 {
+        t.telling.assertUnlocked();
         t.serial +%= 1;
         if (t.serial == 0) t.serial = 1;
         return t.serial;
@@ -198,12 +201,14 @@ pub const Textures = struct {
     }
 
     fn notify(
-        t: *const Textures,
+        t: *Textures,
         key: []const u8,
         p: *const Picture,
         kind: @FieldType(resources.Event, "kind"),
     ) void {
         const listener = t.listener orelse return;
+        t.telling.lock();
+        defer t.telling.unlock();
         listener.notify(listener.context, .{
             .kind = kind,
             .key = key,
@@ -849,6 +854,7 @@ pub const Textures = struct {
         const owned = if (same) old.?.key_ptr.* else try t.bindSurface(key, idx, pixels, opts);
         const p = t.pictures.getPtr(owned).?;
         p.layer = layer;
+        p.streamed = same and (p.ready or p.streamed);
         p.ready = false;
         p.version = t.nextVersion();
         p.used = t.frame;
@@ -873,7 +879,12 @@ pub const Textures = struct {
         kept = adopt;
     }
 
-    fn available(t: *Textures, key: []const u8) ?u8 {
+    pub fn streamed(t: *const Textures, key: []const u8) ?[2]u32 {
+        const p = t.pictures.get(key) orelse return null;
+        return if (p.streamed) .{ p.width, p.height } else null;
+    }
+
+    pub fn available(t: *Textures, key: []const u8) ?u8 {
         if (t.pictures.getPtr(key)) |p| {
             const slots = t.slots[p.texture];
             if (slots.class >= external_class or slots.live == 1) return p.texture;
@@ -965,6 +976,7 @@ pub const Textures = struct {
     }
 
     fn remove(t: *Textures, key: []const u8) ?Picture {
+        t.telling.assertUnlocked();
         const entry = t.pictures.fetchRemove(key) orelse return null;
         const class = t.slots[entry.value.texture].class;
         if (class == surface_class or class == external_class) {

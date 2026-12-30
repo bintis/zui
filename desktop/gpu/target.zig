@@ -1403,11 +1403,7 @@ pub const Target = struct {
 
 const general = vk.VK_IMAGE_LAYOUT_GENERAL;
 
-pub fn boxOf(r: vk.VkRect2D) zui.Region {
-    const w: i32 = @intCast(r.extent.width);
-    const h: i32 = @intCast(r.extent.height);
-    return .{ .x = r.offset.x, .y = r.offset.y, .w = w, .h = h };
-}
+pub const boxOf = areas.boxOf;
 
 pub fn regionOf(b: zui.Region) vk.VkRect2D {
     return .{

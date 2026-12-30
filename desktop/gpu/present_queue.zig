@@ -6,6 +6,7 @@ const gpu = @import("device.zig");
 const targets = @import("target.zig");
 const Device = gpu.Device;
 const allocator = std.heap.c_allocator;
+const most = 2;
 
 const Ticket = struct {
     fence: vk.VkFence = null,
@@ -102,6 +103,9 @@ pub const Queue = struct {
 
     pub fn retire(self: *Queue, t: *targets.Target) void {
         if (t.swapchain == null) return;
+        for (self.old.items[0..self.old.items.len -| most]) |*r| {
+            if (r.replacement == null) r.replacement = t.mark();
+        }
         self.old.appendAssumeCapacity(.{
             .handle = t.swapchain,
             .semaphores = t.finished,
@@ -184,6 +188,21 @@ test "legacy retirement uses completion of a later acquisition on a replacement 
     try std.testing.expect(!held.ready(&t));
     t.recording = false;
     try std.testing.expect(held.ready(&t));
+}
+
+test "a resize burst leaves two swapchains that wait for a later acquisition" {
+    var t = targets.Target{ .device = undefined, .width = 8, .height = 8 };
+    var queue = Queue{};
+    defer queue.old.deinit(allocator);
+    try queue.old.ensureUnusedCapacity(allocator, 5);
+    for (1..6) |id| {
+        t.swapchain = @ptrFromInt(id * 8);
+        queue.active.queued = true;
+        queue.retire(&t);
+    }
+    for (queue.old.items, 0..) |r, at| {
+        try std.testing.expectEqual(at < 2, r.replacement != null);
+    }
 }
 
 test "presentation fences stay pending on outdated frames but not on enqueue failure" {

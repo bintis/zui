@@ -276,7 +276,10 @@ pub fn Backend(comptime Impl: type) type {
                 levels: u8,
                 file: anytype,
             ) !bool {
-                return c.atlas.read(key, size, levels, file);
+                return c.atlas.read(key, size, levels, file) catch |err| {
+                    if (err == error.DeviceLost) c.target.device.lost = true;
+                    return err;
+                };
             }
 
             pub fn pictureTrim(c: *Canvas, limit_bytes: u64) void {

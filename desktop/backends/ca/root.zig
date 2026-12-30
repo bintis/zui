@@ -50,6 +50,7 @@ pub const Driver = struct {
     pub fn rest(self: *Driver, c: *Canvas) bool {
         const pool = &self.tiles.tree.buffers;
         if (pool.used > pool.limit) pool.trim(c.gpa, pool.limit);
+        if (!self.tiles.tree.front_resolved) self.tiles.paint.scratch.trim(c.gpa);
         return false;
     }
 

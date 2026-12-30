@@ -152,6 +152,8 @@ pub const Chain = struct {
         var chain: Ref = null;
         const make = call(d.factory, 15, Make);
         try check(make(d.factory, d.gpu, window, &config, null, null, &chain));
+        const Associate = fn (Ref, Ref, u32) callconv(.winapi) i32;
+        _ = call(d.factory, 8, Associate)(d.factory, window, 3);
         return chain;
     }
 

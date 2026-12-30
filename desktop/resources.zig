@@ -275,6 +275,32 @@ test "a same-key update invalidates just the picture, including its cached layer
     try std.testing.expectEqualSlices(zui.Rect, &.{area}, scene.damage.items);
 }
 
+test "a shown stream stays in the scene while its next pixels wait" {
+    if (!zui.features.active.surfaces) return error.SkipZigTest;
+    var work: zui.Replay = undefined;
+    try work.open(std.testing.allocator);
+    defer work.close();
+    const t = &work.textures;
+    const scene = &work.scene;
+    const opts = zui.SurfaceOptions{ .streaming = true, .double_buffered = true };
+    const pixels = zui.Pixels{
+        .width = 1,
+        .height = 1,
+        .format = .rgba8,
+        .bytes = &.{ 22, 32, 64, 255 },
+    };
+    for (0..4) |tick| {
+        work.next();
+        try t.storeFullRes("video", pixels, opts, 1024);
+        scene.begin();
+        const rect = zui.Rect{ .w = 12, .h = 12 };
+        scene.item(8, .{ .picture = .{ .key = "video", .rect = rect } });
+        scene.end();
+        try std.testing.expectEqual(@intFromBool(tick > 0), scene.now.instances.items.len);
+        if (tick == 0) t.sent(t.uploads.pop().?);
+    }
+}
+
 test "failed replacements release owned input once and preserve the published surface" {
     if (!zui.features.active.surfaces) return error.SkipZigTest;
     const test_api = std.testing;

@@ -1406,7 +1406,7 @@ pub const Scene = struct {
 
     fn picture(s: *Scene, p: @FieldType(zui.Item, "picture")) !?u64 {
         const found = s.textures.picture(p.key, s.index) orelse return null;
-        if (!found.ready) return null;
+        if (!found.ready and !found.streamed) return null;
         const size = [2]f32{ @floatFromInt(found.width), @floatFromInt(found.height) };
         var rect = p.rect;
         var crop: Rect = .{ .w = size[0], .h = size[1] };

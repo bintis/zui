@@ -362,7 +362,7 @@ test "a busy stream keeps its bound layer and cannot publish a newer copy" {
     try expect(!latest.ready and latest.version > old and latest.queued_bytes == 4);
     try expect(t.uploads.items.len == 2 and t.uploads.items[1].bytes[0] == 17);
     signaled = 0;
-    try expect(cv.pictureUse("video") == null);
+    try expect(cv.pictureUse("video") != null);
     try expect(t.pending() and a.boundStream().?.bytes[0] == 8);
     try expect(t.due("video").? == 1);
     a.sent(0);

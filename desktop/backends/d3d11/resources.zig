@@ -9,6 +9,7 @@ const check = api.check;
 const drop = api.drop;
 const Device = @import("device.zig");
 const tex = @import("../../textures.zig");
+const edge = 16;
 
 pub const Image = struct {
     handle: Ref = null,
@@ -103,14 +104,17 @@ pub const Image = struct {
         const base = u.layer * im.levels;
         if (u.layer >= im.layers or u.levels > im.levels) return error.Unavailable;
         if (u.bytes.len == 0 or (fill and !block)) {
-            const dest = try d.view(9, im.handle, &.{
-                .format = im.format,
-                .dimension = 5,
-                .count = u.layer,
-                .offset = 1,
-            });
-            defer drop(dest);
-            d.clear(dest, @splat(0), &.{});
+            for (0..u.levels) |level| {
+                const dest = try d.view(9, im.handle, &.{
+                    .format = im.format,
+                    .dimension = 5,
+                    .start = @intCast(level),
+                    .count = u.layer,
+                    .offset = 1,
+                });
+                defer drop(dest);
+                d.clear(dest, @splat(0), &.{});
+            }
             if (u.bytes.len == 0) return;
         }
         var at: usize = 0;
@@ -122,6 +126,9 @@ pub const Image = struct {
             const pitch = if (block) tex.blocks(w) * 16 else if (level > 0) w * 4 else u.row;
             const which = base + @as(u32, @intCast(level));
             d.write(im.handle, which, &region, u.bytes.ptr + at, pitch);
+            if (fill and !block and level + 1 == u.levels and u.levels < im.levels) {
+                im.extend(d, which, .{ w, h }, u.bytes[at..], pitch);
+            }
             at += tex.levelBytes(block, u.width, u.height, level);
         }
         if (block or u.levels == im.levels) return;
@@ -135,6 +142,31 @@ pub const Image = struct {
         });
         defer drop(srv);
         d.generate(srv);
+    }
+
+    fn extend(
+        im: *Image,
+        d: *Device,
+        which: u32,
+        size: [2]u32,
+        bytes: []const u8,
+        pitch: u32,
+    ) void {
+        const shift: u5 = @intCast(which % im.levels);
+        const wide = @min(im.width >> shift, std.mem.alignForward(u32, size[0], edge));
+        const high = @min(im.height >> shift, std.mem.alignForward(u32, size[1], edge));
+        const side = bytes[(size[0] - 1) * 4 ..];
+        const last = bytes[(size[1] - 1) * pitch ..];
+        for (size[0]..wide) |x| {
+            d.write(im.handle, which, &.of(@intCast(x), 0, 1, size[1]), side.ptr, pitch);
+        }
+        for (size[1]..high) |y| {
+            d.write(im.handle, which, &.of(0, @intCast(y), size[0], 1), last.ptr, pitch);
+        }
+        if (wide == size[0] or high == size[1]) return;
+        const corner: [edge * edge][4]u8 = @splat(last[(size[0] - 1) * 4 ..][0..4].*);
+        const rest = api.Box.of(size[0], size[1], wide - size[0], high - size[1]);
+        d.write(im.handle, which, &rest, @ptrCast(&corner), edge * 4);
     }
 
     pub fn external(

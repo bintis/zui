@@ -321,6 +321,10 @@ pub const Canvas = struct {
     }
 
     pub fn pictureUse(c: *Canvas, key: []const u8) ?[2]u32 {
+        return c.publish(key) orelse c.atlas.textures.streamed(key);
+    }
+
+    fn publish(c: *Canvas, key: []const u8) ?[2]u32 {
         if (c.atlas.boundStream() != null) {
             const p = c.atlas.textures.pictures.getPtr(key) orelse return null;
             if (p.ready) return .{ p.width, p.height };
