@@ -8,7 +8,8 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const cwd = Io.Dir.cwd;
 
 const names = [_]Str{
-    "zui.vert", "zui.frag", "filter.vert", "filter.frag", "glass.frag",
+    "zui.vert",  "zui.frag",  "filter.vert", "filter.frag", "glass.frag",
+    "blit.vert", "blit.frag",
 };
 
 fn contains(text: Str, key: Str) bool {
@@ -74,6 +75,16 @@ fn adjust(alloc: Allocator, shader: Str, source: Str) !Str {
 }
 
 fn inspect(shader: Str, assembly: Str) !void {
+    if (std.mem.eql(u8, shader, "blit.vert")) {
+        return require(assembly, &.{
+            "CB0[8]", "vertex_id", "instance_id", "dcl_output_siv o0.xyzw, position",
+        });
+    }
+    if (std.mem.eql(u8, shader, "blit.frag")) {
+        return require(assembly, &.{
+            "v0.xy, position", "ld_indexable(texture2d)", "t0.xyzw", "dcl_output o0.xyzw",
+        });
+    }
     if (std.mem.endsWith(u8, shader, ".frag")) {
         try require(assembly, &.{ "deriv_rtx_fine", "deriv_rty_fine" });
     }

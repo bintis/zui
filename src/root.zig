@@ -244,7 +244,9 @@ test {
     _ = @import("backends/readback.zig");
     _ = @import("backends/native_test.zig");
     _ = @import("backends/d3d11/abi.zig");
+    _ = @import("backends/d3d11/device.zig");
     _ = @import("backends/d3d11/draw.zig");
+    _ = @import("backends/d3d11/queries.zig");
     _ = @import("backends/d3d11/present.zig");
     _ = @import("backends/ca/abi.zig");
     _ = @import("backends/ca/pixels.zig");

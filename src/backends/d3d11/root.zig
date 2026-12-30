@@ -99,14 +99,29 @@ pub const Driver = struct {
     }
 
     pub fn draw(self: *Driver, c: *Canvas, shown: *zui.Frame) !void {
-        const d = c.target.device;
+        const t = c.target;
+        const d = t.device;
+        self.timer.prepare(d);
+        const partial = t.session.options.partial_copy and self.matches(c.size);
+        if (partial and self.chain.small(t.rects())) d.record();
         self.timer.begin(d);
-        errdefer self.timer.end(d);
+        errdefer self.abort(t);
         try self.paint.draw(c, shown);
     }
 
     pub fn present(self: *Driver, c: *Canvas, boxes: []const zui.Box) !void {
+        errdefer self.abort(c.target);
         try self.chain.send(c.target, boxes, &self.timer);
         self.timer.accept();
+    }
+
+    fn abort(self: *Driver, t: *Target) void {
+        const d = t.device;
+        self.timer.end(d);
+        if (!d.recording) return;
+        self.timer.discard();
+        d.abandon();
+        self.paint.close(t);
+        self.chain.retry = true;
     }
 };

@@ -22,7 +22,10 @@ test "the offline shader manifest covers all sources and both compiled formats" 
     inline for (.{ "shape.glsl", "zui.glsl" }) |path| try check(path);
     try check("zui.frag.d3d.spv");
     try check("zui.vert.d3d.spv");
-    const stages = .{ "zui.vert", "zui.frag", "filter.vert", "filter.frag", "glass.frag" };
+    const stages = .{
+        "zui.vert",  "zui.frag",  "filter.vert", "filter.frag", "glass.frag",
+        "blit.vert", "blit.frag",
+    };
     inline for (stages) |name| {
         const bytes = @embedFile("shaders/" ++ name ++ ".dxbc");
         try std.testing.expectEqualStrings("DXBC", bytes[0..4]);

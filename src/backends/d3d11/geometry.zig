@@ -199,7 +199,7 @@ pub fn draw(
         block.linear = Linear.select(o, s.now.gradients.items, area, c.size.scale);
     }
     cmds.push(block);
-    cmds.batch(range.count);
+    cmds.batch(6, range.count);
 }
 
 test "constant paint preserves border coverage outside the opaque interior" {

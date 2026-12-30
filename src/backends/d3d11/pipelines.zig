@@ -46,12 +46,13 @@ pub const Raw = struct {
     }
 };
 
-pub const Program = enum { main, filter, glass };
+pub const Program = enum { main, filter, glass, blit };
+pub const max_blits = 8;
 pub const Mixing = enum { replace, over, keep_alpha };
 
 pub const Programs = struct {
-    vertex: [2]Ref = @splat(null),
-    pixel: [3]Ref = @splat(null),
+    vertex: [3]Ref = @splat(null),
+    pixel: [4]Ref = @splat(null),
     constants: Ref = null,
     raster: Ref = null,
     blend: Ref = null,
@@ -73,6 +74,21 @@ pub const Programs = struct {
             p.masked = try d.state(20, masked);
         }
         p.sampler = try d.state(23, api.Sampler{});
+        p.loadBlit(d) catch |err| switch (err) {
+            error.Unavailable, error.OutOfMemory => {},
+            else => return err,
+        };
+    }
+
+    fn loadBlit(p: *Programs, d: *Device) api.Error!void {
+        const vertex = try shader(d, 12, "blit.vert");
+        errdefer drop(vertex);
+        p.pixel[3] = try shader(d, 15, "blit.frag");
+        p.vertex[2] = vertex;
+    }
+
+    pub fn canBlit(p: *const Programs) bool {
+        return p.vertex[2] != null;
     }
 
     fn shader(d: *Device, comptime index: usize, comptime name: []const u8) api.Error!Ref {
@@ -147,7 +163,13 @@ pub const Commands = struct {
         if (c.current != kind) {
             const Bind = fn (Ref, Ref, Ref, u32) callconv(.winapi) void;
             const Set = fn (Ref, u32) callconv(.winapi) void;
-            const vs = p.vertex[@intFromBool(kind != .main)];
+            const vs = p.vertex[
+                switch (kind) {
+                    .main => 0,
+                    .filter, .glass => 1,
+                    .blit => 2,
+                }
+            ];
             const ps = p.pixel[@backingInt(kind)];
             call(ctx, 11, Bind)(ctx, vs, null, 0);
             call(ctx, 9, Bind)(ctx, ps, null, 0);
@@ -173,9 +195,39 @@ pub const Commands = struct {
         c.d.write(c.d.programs.constants, 0, null, &block, 0);
     }
 
-    pub fn batch(c: Commands, count: u32) void {
+    pub fn blit(
+        d: *Device,
+        target: Ref,
+        source: Ref,
+        width: u32,
+        height: u32,
+        rects: []const zui.Box,
+    ) void {
+        const w: f32 = @floatFromInt(width);
+        const h: f32 = @floatFromInt(height);
+        var boxes: [max_blits][4]f32 = @splat(@splat(0));
+        for (rects, 0..) |r, i| {
+            const x: f32 = @floatFromInt(r.x);
+            const y: f32 = @floatFromInt(r.y);
+            const dx: f32 = @floatFromInt(r.w);
+            const dy: f32 = @floatFromInt(r.h);
+            boxes[i] = .{ 2 * x / w - 1, 2 * y / h - 1, 2 * dx / w, 2 * dy / h };
+        }
+        var c = begin(d);
+        c.program(.blit, .replace);
+        c.output(target);
+        c.volume(.{ .width = w, .height = h });
+        c.scissor(.{ .w = @intCast(width), .h = @intCast(height) });
+        c.bind(8, 0, &.{source});
+        c.push(boxes);
+        c.batch(4, @intCast(rects.len));
+        c.bind(8, 0, &.{null});
+        c.output(null);
+    }
+
+    pub fn batch(c: Commands, comptime vertices: u32, count: u32) void {
         const Draw = fn (Ref, u32, u32, u32, u32) callconv(.winapi) void;
-        call(c.d.ctx, 21, Draw)(c.d.ctx, 6, count, 0, 0);
+        call(c.d.ctx, 21, Draw)(c.d.ctx, vertices, count, 0, 0);
     }
 
     pub fn quad(c: Commands, vertices: u32) void {

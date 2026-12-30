@@ -136,10 +136,13 @@ pub const Timer = struct {
         return &self.queries[(self.head + self.used) % self.queries.len];
     }
 
-    pub fn begin(self: *Timer, d: *Device) void {
-        if (!self.available) return;
+    pub fn prepare(self: *Timer, d: *Device) void {
         self.ended = false;
+        if (!self.available) return;
         if (self.used == self.queries.len) self.saved += self.collect(d);
+    }
+
+    pub fn begin(self: *Timer, d: *Device) void {
         if (!self.available or self.used == self.queries.len) return;
         self.next().mark(d, true);
         self.opened = true;
@@ -152,6 +155,12 @@ pub const Timer = struct {
         self.opened = false;
         self.ended = true;
         self.used += 1;
+    }
+
+    pub fn discard(self: *Timer) void {
+        if (!self.ended) return;
+        self.ended = false;
+        self.used -= 1;
     }
 
     pub fn accept(self: *Timer) void {
@@ -186,3 +195,14 @@ pub const Timer = struct {
         return result.?;
     }
 };
+
+test "a discarded command list cannot consume the preceding timestamp" {
+    var timer = Timer{ .used = 2, .head = 7, .ended = true };
+    timer.queries[7].valid = true;
+    timer.discard();
+    timer.discard();
+    try std.testing.expectEqual(1, timer.used);
+    try std.testing.expectEqual(7, timer.head);
+    try std.testing.expect(timer.queries[7].valid);
+    try std.testing.expect(!timer.ended);
+}

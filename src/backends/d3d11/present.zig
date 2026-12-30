@@ -9,6 +9,7 @@ const check = api.check;
 const drop = api.drop;
 const Device = @import("device.zig");
 const areas = @import("../../damage.zig");
+const pipes = @import("pipelines.zig");
 const history = @import("../../presentation.zig");
 const app = @import("root");
 const witness = if (@hasDecl(app, "zui_dxgi_probe")) app.zui_dxgi_probe else void;
@@ -84,7 +85,7 @@ pub const Chain = struct {
     handle: Ref = null,
     identity: Ref = null,
     buffer: Ref = null,
-    padding: Ref = null,
+    rtv: Ref = null,
     width: u32 = 0,
     height: u32 = 0,
     images: u32 = 0,
@@ -96,9 +97,9 @@ pub const Chain = struct {
     retry: bool = false,
 
     fn release(self: *Chain) void {
-        drop(self.padding);
+        drop(self.rtv);
         drop(self.buffer);
-        self.padding = null;
+        self.rtv = null;
         self.buffer = null;
     }
 
@@ -186,11 +187,15 @@ pub const Chain = struct {
             const Get = fn (Ref, u32, *const api.Guid, *Ref) callconv(.winapi) i32;
             try check(call(self.handle, 9, Get)(self.handle, 0, &api.Guid.texture, &self.buffer));
         }
-        if (width > w or height > h) {
-            if (self.padding == null) self.padding = try d.view(9, self.buffer, null);
-        } else {
-            drop(self.padding);
-            self.padding = null;
+        if (self.rtv == null) {
+            if (width > w or height > h) {
+                self.rtv = try d.view(9, self.buffer, null);
+            } else if (self.matches(w, h) and d.programs.canBlit()) {
+                self.rtv = d.view(9, self.buffer, null) catch |err| switch (err) {
+                    error.Unavailable, error.OutOfMemory => null,
+                    else => return err,
+                };
+            }
         }
         self.history.reset(n, @min(width, w), @min(height, h));
         self.previous = null;
@@ -262,6 +267,17 @@ pub const Chain = struct {
         self.previous = @intCast(at);
     }
 
+    pub fn small(self: *const Chain, rects: []const zui.Box) bool {
+        if (self.retry or !self.canPatch() or rects.len == 0) return false;
+        const limit = @min(@as(u64, self.width) * self.height / 4, 256 * 1024);
+        return history.area(rects) <= limit;
+    }
+
+    fn batchable(count: usize, pixels: u64) bool {
+        if (count < 4 or count > pipes.max_blits) return false;
+        return pixels <= count * 16384;
+    }
+
     pub fn send(
         self: *Chain,
         t: *@import("root.zig").Target,
@@ -284,21 +300,32 @@ pub const Chain = struct {
         var hints: [areas.limit]api.Rect = undefined;
         var params = api.Present{};
         if (!matched) {
-            if (self.padding != null) d.clear(self.padding, @splat(0), &.{});
+            if (self.width > t.width or self.height > t.height) {
+                d.clear(self.rtv, @splat(0), &.{});
+            }
             d.copy(self.buffer, 0, 0, src, .of(0, 0, patch.width, patch.height));
         } else if (patch.whole) {
             d.copyAll(self.buffer, src);
         } else {
+            const batch = batchable(patch.damaged, stats.copied_pixels) and
+                self.rtv != null and d.programs.canBlit();
+            if (batch) {
+                const boxes = patch.boxes();
+                pipes.Commands.blit(d, self.rtv, t.canvas.srv, self.width, self.height, boxes);
+            }
             for (patch.boxes(), 0..) |r, i| {
-                const x: u32 = @intCast(r.x);
-                const y: u32 = @intCast(r.y);
-                d.copy(self.buffer, x, y, src, .of(x, y, r.w, r.h));
+                if (!batch) {
+                    const x: u32 = @intCast(r.x);
+                    const y: u32 = @intCast(r.y);
+                    d.copy(self.buffer, x, y, src, .of(x, y, r.w, r.h));
+                }
                 hints[i] = .of(areas.boxOf(r));
             }
             params.count = @intCast(patch.damaged);
             params.rects = &hints;
         }
         timer.end(d);
+        try d.execute();
         t.mark(.submit);
         const Show = fn (Ref, u32, u32, *const api.Present) callconv(.winapi) i32;
         const sync = interval(t.options.present);
@@ -314,6 +341,30 @@ pub const Chain = struct {
             @as(u64, self.width) * self.height;
     }
 };
+
+test "only small partial updates with valid buffer rotation use a command list" {
+    var index0: u32 = 0;
+    var chain = Chain{ .width = 800, .height = 600, .identity = &index0 };
+    const a = zui.Box{ .x = 0, .y = 0, .w = 400, .h = 300 };
+    try std.testing.expect(!chain.small(&.{}));
+    try std.testing.expect(chain.small(&.{a}));
+    try std.testing.expect(!chain.small(&.{ a, a }));
+    chain.retry = true;
+    try std.testing.expect(!chain.small(&.{a}));
+    chain.retry = false;
+    chain.rotation = .invalid;
+    try std.testing.expect(!chain.small(&.{a}));
+}
+
+test "only bounded sets of small repairs share one draw" {
+    const expect = std.testing.expect;
+    try expect(!Chain.batchable(0, 0));
+    try expect(!Chain.batchable(3, 1024));
+    try expect(Chain.batchable(4, 65536));
+    try expect(Chain.batchable(8, 131072));
+    try expect(!Chain.batchable(8, 131073));
+    try expect(!Chain.batchable(9, 8192));
+}
 
 test "DXGI reports the interval passed to Present1 for both requests" {
     try std.testing.expectEqual(zui.Presentation.dxgi_interval_0, Chain.mode(.mailbox));

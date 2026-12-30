@@ -87,6 +87,17 @@ Android 和 iOS 维持 Vulkan 和 MoltenVK。编译时会拒绝错误的目标�
 - 首次 `tapped()` 启用读回。帧后取到 null 为止。最多保留 3 帧，首次和中断后取全图。
   在下一次调用画布之前使用完返回的切片。按矩形顺序读取紧密排列的 BGRA8 字节。
 
+## Windows 局部更新
+
+D3D11 在驱动支持原生命令列表、窗口尺寸一致且启用局部复制时，可将小面积更新的绘制和
+窗口复制录入同一份命令列表。面积上限是窗口的四分之一，最多 262,144 像素。
+录制和执行仍在调用线程完成。时间戳覆盖实际绘制和窗口写入。缺少驱动支持时沿用即时上下文。
+录制失败会舍弃未提交的时间戳、清除临时缓存，并在后续帧使用即时上下文。
+
+当实际修补区域有 4 至 8 个矩形，且平均面积不超过 16,384 像素时，可用一次实例化绘制
+把原画布对应像素写到后备缓冲区。此处使用整数坐标读取，不做过滤或混合。
+窗口提示仍包含原来的矩形。缺少着色器或目标视图时继续逐块复制。
+
 ## 重建 Windows 着色器
 
 常规构建直接使用包内产物。修改主着色器时，保留 Vulkan 的默认编译路径。
@@ -105,6 +116,10 @@ Android 和 iOS 维持 Vulkan 和 MoltenVK。编译时会拒绝错误的目标�
 cd src/shaders
 glslang -V -o zui.frag.spv zui.frag
 glslang -V -o zui.vert.spv zui.vert
+glslang -V -o blit.vert.spv blit.vert
+glslang -V -o blit.frag.spv blit.frag
+spirv-val blit.vert.spv
+spirv-val blit.frag.spv
 glslang -V -DZUI_SIMPLE_BOX=1 -o zui.vert.d3d.spv zui.vert
 glslang -V -DZUI_SIMPLE_BOX=1 -DZUI_LINEAR_INTERIOR=1 -o zui.frag.d3d.spv zui.frag
 spirv-val zui.vert.d3d.spv
