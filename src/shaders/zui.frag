@@ -114,14 +114,23 @@ vec4 faded(Instance o, vec2 size) {
     vec4 width = vec4(unpackHalf2x16(o.fill), unpackHalf2x16(o.edge_color));
     vec4 d = vec4(local, size - local).yzwx * swing.wzwz;
     vec4 a = smoothstep(vec4(0.0), max(width, vec4(0.000001)), d);
+#ifdef ZUI_WORLD
+    vec4 color = sum / float(taps) * (a.x * a.y * a.z * a.w * alpha);
+    return taps == 1 ? dithered(color, gl_FragCoord.xy) : color;
+#else
     return sum / float(taps) * (a.x * a.y * a.z * a.w);
+#endif
 }
 
 void main() {
     Instance o = instance(index);
     vec2 size = o.rect.zw;
     if ((o.flags & flag_faded) != 0u) {
+#ifdef ZUI_WORLD
+        result = faded(o, size);
+#else
         result = faded(o, size) * alpha;
+#endif
         return;
     }
     vec2 center = local - size * 0.5;

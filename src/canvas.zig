@@ -7,17 +7,21 @@ const features = @import("features.zig");
 const sheets = @import("sheets.zig");
 const glass = @import("glass.zig");
 const surf = @import("surface.zig");
+const backdrops = @import("backdrop.zig");
 const tex = @import("textures.zig");
 const vk = @import("vulkan");
 const system = @import("gpu/window_system.zig");
 const gpu = @import("gpu/device.zig");
 const targets = @import("gpu/target.zig");
 const pipes = @import("gpu/pipelines.zig");
+const pacing = @import("gpu/ahead.zig");
 const exports = @import("gpu/export.zig");
 const Allocator = std.mem.Allocator;
 const Image = targets.Image;
 const Scene = model.Scene;
 const Atlas = @import("atlas.zig").Atlas;
+const worlds = @import("world.zig");
+const world_on = features.active.world;
 
 const epoch_limit_ns = 1000 * std.time.ns_per_s;
 pub const layer_parts = 4;
@@ -27,7 +31,7 @@ const busy_share = 8;
 const strides = [pipes.stores]u32{ 64, 32, 32, 96, 64 };
 const store_step = 256 / 32;
 const pixel_limit = 1 << 20;
-const grain = 0.99 / 255.0;
+const grain = if (features.dithered) 1.0 else 0.99 / 255.0;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;
 const color_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -43,7 +47,7 @@ const transfer_access = vk.VK_ACCESS_TRANSFER_READ_BIT | vk.VK_ACCESS_TRANSFER_W
 const shader_read = vk.VK_ACCESS_SHADER_READ_BIT;
 const transfer_write = vk.VK_ACCESS_TRANSFER_WRITE_BIT;
 
-const Record = enum { instances, transforms, clips, gradients, motions };
+pub const Record = enum { instances, transforms, clips, gradients, motions };
 const Stage = enum { paint, painted, blur, ready };
 
 pub fn screen(phone: bool) zui.Options {
@@ -82,6 +86,7 @@ pub const Layer = struct {
     cell: ?sheets.Cell = null,
     bound: Bound = .{},
     tag: zui.Tag = 0,
+    source: if (world_on) [4]f32 else void = if (world_on) .{ 0, 0, 1, 1 } else {},
 
     pub fn held(layer: Layer) u64 {
         return layer.image.footprint + layer.soft.footprint;
@@ -140,6 +145,7 @@ pub const Canvas = struct {
     layers: std.ArrayList(Layer) = .empty,
     sheets: std.ArrayList(*sheets.Sheet) = .empty,
     backdrop: Layer = .{},
+    panes: if (world_on) backdrops.Panes else void = if (world_on) .{} else {},
     used_layers: u16 = 0,
     steps: std.ArrayList(model.Step) = .empty,
     transforms: [4]std.ArrayList(model.TransformRecord) = @splat(.empty),
@@ -150,6 +156,9 @@ pub const Canvas = struct {
     owns: bool = false,
     exported: [2]zui.Buffer = undefined,
     glass: glass.Stores = .{},
+    world: if (world_on) ?zui.World else void = if (world_on) null else {},
+    pub const vulkan = if (world_on) worlds.vulkan else @compileError(features.world_off);
+    pub const showWorld = if (world_on) worlds.show else @compileError(features.world_off);
 
     pub fn open(gpa: Allocator, surface: zui.Surface, size: zui.Size) zui.Error!*Canvas {
         const atlas = try Atlas.openOwned(gpa, surface.display);
@@ -517,6 +526,7 @@ pub const Canvas = struct {
         for (c.sheets.items) |sheet| m.layers += sheet.spare();
         for (t.blocks.items) |block| m.layers += block.spare();
         m.layers += c.backdrop.held() + c.glass.held();
+        if (comptime world_on) m.layers += c.panes.held();
         m.records += c.glass.buffer.footprint;
         for (c.stores) |store| m.records += store.buffer.footprint;
         for (t.slots) |slot| m.staging += slot.staging.footprint;
@@ -563,6 +573,7 @@ pub const Canvas = struct {
         c.glass.planned = false;
         const seconds: f64 = @floatFromInt(now_ns -% c.epoch_ns);
         c.now = @floatCast(seconds / std.time.ns_per_s);
+        if (comptime world_on) c.target.whole = c.target.whole or c.world != null;
         const loaded = c.still() or !std.meta.isError(c.upload());
         c.damageAll();
         c.target.laps.end(.upload);
@@ -967,6 +978,9 @@ pub const Canvas = struct {
             c.pipelines.warmed = failure != error.Busy;
             if (failure != error.Busy) _ = gpu.failedOnce("Canvas.warm", failure);
         };
+        if (comptime world_on) {
+            if (!all) pacing.takeNext(t);
+        }
         return true;
     }
 
@@ -1045,7 +1059,10 @@ pub const Canvas = struct {
         t.laps.end(.made);
         try c.paintLayers(rects, shown);
         t.laps.end(.layers);
-        const clear = cleared(t.blended, background);
+        const clear = if (comptime world_on)
+            try worlds.ground(c, cleared(t.blended, background), shown)
+        else
+            cleared(t.blended, background);
         const view = [2]f32{ @floatFromInt(t.canvas.width), @floatFromInt(t.canvas.height) };
         for (areas, rects) |area, rect| {
             const buffer = try t.draw(&t.canvas, clear, area);
@@ -1071,7 +1088,7 @@ pub const Canvas = struct {
         return k orelse .{ .rect = .{ .w = w / s, .h = h / s } };
     }
 
-    fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
+    pub fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
         const at = sides / @as(@Vector(4, f32), @splat(c.size.scale));
         return .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
     }
@@ -1089,6 +1106,7 @@ pub const Canvas = struct {
             layer.key = 0;
             layer.down = room.down;
             layer.tag = n.tag;
+            if (comptime world_on) worlds.told(layer, n);
             try c.ship(index, &.{c.logical(room.box)}, group);
             if (layer.cell != null) continue;
             level = @max(level, n.depth);
@@ -1329,6 +1347,12 @@ pub const Canvas = struct {
                         continue;
                     }
                 }
+                if (comptime world_on) {
+                    if (try backdrops.draw(c, pass, s, at)) {
+                        try c.program(pass);
+                        continue;
+                    }
+                }
                 const n = s.now.nodes.items[at];
                 const t = c.target;
                 const sc = c.size.scale;
@@ -1397,7 +1421,7 @@ pub const Canvas = struct {
         };
     }
 
-    fn program(c: *Canvas, pass: Pass) !void {
+    pub fn program(c: *Canvas, pass: Pass) !void {
         const d = &c.target.device.d;
         const p = c.pipelines;
         const graphics = vk.VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -1416,7 +1440,7 @@ pub const Canvas = struct {
         d.vkCmdPushConstants(pass.buffer, p.program_layout, pipes.stages, 0, size, &push);
     }
 
-    fn composite(
+    pub fn composite(
         c: *Canvas,
         pass: Pass,
         layer: Layer,
@@ -1451,6 +1475,7 @@ pub const Canvas = struct {
         var size = [2]f32{ @floatFromInt(layer.span()[0]), @floatFromInt(layer.span()[1]) };
         const whole = layer.cell != null or at[1] == @floor(at[1]);
         var part: [4]f32 = .{ 0, 0, 1, 1 };
+        if (comptime world_on) part = layer.source;
         if (layer.cell) |cell| {
             const row: f32 = @floatFromInt(cell.sheet.top(cell.at) * layer.down);
             const high: f32 = @floatFromInt(cell.sheet.tall.height * layer.down);

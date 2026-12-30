@@ -9,17 +9,20 @@ const zui = @import("../root.zig");
 const gpu = @import("device.zig");
 const system = @import("window_system.zig");
 const exporting = @import("export.zig");
+const pacing = @import("ahead.zig");
 const Device = gpu.Device;
 const check = gpu.check;
 const checked = gpu.checked;
 const allocator = std.heap.c_allocator;
+const switches = @import("../features.zig").active;
+const paced = switches.world;
 
 pub const staging_keep = 64 << 10;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
 pub const part_limit = 256 << 10;
-const late_us = 1000;
-const behind_us = 2000;
+pub const late_us = 1000;
+pub const behind_us = 2000;
 pub const damage_limit = 32;
 const forever = std.math.maxInt(u64);
 const color_aspect = vk.VK_IMAGE_ASPECT_COLOR_BIT;
@@ -252,13 +255,14 @@ pub const Retired = union(enum) {
 
 pub const Mark = struct { slot: usize, round: u32 };
 
-const Slot = struct {
+pub const Slot = struct {
     pool: vk.VkCommandPool = null,
     commands: vk.VkCommandBuffer = null,
     fence: vk.VkFence = null,
     pending: bool = false,
     timed: bool = false,
     acquired: vk.VkSemaphore = null,
+    pace: if (paced) pacing.Pace else void = if (paced) .{} else {},
     staging: Buffer = .{},
     lent: usize = 0,
     retired: std.ArrayList(Retired) = .empty,
@@ -283,6 +287,7 @@ pub const Shot = struct {
     ns: u64 = 0,
 };
 
+pub const Lap = Laps.Phase;
 const Laps = struct {
     const Phase = enum { upload, commands, acquire, draw, made, layers, submit, present, after };
     const phases = std.enums.values(Phase).len;
@@ -346,11 +351,14 @@ pub const Target = struct {
     slot: usize = 0,
     timer: vk.VkQueryPool = null,
     gpu_ns: u64 = 0,
+    course: if (paced) pacing.Course else void = if (paced) .{} else {},
     recording: bool = false,
     rendering: bool = false,
     blended: bool = false,
     mailbox: bool = false,
+    free: if (paced) bool else void = if (paced) false else {},
     images: u32 = 0,
+    spare: if (paced) u32 else void = if (paced) 0 else {},
     modal: bool = false,
     lean: bool = true,
     now_ns: u64 = 0,
@@ -371,7 +379,7 @@ pub const Target = struct {
     unread: usize = 0,
     tapping: bool = false,
     blocks: std.ArrayList(Block) = .empty,
-    laps: Laps = .{},
+    laps: if (paced) pacing.Laps else Laps = .{},
 
     pub fn addDamage(self: *Target, raw: [4]i32) void {
         self.admit(self.fit(raw), true);
@@ -537,6 +545,9 @@ pub const Target = struct {
                 .sType = vk.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
             };
             try check(d.vkCreateFence(device.handle, &fence_info, null, &slot.fence));
+            if (comptime paced) {
+                try check(d.vkCreateFence(device.handle, &fence_info, null, &slot.pace.vacant));
+            }
             try check(d.vkCreateSemaphore(device.handle, &semaphore_info, null, &slot.acquired));
         }
         const query_info = vk.VkQueryPoolCreateInfo{
@@ -564,6 +575,7 @@ pub const Target = struct {
             slot.staging.destroy(device);
             d.vkDestroySemaphore(device.handle, slot.acquired, null);
             d.vkDestroyFence(device.handle, slot.fence, null);
+            if (comptime paced) d.vkDestroyFence(device.handle, slot.pace.vacant, null);
             d.vkDestroyCommandPool(device.handle, slot.pool, null);
         }
         for (&self.shots) |*shot| shot.buffer.destroy(device);
@@ -588,6 +600,9 @@ pub const Target = struct {
     }
 
     pub fn settle(self: *Target) void {
+        if (comptime paced) {
+            if (self.await_image != null) _ = self.commands() catch null;
+        }
         if (self.recording) self.send() catch |err| log.warn("settle: send: {t}", .{err});
         for (&self.slots) |*slot| _ = self.idle(slot, forever) catch false;
     }
@@ -731,7 +746,7 @@ pub const Target = struct {
         const staging = &slot.staging;
         if (lent == 0 and self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = lent;
-        slot.image_ns = 0;
+        if (comptime paced) pacing.fresh(self, slot) else slot.image_ns = 0;
         slot.passes = 0;
         slot.texels = 0;
         slot.rects = 0;
@@ -757,7 +772,7 @@ pub const Target = struct {
         return staging.size > keep and (untouched or roomy);
     }
 
-    fn idle(self: *Target, slot: *Slot, timeout: u64) !bool {
+    pub fn idle(self: *Target, slot: *Slot, timeout: u64) !bool {
         if (!slot.pending) return true;
         const d = &self.device.d;
         const result = d.vkWaitForFences(self.device.handle, 1, &slot.fence, 1, timeout);
@@ -914,6 +929,7 @@ pub const Target = struct {
             self.canvas = made;
             self.whole = true;
         }
+        if (comptime paced) return pacing.begin(self);
         if (self.current != null) return true;
         _ = try self.commands();
         const device = self.device;
@@ -986,7 +1002,7 @@ pub const Target = struct {
         return true;
     }
 
-    fn rebuild(self: *Target) !bool {
+    pub fn rebuild(self: *Target) !bool {
         const device = self.device;
         const d = &device.d;
         var limits: vk.VkSurfaceCapabilitiesKHR = undefined;
@@ -1009,6 +1025,9 @@ pub const Target = struct {
         const extent: vk.VkExtent2D =
             if (turned) .{ .width = size.height, .height = size.width } else size;
         if (extent.width == 0 or extent.height == 0) return false;
+        if (comptime switches.direct) if (gpu.runs == .d3d12 or gpu.runs == .d3d11) {
+            for (&self.slots) |*slot| if (!try self.idle(slot, 0)) return false;
+        };
         var modes: [8]vk.VkPresentModeKHR = @splat(vk.VK_PRESENT_MODE_FIFO_KHR);
         var mode_count: u32 = modes.len;
         const listed = device.i.vkGetPhysicalDeviceSurfacePresentModesKHR;
@@ -1017,6 +1036,7 @@ pub const Target = struct {
         const found = std.mem.findScalar(vk.VkPresentModeKHR, modes[0..mode_count], mailbox);
         var mode: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_FIFO_KHR;
         if (self.mailbox and found != null) mode = mailbox;
+        if (comptime paced) mode = pacing.modeOf(self, modes[0..mode_count]);
         var least = limits.minImageCount;
         var each = vk.VkSurfacePresentModeKHR{
             .sType = vk.VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR,
@@ -1035,6 +1055,7 @@ pub const Target = struct {
             if (answer == vk.VK_SUCCESS) least = surface_limits.surfaceCapabilities.minImageCount;
         }
         var wanted = @max(self.images, least);
+        if (comptime paced) wanted = pacing.imagesOf(self, mode, wanted);
         if (limits.maxImageCount != 0) wanted = @min(wanted, limits.maxImageCount);
         const chosen = vk.VkSwapchainPresentModesCreateInfoKHR{
             .sType = vk.VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR,
@@ -1089,6 +1110,11 @@ pub const Target = struct {
             try check(d.vkCreateSemaphore(device.handle, &semaphore_info, null, semaphore));
         }
         self.stale = false;
+        if (comptime paced) {
+            const line = "swapchain of {d} images, {d} asked, {d} at least: " ++
+                "present mode {d} of {any}";
+            log.info(line, .{ count, wanted, least, mode, modes[0..mode_count] });
+        }
         return true;
     }
 
@@ -1174,6 +1200,7 @@ pub const Target = struct {
             .pSignalSemaphores = signal,
         };
         slot.fed = slot.staging.used;
+        if (comptime paced) pacing.sending(self, slot);
         self.laps.end(.draw);
         slot.sent_ns = clock();
         try checked("vkQueueSubmit", d.vkQueueSubmit(device.queue, 1, &info, slot.fence));
@@ -1183,7 +1210,7 @@ pub const Target = struct {
         slot.pending = true;
     }
 
-    fn collect(self: *Target, index: usize) void {
+    pub fn collect(self: *Target, index: usize) void {
         const slot = &self.slots[index];
         if (!slot.timed) return;
         var stamps: [2]u64 = .{ 0, 0 };
@@ -1199,6 +1226,7 @@ pub const Target = struct {
         if (self.device.zero[1] == 0) return;
         const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
+        if (comptime paced) return pacing.report(self, slot, began_us, ended_us);
         if (ended_us <= behind_us and ended_us - began_us <= late_us) return;
         const line = "gpu sent at {d} ns: began {d}, ended {d} us after it, {d} passes, " ++
             "{d} px, {d} KiB in, its image presented before at {d} ns, shown as {d} rects";
@@ -1208,7 +1236,9 @@ pub const Target = struct {
     }
 
     pub fn elapsed(self: *Target) u64 {
-        for (0..self.slots.len) |index| self.collect(index);
+        if (comptime paced) pacing.collect(self) else {
+            for (0..self.slots.len) |index| self.collect(index);
+        }
         const sum = self.gpu_ns;
         self.gpu_ns = 0;
         return sum;
@@ -1241,7 +1271,7 @@ pub const Target = struct {
         }
     }
 
-    fn fill(self: *Target, index: u32) !void {
+    pub fn fill(self: *Target, index: u32) !void {
         const image = &self.frames[index];
         const buffer = try self.commands();
         if (self.filled) {
@@ -1565,6 +1595,68 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
     Fake.limits.currentExtent = .{ .width = 0, .height = 0 };
     try std.testing.expectEqual(false, try target.rebuild());
     try std.testing.expectEqual(6, Fake.created);
+}
+
+test "a resize under Direct3D leaves frames out while the card draws the last one" {
+    if (comptime !switches.direct) return error.SkipZigTest;
+    const Fake = struct {
+        var ended = false;
+        fn capabilities(
+            _: vk.VkPhysicalDevice,
+            _: vk.VkSurfaceKHR,
+            out: [*c]vk.VkSurfaceCapabilitiesKHR,
+        ) callconv(.c) vk.VkResult {
+            out.* = .{ .currentExtent = .{ .width = 64, .height = 48 } };
+            return vk.VK_SUCCESS;
+        }
+        fn modes(
+            _: vk.VkPhysicalDevice,
+            _: vk.VkSurfaceKHR,
+            count: [*c]u32,
+            _: [*c]vk.VkPresentModeKHR,
+        ) callconv(.c) vk.VkResult {
+            count.* = 1;
+            return vk.VK_SUCCESS;
+        }
+        fn wait(
+            _: vk.VkDevice,
+            _: u32,
+            _: [*c]const vk.VkFence,
+            _: vk.VkBool32,
+            _: u64,
+        ) callconv(.c) vk.VkResult {
+            return if (ended) vk.VK_SUCCESS else vk.VK_TIMEOUT;
+        }
+        fn reset(_: vk.VkDevice, _: u32, _: [*c]const vk.VkFence) callconv(.c) vk.VkResult {
+            return vk.VK_SUCCESS;
+        }
+        fn create(
+            _: vk.VkDevice,
+            _: [*c]const vk.VkSwapchainCreateInfoKHR,
+            _: [*c]const vk.VkAllocationCallbacks,
+            _: [*c]vk.VkSwapchainKHR,
+        ) callconv(.c) vk.VkResult {
+            return vk.VK_ERROR_INITIALIZATION_FAILED;
+        }
+    };
+    var device: Device = undefined;
+    device.i.vkGetPhysicalDeviceSurfaceCapabilitiesKHR = &Fake.capabilities;
+    device.i.vkGetPhysicalDeviceSurfacePresentModesKHR = &Fake.modes;
+    device.d.vkCreateSwapchainKHR = &Fake.create;
+    device.d.vkWaitForFences = &Fake.wait;
+    device.d.vkResetFences = &Fake.reset;
+    device.capabilities = null;
+    const ran = gpu.runs;
+    defer gpu.runs = ran;
+    gpu.runs = .d3d11;
+    var target: Target = .{ .device = &device, .width = 8, .height = 8, .recording = true };
+    defer target.slots[0].retired.deinit(allocator);
+    target.slots[1].pending = true;
+    try std.testing.expectEqual(false, try target.rebuild());
+    try std.testing.expect(target.slots[1].pending);
+    Fake.ended = true;
+    try std.testing.expectError(error.VulkanFailed, target.rebuild());
+    try std.testing.expect(!target.slots[1].pending);
 }
 
 test "a staging buffer goes 2 s after its last use, a large one 2 s after its last large use" {
