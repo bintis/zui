@@ -10,7 +10,7 @@
 
 Zig で書かれた、Blazing Fast かつ超低メモリ消費、240Hz アプリ構築のために設計された UI フレームワーク。
 
-**バージョン `0.1.6` · 固定した Zig バージョン `0.18.0-dev.2051+779ca78e4`**
+**バージョン `0.1.7` · 固定した Zig バージョン `0.18.0-dev.2051+779ca78e4`**
 
 </div>
 
@@ -66,7 +66,7 @@ Direct3D 11 と 12 は `src/gpu/direct/` の 1 つの層を共有します。こ
 | スクロール CPU（144Hz 満フレーム・ドロップ 0） | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 2 フレ欠落) |
 | 最小バイナリサイズ | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
-**240 Hz ゲート、`v0.1.5` で計測**（`v0.1.6` のデフォルトのベンチマークプログラムはバイト単位で同一）：最も遅いコア操作は `page-messages` で、中央値は **3.42 ms**（`app/3000`、4 回）。`list/1M` のソートの中央値は **3.31 ms**（5 回）。アイドル時のメモリは **41.9 MB**。同じ回での、`v0.1.5` より前の `main` は 3.56 ms、3.44 ms、43.9 MB。
+**240 Hz ゲート、`v0.1.7` で計測**（入力が時間どおりに送られた回だけの中央値）：最も遅いコア操作は `page-messages` で **2.98 ms**（`app/3000`、6 回）。`list/1M` のソートは **2.35 ms**（5 回）。アイドル時のメモリは **42.0 MB**。同じ計測での `v0.1.6` は 2.87 ms、2.56 ms、42.0 MB。
 
 **データ出典および計測条件**：
 - **ベンチマークスイートとソースコード**：[`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench)（[`zortax/gui-bench`](https://github.com/zortax/gui-bench) フォーク）のヘッドレス Wayland コンポジタ（`fakeland`、`1280×800`）を使用。操作レイテンシは `gui-bench` 標準定義の `input_to_commit_p50 + commit_to_ready_p50`（入力から GPU 描画完了までの中央値、VBlank 待ちを除く）です。`zui` のベンチマーク実装は [`./Benchmark`](./Benchmark) に収録しています。
@@ -78,7 +78,7 @@ Direct3D 11 と 12 は `src/gpu/direct/` の 1 つの層を共有します。こ
 [GitHub Releases](https://github.com/bintis/zui/releases/latest) からソースパッケージ（`.tar.gz` / `.zip`）をダウンロードするか、`zig fetch` で依存関係に追加してください：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.6/zui-0.1.6.tar.gz
+zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.7/zui-0.1.7.tar.gz
 ```
 
 動作要件：

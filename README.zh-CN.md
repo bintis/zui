@@ -10,7 +10,7 @@
 
 一个用 Zig 编写、Blazing Fast、极致低内存占用、专为打造 240Hz App 设计的 UI 框架。
 
-**版本 `0.1.6` · 锁定的 Zig 版本 `0.18.0-dev.2051+779ca78e4`**
+**版本 `0.1.7` · 锁定的 Zig 版本 `0.18.0-dev.2051+779ca78e4`**
 
 </div>
 
@@ -66,7 +66,7 @@ Direct3D 11 和 12 共用 `src/gpu/direct/` 的一个层。它用 Direct3D 回�
 | 滚动 CPU（144Hz 满帧 0 丢帧） | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 丢 2 帧) |
 | 最小二进制体积 | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
-**240 Hz 门禁，用 `v0.1.5` 测量**（`v0.1.6` 的默认基准程序与它逐字节相同）：最慢的核心交互是 `page-messages`，中位数 **3.42 ms**（`app/3000`，4 轮）。`list/1M` 排序的中位数是 **3.31 ms**（5 轮）。空闲内存 **41.9 MB**。同一批轮次里，`v0.1.5` 之前的 `main` 是 3.56 ms、3.44 ms 和 43.9 MB。
+**240 Hz 门禁，用 `v0.1.7` 测量**（只取输入按时发出的轮次的中位数）：最慢的核心交互是 `page-messages`，**2.98 ms**（`app/3000`，6 轮）。`list/1M` 排序是 **2.35 ms**（5 轮）。空闲内存 **42.0 MB**。同一批测量里，`v0.1.6` 是 2.87 ms、2.56 ms 和 42.0 MB。
 
 **数据来源与测试口径说明**：
 - **测试套件与被测源码**：基于 [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench)（派生自 [`zortax/gui-bench`](https://github.com/zortax/gui-bench)）的无头 Wayland 合成器（`fakeland`，`1280×800`）测试。交互延迟按 `gui-bench` 标准口径记为 `input_to_commit_p50 + commit_to_ready_p50`（输入注入到 GPU 帧渲染就绪的中位耗时，不含 VBlank 等待）。`zui` 被测程序完整源码位于本仓库 [`./Benchmark`](./Benchmark)。
@@ -78,7 +78,7 @@ Direct3D 11 和 12 共用 `src/gpu/direct/` 的一个层。它用 Direct3D 回�
 可在 [GitHub Releases](https://github.com/bintis/zui/releases/latest) 下载源码发布包（`.tar.gz` / `.zip`），或通过 `zig fetch` 引入对应版本：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.6/zui-0.1.6.tar.gz
+zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.7/zui-0.1.7.tar.gz
 ```
 
 环境要求：
