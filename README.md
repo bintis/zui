@@ -24,6 +24,22 @@ A Blazing Fast, ultra-low-memory UI framework written in Zig, purpose-built for 
 - **Optional 3D Parts (off by default)**: `world` lets a program draw its own 3D scene under the interface, and `direct` adds Direct3D 12 and Direct3D 11 on Windows. See [Optional Parts](#optional-parts).
 - **Layered Ecosystem**: `zui` focuses on the single-threaded, non-blocking GPU rendering core; upper-layer native windowing, HarfBuzz text layout, Flex / virtualized list layout, widgets & overlays, system tray, native dialogs, WebView, internationalization, and terminal canvas live in [`zui-kit`](https://github.com/bintis/zui-kit).
 
+## Desktop Backends (Optional, Experimental)
+
+The default build compiles `src/` only. The new desktop renderers live in `desktop/` and are compiled only when a build option asks for them:
+
+| Option | Platform | Renderer |
+| --- | --- | --- |
+| `-Dbackend=auto` (default) | All | Vulkan from `src/` |
+| `-Dbackend=vulkan` | Linux, Windows, macOS | Vulkan from `desktop/` with incremental updates |
+| `-Dbackend=d3d11` | Windows | The same `desktop/` renderer on Direct3D 11 |
+| `-Dbackend=d3d12` | Windows | The same `desktop/` renderer on Direct3D 12 |
+| `-Dbackend=ca` | macOS | Core Animation |
+
+Direct3D 11 and 12 use one shared layer in `src/gpu/direct/`. It answers Vulkan calls with Direct3D. The default `src/` renderer reaches the same layer with `zui_features.direct`.
+
+See [MIGRATION.md](./MIGRATION.md) (Chinese) for usage, window ownership, and limits.
+
 ## Benchmarks (`gui-bench`)
 
 Across full-tree `app/3000` (all 3,000 real order rows and 3,000 wrapped message cards built without placeholder culling — `33,228` scene primitives) and virtualized `list/1M` (1,000,000 rows), every core `zui` operation completes within a single 240Hz frame budget (`4.16 ms`):

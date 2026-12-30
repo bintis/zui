@@ -23,6 +23,22 @@
 - **跨平台后端**：统一 Vulkan 渲染后端，支持 Linux（Wayland）、Windows 与 macOS（MoltenVK）。
 - **分层组件生态**：`zui` 专注单线程零阻塞 GPU 渲染底座；跨平台原生窗口、HarfBuzz 排版、Flex / 虚拟列表布局、标准控件与浮层、系统托盘、原生对话框、WebView、国际化及终端画布等完整上层工具包见 [`zui-kit`](https://github.com/bintis/zui-kit)。
 
+## 桌面渲染后端（可选，实验）
+
+默认构建只编译 `src/`。新的桌面渲染代码在 `desktop/`，只有显式传入构建选项才编译：
+
+| 选项 | 平台 | 渲染 |
+| --- | --- | --- |
+| `-Dbackend=auto`（默认） | 全部 | `src/` 的 Vulkan |
+| `-Dbackend=vulkan` | Linux、Windows、macOS | `desktop/` 的 Vulkan，增量更新 |
+| `-Dbackend=d3d11` | Windows | `desktop/` 的同一渲染器，用 Direct3D 11 |
+| `-Dbackend=d3d12` | Windows | `desktop/` 的同一渲染器，用 Direct3D 12 |
+| `-Dbackend=ca` | macOS | Core Animation |
+
+Direct3D 11 和 12 共用 `src/gpu/direct/` 的一个层。它用 Direct3D 回答 Vulkan 调用。默认的 `src/` 渲染器用 `zui_features.direct` 使用同一层。
+
+用法、窗口所有权和限制见[迁移说明](MIGRATION.md)。
+
 ## 性能基准测试（`gui-bench`）
 
 在 `app/3000` 全量构建（实打实建满 3,000 行订单与 3,000 张多行消息卡片，共 `33,228` 个场景图元，无应用层占位裁剪）与 `list/1M` 百万行虚拟列表场景下，`zui` 所有核心交互均稳定压在 240Hz 单帧预算（`4.16 ms`）以内：

@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Bintis@Xiryn
+// SPDX-License-Identifier: MIT
+.{
+    .name = .zui_native,
+    .fingerprint = 0xd3a665675e27c4a1,
+    .version = "0.0.0",
+    .minimum_zig_version = "0.18.0-dev.1452+1261d08ff",
+    .dependencies = .{ .zui = .{ .path = "../.." } },
+    .paths = .{ "build.zig", "build.zig.zon" },
+}

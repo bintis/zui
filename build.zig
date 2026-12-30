@@ -1,12 +1,15 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const desktop = @import("build-support/desktop.zig");
 pub const addHeader = @import("build-support/header.zig").addHeader;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const zui = b.addModule("zui", .{ .root_source_file = b.path("src/root.zig") });
+    const backend = b.option(desktop.Backend, "backend", "auto: src/, else desktop/") orelse .auto;
+    const root: std.Build.Module.CreateOptions = .{ .root_source_file = b.path("src/root.zig") };
+    const zui = if (backend == .auto) b.addModule("zui", root) else b.createModule(root);
     link(b, zui, target, optimize);
     const direct = b.option(bool, "direct", "Give the module the headers for zui_features.direct");
     if (direct orelse false) addDirect(b, zui, target, optimize);
@@ -61,6 +64,7 @@ pub fn build(b: *std.Build) void {
     const check = @import("build-support/line-limit.zig").addCheck(b);
     check.dependOn(check_windows);
     check.dependOn(check_macos);
+    check.dependOn(desktop.addSteps(b, target, optimize, backend));
 }
 
 fn checkedTests(

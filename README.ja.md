@@ -23,6 +23,22 @@ Zig で書かれた、Blazing Fast かつ超低メモリ消費、240Hz アプリ
 - **クロスプラットフォーム**：単一の Vulkan バックエンドで Linux（Wayland）、Windows、macOS（MoltenVK）に対応。
 - **レイヤードなエコシステム**：`zui` はシングルスレッド・ノンブロッキングな GPU 描画基盤に特化し、ネイティブウィンドウ・HarfBuzz 組版・Flex / 仮想リストレイアウト・ウィジェット・システムトレイ・ダイアログ・WebView・国際化・ターミナルキャンバスなどの上位ツールキットは [`zui-kit`](https://github.com/bintis/zui-kit) で提供。
 
+## デスクトップ描画バックエンド（任意、実験的）
+
+既定のビルドは `src/` だけをコンパイルします。新しいデスクトップ描画コードは `desktop/` にあり、ビルドオプションを明示したときだけコンパイルします。
+
+| オプション | 対象 | 描画 |
+| --- | --- | --- |
+| `-Dbackend=auto`（既定） | すべて | `src/` の Vulkan |
+| `-Dbackend=vulkan` | Linux、Windows、macOS | `desktop/` の Vulkan、増分更新 |
+| `-Dbackend=d3d11` | Windows | `desktop/` の同じレンダラーを Direct3D 11 で実行 |
+| `-Dbackend=d3d12` | Windows | `desktop/` の同じレンダラーを Direct3D 12 で実行 |
+| `-Dbackend=ca` | macOS | Core Animation |
+
+Direct3D 11 と 12 は `src/gpu/direct/` の 1 つの層を共有します。この層は Vulkan の呼び出しに Direct3D で応答します。既定の `src/` レンダラーは `zui_features.direct` で同じ層を使います。
+
+使い方と制限は [MIGRATION.md](./MIGRATION.md)（中国語）を参照してください。
+
 ## ベンチマーク（`gui-bench`）
 
 `app/3000` 全件構築（注文 3,000 行および複数行メッセージカード 3,000 件・合計 `33,228` プリミティブをプレースホルダー省略なしで構築）および `list/1M`（100 万行仮想リスト）において、`zui` の全コア操作は 240Hz の 1 フレーム予算（`4.16 ms`）以内に収まります：

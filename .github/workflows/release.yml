@@ -82,8 +82,11 @@ jobs:
             build.zig.zon \
             build-support \
             src \
+            desktop \
             LICENSE \
             SPEC.md \
+            MIGRATION.md \
+            CHANGELOG.md \
             README.md \
             README.ja.md \
             README.zh-CN.md \

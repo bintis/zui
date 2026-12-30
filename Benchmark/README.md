@@ -13,6 +13,10 @@ On NixOS, `./env.sh` automatically discovers required packages from `/nix/store`
 
 ## Build & Test
 
+With ZUI's own build dependencies configured, `zig build test` in this directory runs on
+Windows and Linux even if Wayland or pkg-config is missing. The GUI executable still requires
+the Linux packages above. A missing package fails the install step.
+
 Run the benchmark dataset & sorting unit tests (including 600,000-row radix sort tie-stability verification):
 
 ```sh
