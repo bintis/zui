@@ -82,6 +82,7 @@ pub const Canvas = struct {
     pub const largest = layers.largest;
     pub const vulkan = if (world_on) worlds.vulkan else @compileError(features.world_off);
     pub const showWorld = if (world_on) worlds.show else @compileError(features.world_off);
+    pub const mips = uploads.mips;
 
     pub fn open(gpa: Allocator, surface: zui.Surface, size: zui.Size) zui.Error!*Canvas {
         const atlas = try Atlas.openOwned(gpa, surface.display);
@@ -572,7 +573,7 @@ pub const Canvas = struct {
             try uploads.chain(c);
             const u: tex.Upload = .{ .texture = 0, .layer = 0, .width = 4, .height = 4, .row = 16 };
             try uploads.copyLevels(c, class, &image, u, span);
-            if (!k.block) try uploads.mips(c, &image, u);
+            if (!k.block) try c.mips(&image, u);
         }
         try t.send();
         c.pipelines.warmed = true;
