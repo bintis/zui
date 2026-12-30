@@ -4,7 +4,7 @@
     .name = .zui,
     .version = "0.1.4",
     .fingerprint = 0xc00160db5a1c3e97,
-    .minimum_zig_version = "0.17.1",
+    .minimum_zig_version = "0.18.0-dev.1452+1261d08ff",
     .dependencies = .{},
     .paths = .{ "build.zig", "build.zig.zon", "build-support", "src", "LICENSE" },
 }
