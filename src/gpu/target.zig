@@ -153,6 +153,10 @@ pub const Target = struct {
         return self.whole or self.fresh or self.damaged > 0;
     }
 
+    pub fn takeNext(self: *Target) void {
+        if (comptime paced) pacing.takeNext(self);
+    }
+
     pub fn open(
         display: *system.Connection,
         window: *system.Window,
@@ -360,14 +364,12 @@ pub const Target = struct {
         const d = &self.device.d;
         const next = (self.slot + 1) % self.slots.len;
         const slot = &self.slots[next];
-        if (!try self.idle(slot, 0)) return error.Busy;
+        if (!try self.sweep()) return error.Busy;
         const shared = slot.lent > 0 and !try self.idle(&self.slots[self.slot], 0);
         const lent = if (shared) slot.lent else 0;
         slot.lent = 0;
         slot.round +%= 1;
         self.slot = next;
-        self.release(slot);
-        self.collect(self.slot);
         const staging = &slot.staging;
         if (lent == 0 and self.spent(slot, 0, self.now_ns)) staging.destroy(self.device);
         staging.used = lent;
@@ -387,6 +389,15 @@ pub const Target = struct {
         if (self.device.tick > 0) d.vkCmdWriteTimestamp(slot.commands, top, self.timer, first);
         self.recording = true;
         return slot.commands;
+    }
+
+    fn sweep(self: *Target) !bool {
+        const next = (self.slot + 1) % self.slots.len;
+        const slot = &self.slots[next];
+        if (!try self.idle(slot, 0)) return false;
+        self.release(slot);
+        self.collect(next);
+        return true;
     }
 
     fn spent(self: *const Target, slot: *const Slot, keep: usize, now_ns: u64) bool {
@@ -845,8 +856,8 @@ pub const Target = struct {
     }
 
     pub fn elapsed(self: *Target) u64 {
-        if (comptime paced) pacing.collect(self) else {
-            for (0..self.slots.len) |index| self.collect(index);
+        for (&self.slots, 0..) |*slot, index| {
+            if (slot.timed and (self.idle(slot, 0) catch false)) self.collect(index);
         }
         const sum = self.gpu_ns;
         self.gpu_ns = 0;
@@ -960,6 +971,7 @@ pub const Target = struct {
         try self.send();
         self.frames[index].presented_ns = clock();
         device.measure(self.frames[index].presented_ns);
+        _ = try self.sweep();
     }
 };
 
@@ -1219,6 +1231,58 @@ test "a full staging buffer takes the room of the other slot while that slot is 
     try std.testing.expectEqual(@as([*]u8, &rooms[1]), second.bytes);
     try std.testing.expectEqual(48, third.offset);
     try std.testing.expectEqual(64, target.slots[1].lent);
+}
+
+test "a sweep reads the times of the older image once its fence is done and not before" {
+    const Fake = struct {
+        var result: vk.VkResult = vk.VK_TIMEOUT;
+        var reads: usize = 0;
+        fn wait(
+            _: vk.VkDevice,
+            _: u32,
+            _: [*c]const vk.VkFence,
+            _: vk.VkBool32,
+            _: u64,
+        ) callconv(.c) vk.VkResult {
+            return result;
+        }
+        fn reset(_: vk.VkDevice, _: u32, _: [*c]const vk.VkFence) callconv(.c) vk.VkResult {
+            return vk.VK_SUCCESS;
+        }
+        fn stamps(
+            _: vk.VkDevice,
+            _: vk.VkQueryPool,
+            _: u32,
+            _: u32,
+            _: usize,
+            out: ?*anyopaque,
+            _: vk.VkDeviceSize,
+            _: vk.VkQueryResultFlags,
+        ) callconv(.c) vk.VkResult {
+            const pair: *[2]u64 = @ptrCast(@alignCast(out));
+            pair.* = .{ 100, 350 };
+            reads += 1;
+            return vk.VK_SUCCESS;
+        }
+    };
+    var device: Device = undefined;
+    device.handle = null;
+    device.tick = 1;
+    device.zero = .{ 0, 0 };
+    device.spare_bits = 0;
+    device.d.vkWaitForFences = &Fake.wait;
+    device.d.vkResetFences = &Fake.reset;
+    device.d.vkGetQueryPoolResults = &Fake.stamps;
+    var target: Target = .{ .device = &device, .width = 8, .height = 8 };
+    target.slots[1].pending = true;
+    target.slots[1].timed = true;
+    try std.testing.expectEqual(false, try target.sweep());
+    try std.testing.expectEqual(0, Fake.reads);
+    Fake.result = vk.VK_SUCCESS;
+    try std.testing.expectEqual(true, try target.sweep());
+    try std.testing.expectEqual(true, try target.sweep());
+    try std.testing.expectEqual(1, Fake.reads);
+    try std.testing.expectEqual(250, target.gpu_ns);
 }
 
 test "a target of an owned canvas keeps its staging up to 4 MiB and the rest while used" {

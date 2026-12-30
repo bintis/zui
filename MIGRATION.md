@@ -133,11 +133,4 @@ canvas.damageAll();
 依次核对像素、资源回收、事件时延、吞吐、内存、空闲和长测。任一场景回退或缺少
 必要的同机证据时，去掉 `-Dbackend` 选项，即回到 `src/`。
 
-本次回归使用的旧源码提交为 `4f666315e51d7fc9084e352791dd5f5316f89d9d`。
-该提交的本地归档用 Zig 0.17.1 计算的包哈希如下。公开发行包应以其原始锁定值为准。
-
-```text
-zui-0.1.4-lz4cWhZKCwCWOMyg_cKd-tI2_hxAl0CBTxIf0gWgjA7U
-```
-
 接口与限制见 [SPEC.md](SPEC.md)。变更范围见 [CHANGELOG.md](CHANGELOG.md)。

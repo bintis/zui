@@ -142,8 +142,11 @@ pub fn takeNext(t: *Target) void {
     if (comptime !ready) return;
     const held = t.current != null or t.await_image != null or t.exports.len > 0;
     if (held or t.stale or t.recording) return;
-    const next = &t.slots[(t.slot + 1) % t.slots.len];
-    if (t.idle(next, 0) catch false) _ = take(t, next) catch false;
+    const at = (t.slot + 1) % t.slots.len;
+    const next = &t.slots[at];
+    if (!(t.idle(next, 0) catch false)) return;
+    t.collect(at);
+    _ = take(t, next) catch false;
 }
 
 pub fn modeOf(t: *const Target, offered: []const vk.VkPresentModeKHR) vk.VkPresentModeKHR {
@@ -190,12 +193,6 @@ pub fn report(t: *Target, slot: *const Slot, began_us: i64, ended_us: i64) void 
     const more = "its image {?d}: free at the acquire {} and at the send {}, the submit " ++
         "waits for it {}, {d} KiB of GPU memory taken since the send before";
     log.info(more, .{ pace.image, pace.vacancy[0], pace.vacancy[1], pace.waits, pace.taken });
-}
-
-pub fn collect(t: *Target) void {
-    for (&t.slots, 0..) |*slot, index| {
-        if (slot.timed and (t.idle(slot, 0) catch false)) t.collect(index);
-    }
 }
 
 test "the free mode takes mailbox, then immediate; a paced target never takes immediate" {

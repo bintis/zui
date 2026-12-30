@@ -6,6 +6,8 @@ const zui = @import("root.zig");
 pub const Sample = struct { value: f64, velocity: f64 = 0, done: bool = false };
 
 const Curve = zui.Curve;
+const Slope = struct { control: [4]f32 = @splat(std.math.nan(f32)), steep: f64 = 0 };
+threadlocal var last_slope: Slope = .{};
 
 pub fn sample(curve: Curve, span: f64, elapsed: f64, from: f64, to: f64, velocity: f64) Sample {
     if (from == to and velocity == 0) return .{ .value = to, .done = true };
@@ -88,6 +90,18 @@ fn bezier(c: [4]f64, x: f64) f64 {
     return 3 * i * i * t * c[1] + 3 * i * t * t * c[3] + t * t * t;
 }
 
+fn steepOf(control: [4]f32) f64 {
+    if (std.meta.eql(last_slope.control, control)) return last_slope.steep;
+    const c: [4]f64 = .{ control[0], control[1], control[2], control[3] };
+    var steep: f64 = 0;
+    for (0..32) |k| {
+        const x = @as(f64, @floatFromInt(k)) / 32;
+        steep = @max(steep, @abs(bezier(c, x + 1.0 / 32.0) - bezier(c, x)) * 32);
+    }
+    last_slope = .{ .control = control, .steep = steep };
+    return steep;
+}
+
 pub const Track = struct {
     curve: Curve = .{ .cubic = .{ 0, 0, 1, 1 } },
     start_ns: u64 = 0,
@@ -168,16 +182,10 @@ pub const Track = struct {
         const view = seen orelse return std.math.maxInt(u64);
         const b = box orelse return std.math.maxInt(u64);
         if (t.repeat != 0 or !(view.w > 0 and view.h > 0)) return std.math.maxInt(u64);
-        const control = switch (t.curve) {
-            .cubic => |given| given,
+        const steep = switch (t.curve) {
+            .cubic => |control| steepOf(control),
             else => return 0,
         };
-        const c: [4]f64 = .{ control[0], control[1], control[2], control[3] };
-        var steep: f64 = 0;
-        for (0..32) |k| {
-            const x = @as(f64, @floatFromInt(k)) / 32;
-            steep = @max(steep, @abs(bezier(c, x + 1.0 / 32.0) - bezier(c, x)) * 32);
-        }
         const wide: f64 = switch (kind) {
             .scale => @max(b.w, b.h) * scale,
             .translation => scale,
@@ -300,6 +308,13 @@ test "a loop wakes at each device pixel, a bounded track never, another curve ea
     t.repeat = 0;
     const step: f64 = @floatFromInt(t.stepNs(.scale, box, box, 2));
     try std.testing.expectApproxEqAbs(@as(f64, 5e6), step, 1e3);
+    const eased: Curve = .{ .cubic = .{ 0.42, 0, 0.58, 1 } };
+    for ([_]Curve{ eased, even, eased }, [_]bool{ true, false, true }) |curve, sooner| {
+        t.curve = curve;
+        const next: f64 = @floatFromInt(t.stepNs(.scale, box, box, 2));
+        try std.testing.expectEqual(sooner, next < step);
+    }
+    t.curve = even;
     try std.testing.expectEqual(std.math.maxInt(u64), t.stepNs(.scale, .{ .w = 0 }, box, 2));
     t.repeat = 1;
     try std.testing.expectEqual(std.math.maxInt(u64), t.stepNs(.scale, box, box, 2));

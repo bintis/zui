@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 const clock = @import("memory.zig").clock;
 const linux = std.os.linux;
 const log = std.log.scoped(.zui);
+const lap_ns = 100 * std.time.ns_per_us;
 
 pub const Laps = struct {
     pub const Phase = enum {
@@ -32,10 +33,15 @@ pub const Laps = struct {
     }
 
     pub fn end(laps: *Laps, phase: Phase) void {
-        const at = now();
-        laps.ns[@backingInt(phase)] += at[0] -| laps.from[0];
-        laps.pages[@backingInt(phase)] += at[1] -| laps.from[1];
-        laps.from = at;
+        const at = clock();
+        const spent = at -| laps.from[0];
+        laps.ns[@backingInt(phase)] += spent;
+        if (spent >= lap_ns) {
+            const use = now();
+            laps.pages[@backingInt(phase)] += use[1] -| laps.from[1];
+            laps.from = use;
+        }
+        laps.from[0] = at;
     }
 
     pub fn tell(laps: *const Laps) void {
@@ -49,7 +55,8 @@ pub const Laps = struct {
         const line = "slow send at {d} ns: upload, commands, acquire, draw, made, layers, " ++
             "submit, present, after it {any} us, pages in {any}, {d} sleeps, " ++
             "{d} times put off the CPU";
-        const slept, const off = .{ laps.from[2] -| laps.began[2], laps.from[3] -| laps.began[3] };
+        const use = now();
+        const slept, const off = .{ use[2] -| laps.began[2], use[3] -| laps.began[3] };
         log.info(line, .{ laps.from[0] -| all, us, laps.pages, slept, off });
     }
 };

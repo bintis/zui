@@ -18,7 +18,6 @@ const gpu = @import("gpu/device.zig");
 const targets = @import("gpu/target.zig");
 const dirt = @import("gpu/damage.zig");
 const pipes = @import("gpu/pipelines.zig");
-const pacing = @import("gpu/ahead.zig");
 const exports = @import("gpu/export.zig");
 const Allocator = std.mem.Allocator;
 const Image = targets.Image;
@@ -548,9 +547,7 @@ pub const Canvas = struct {
             c.pipelines.warmed = failure != error.Busy;
             if (failure != error.Busy) _ = gpu.failedOnce("Canvas.warm", failure);
         };
-        if (comptime world_on) {
-            if (!all) pacing.takeNext(t);
-        }
+        if (!all) t.takeNext();
         return true;
     }
 
