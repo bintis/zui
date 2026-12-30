@@ -6,9 +6,11 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui?include_prereleases&style=flat-square)](https://github.com/bintis/zui/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.17.1%2B-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2038%2Ba539e62dd-f7a41d?style=flat-square)](https://ziglang.org/)
 
 一个用 Zig 编写、Blazing Fast、极致低内存占用、专为打造 240Hz App 设计的 UI 框架。
+
+**版本 `0.1.5` · 锁定的 Zig 版本 `0.18.0-dev.2038+a539e62dd`**
 
 </div>
 
@@ -21,6 +23,7 @@
 - **低内存与低显存占用**：按需增长的纹理数组分块、跨画布共享 `Atlas`、暂存缓冲区与离屏层自动回收（`trim`）。
 - **核心渲染能力**：圆角矩形、渐变、阴影、FreeType 矢量路径栅格化、字形图集、离屏渐隐与模糊层、组动效（cubic / spring / decay）及命中测试。
 - **跨平台后端**：统一 Vulkan 渲染后端，支持 Linux（Wayland）、Windows 与 macOS（MoltenVK）。
+- **可选的 3D 部分（默认关闭）**：`world` 让程序在界面下方绘制自己的 3D 场景，`direct` 在 Windows 上增加 Direct3D 12 和 Direct3D 11。见[可选部分](#可选部分)。
 - **分层组件生态**：`zui` 专注单线程零阻塞 GPU 渲染底座；跨平台原生窗口、HarfBuzz 排版、Flex / 虚拟列表布局、标准控件与浮层、系统托盘、原生对话框、WebView、国际化及终端画布等完整上层工具包见 [`zui-kit`](https://github.com/bintis/zui-kit)。
 
 ## 桌面渲染后端（可选，实验）
@@ -63,6 +66,8 @@ Direct3D 11 和 12 共用 `src/gpu/direct/` 的一个层。它用 Direct3D 回�
 | 滚动 CPU（144Hz 满帧 0 丢帧） | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 丢 2 帧) |
 | 最小二进制体积 | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
+**`v0.1.5` 用锁定的 Zig 构建，240 Hz 门禁**：最慢的核心交互是 `page-messages`，中位数 **3.42 ms**（`app/3000`，4 轮）。`list/1M` 排序的中位数是 **3.31 ms**（5 轮）。空闲内存 **41.9 MB**。同一批轮次里，发版前的 `main` 是 3.56 ms、3.44 ms 和 43.9 MB。
+
 **数据来源与测试口径说明**：
 - **测试套件与被测源码**：基于 [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench)（派生自 [`zortax/gui-bench`](https://github.com/zortax/gui-bench)）的无头 Wayland 合成器（`fakeland`，`1280×800`）测试。交互延迟按 `gui-bench` 标准口径记为 `input_to_commit_p50 + commit_to_ready_p50`（输入注入到 GPU 帧渲染就绪的中位耗时，不含 VBlank 等待）。`zui` 被测程序完整源码位于本仓库 [`./Benchmark`](./Benchmark)。
 - **同机实测数据（`zui v0.1.1` 与 `mygo`）**：在同一台 Linux x86_64 主机（AMD Ryzen 7 8700G / Radeon 780M Graphics，Wayland `fakeland` @ 144Hz & 240Hz）上与 [`egoist/mygo`](https://github.com/egoist/mygo) `v1.0.0-beta.4`（GTK4 + Vulkan 后端）直接同机对比实测。
@@ -73,11 +78,12 @@ Direct3D 11 和 12 共用 `src/gpu/direct/` 的一个层。它用 Direct3D 回�
 可在 [GitHub Releases](https://github.com/bintis/zui/releases/latest) 下载源码发布包（`.tar.gz` / `.zip`），或通过 `zig fetch` 引入对应版本：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.2/zui-0.1.2.tar.gz
+zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.5/zui-0.1.5.tar.gz
 ```
 
 环境要求：
-- Zig `0.17.1+`
+- Zig `0.18.0-dev.2038+a539e62dd`。每个发布版本都用这个锁定版本构建和测试。能构建的最旧版本是 `0.18.0-dev.1452+1261d08ff`。
+- 用新版 Zig 第一次构建时需要网络。新版 Zig 不再内置 C 翻译器，构建会取得官方包 [`translate_c`](https://codeberg.org/ziglang/translate-c)。锁定版本即使缓存里已有这个包，也会连接服务器。服务器拒绝连接时，再运行一次构建。
 - Vulkan 头文件（必要时通过 `ZUI_VULKAN_INCLUDE` 指定路径）
 - FreeType（Linux 链接系统 `freetype`；Windows / macOS 可通过 `ZUI_FREETYPE` 指定静态库目录）
 
@@ -89,6 +95,17 @@ zig build test
 
 接口与设计细节见 [SPEC.md](./SPEC.md)。
 
+### 可选部分
+
+两个部分默认关闭。程序不打开它们时，不含它们的代码。在程序的根源文件里打开：
+
+```zig
+pub const zui_features: zui.Features = .{ .world = true, .direct = true };
+```
+
+- `world`：界面下方的 3D 场景（`Canvas.showWorld`、`Canvas.vulkan`）。
+- `direct`：Windows 上的 Direct3D 12 和 Direct3D 11。它不需要 `world`。目标是 Windows 时，还要给 `b.dependency("zui", ...)` 选项 `.direct = true`。自己添加 `src/root.zig` 的程序改为提供名为 `direct` 的导入，它由 `src/gpu/direct/direct.h` 翻译。
+
 ## 相关项目
 
 - [**`zui-kit`**](https://github.com/bintis/zui-kit)：基于 `zui` 构建的 MIT 许可跨平台可复用 Zig UI 组件与应用宿主工具包，涵盖 Wayland / Win32 / AppKit 窗口与背景模糊、HarfBuzz + FreeType 排版、Unicode 17.0.0、Flex / Grid / 虚拟列表布局与 FLIP 动效、内置控件与扩展视图（毛玻璃、富文本、Markdown、图表、代码 / Diff、终端）、系统托盘、文件对话框、桌面背景层（`backdrop`）、原生 WebView、纯 Zig D-Bus、CLDR / ICU4X 国际化及 Linux 终端画布（`tui`）。
@@ -97,6 +114,8 @@ zig build test
 
 版本号统一由 [build.zig.zon](./build.zig.zon) 中的 `.version` 维护。在 `main` 分支更新版本号、推送对应的 `v*` 标签或手动触发 Release 工作流时，GitHub Actions 会自动打包源码并发布 Release。
 
+[.zigversion](./.zigversion) 保存锁定的 Zig 版本。任何一份 README 没有写明项目版本和锁定的 Zig 版本时，Release 工作流会停止。
+
 ## 参与贡献
 
 非常欢迎参与贡献！为了保持 `zui` 在 240Hz 场景下的极致渲染性能、低内存占用与代码精炼度，在提交 Pull Request 前，恳请留意以下约定：
@@ -104,6 +123,7 @@ zig build test
 - **欢迎 AI 辅助编码，建议先开 Issue 讨论**：我们**不拒绝** AI 辅助或生成的代码，欢迎使用任何能提升效率的工具。但由于渲染 API 与内部架构仍在快速演进，在着手实现较大特性或重构前，**建议先创建 Issue 对齐设计方案与范围**；提交者仍需对所提交代码的原理、正确性与细节打磨负责。
 - **代码优雅且可复用**：请保持单线程、无阻塞热路径上的简洁与克制，优先复用现有图元与数据结构，避免重复造轮子或引入一次性的特判补丁。
 - **通过 `zig build test` 与 Zig Lint（`zig build check`）**：提交前请确保通过 `zig build test` 与 `zig build check`（含 Windows / macOS 交叉编译检查、2 行 MIT SPDX 文件头、`.zig` 单行 `<= 100` 字符、单文件 `<= 2000` 行、无行内注释及代码规模约束）。
+- **改动 `desktop/` 时**：再运行 `zig build test-desktop test-contract test-replay test-ca check-package`。
 - **通过本体 240Hz 门禁与集成校验**：在极低内存与显存占用下将核心交互稳定压在 240Hz 单帧预算（`<= 4.16 ms`）以内是硬性指标。PR 合入前除需通过 Zig lint 外，还需在 [`./Benchmark`](./Benchmark)（`gui-bench`）及上游宿主应用本体中跑通 **240Hz 性能与验收门禁**。
 
 ## 许可证
