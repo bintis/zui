@@ -6,11 +6,11 @@
 
 [![Release](https://img.shields.io/github/v/release/bintis/zui?include_prereleases&style=flat-square)](https://github.com/bintis/zui/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/bintis/zui?style=flat-square)](./LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2038%2Ba539e62dd-f7a41d?style=flat-square)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.18.0--dev.2051%2B779ca78e4-f7a41d?style=flat-square)](https://ziglang.org/)
 
 Zig で書かれた、Blazing Fast かつ超低メモリ消費、240Hz アプリ構築のために設計された UI フレームワーク。
 
-**バージョン `0.1.5` · 固定した Zig バージョン `0.18.0-dev.2038+a539e62dd`**
+**バージョン `0.1.6` · 固定した Zig バージョン `0.18.0-dev.2051+779ca78e4`**
 
 </div>
 
@@ -66,7 +66,7 @@ Direct3D 11 と 12 は `src/gpu/direct/` の 1 つの層を共有します。こ
 | スクロール CPU（144Hz 満フレーム・ドロップ 0） | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 2 フレ欠落) |
 | 最小バイナリサイズ | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
-**`v0.1.5` を固定した Zig でビルドした 240 Hz ゲート**：最も遅いコア操作は `page-messages` で、中央値は **3.42 ms**（`app/3000`、4 回）。`list/1M` のソートの中央値は **3.31 ms**（5 回）。アイドル時のメモリは **41.9 MB**。同じ回での、リリース前の `main` は 3.56 ms、3.44 ms、43.9 MB。
+**240 Hz ゲート、`v0.1.5` で計測**（`v0.1.6` のデフォルトのベンチマークプログラムはバイト単位で同一）：最も遅いコア操作は `page-messages` で、中央値は **3.42 ms**（`app/3000`、4 回）。`list/1M` のソートの中央値は **3.31 ms**（5 回）。アイドル時のメモリは **41.9 MB**。同じ回での、`v0.1.5` より前の `main` は 3.56 ms、3.44 ms、43.9 MB。
 
 **データ出典および計測条件**：
 - **ベンチマークスイートとソースコード**：[`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench)（[`zortax/gui-bench`](https://github.com/zortax/gui-bench) フォーク）のヘッドレス Wayland コンポジタ（`fakeland`、`1280×800`）を使用。操作レイテンシは `gui-bench` 標準定義の `input_to_commit_p50 + commit_to_ready_p50`（入力から GPU 描画完了までの中央値、VBlank 待ちを除く）です。`zui` のベンチマーク実装は [`./Benchmark`](./Benchmark) に収録しています。
@@ -78,12 +78,12 @@ Direct3D 11 と 12 は `src/gpu/direct/` の 1 つの層を共有します。こ
 [GitHub Releases](https://github.com/bintis/zui/releases/latest) からソースパッケージ（`.tar.gz` / `.zip`）をダウンロードするか、`zig fetch` で依存関係に追加してください：
 
 ```sh
-zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.5/zui-0.1.5.tar.gz
+zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.6/zui-0.1.6.tar.gz
 ```
 
 動作要件：
-- Zig `0.18.0-dev.2038+a539e62dd`。各リリースはこの固定バージョンでビルドしてテストします。ビルドできる最も古いバージョンは `0.18.0-dev.1452+1261d08ff` です。
-- 新しい Zig での初回ビルドにはネットワークが必要です。新しい Zig には C トランスレーターが内蔵されていないため、ビルドは公式パッケージ [`translate_c`](https://codeberg.org/ziglang/translate-c) を取得します。固定バージョンは、パッケージがキャッシュにあってもサーバーに接続します。サーバーが接続を拒否した場合は、ビルドをもう一度実行してください。
+- Zig `0.18.0-dev.2051+779ca78e4`。各リリースはこの固定バージョンでビルドしてテストします。ビルドできる最も古いバージョンは `0.18.0-dev.1452+1261d08ff` です。
+- 新しい Zig での初回ビルドにはネットワークが必要です。新しい Zig には C トランスレーターが内蔵されていないため、ビルドは公式パッケージ [`translate_c`](https://codeberg.org/ziglang/translate-c) を取得します。サーバーが接続を拒否した場合は、ビルドをもう一度実行してください。
 - Vulkan ヘッダ（必要に応じて環境変数 `ZUI_VULKAN_INCLUDE` でパスを指定）
 - FreeType（Linux ではシステムの `freetype` をリンク。Windows / macOS では `ZUI_FREETYPE` で静的ライブラリディレクトリを指定可能）
 
