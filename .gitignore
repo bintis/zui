@@ -2,4 +2,3 @@ zig-out/
 .zig-cache/
 Benchmark/target/
 Benchmark/.env-cache.sh
-zig-pkg/
