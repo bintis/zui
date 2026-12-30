@@ -109,7 +109,8 @@ pub const Layer = struct {
         const box: V = .{ layer.box[2], layer.box[3] };
         const full: V = @floatFromInt(@as(@Vector(2, u32), layer.span()));
         const half: V = @floatFromInt(@Vector(2, u32){ texels.width, texels.height });
-        return @max(@as(V, @splat(0)), (box / (full / half) - @as(V, @splat(0.5))) / half);
+        const covered = @floor(box / (full / half));
+        return @max(@as(V, @splat(0)), (covered - @as(V, @splat(0.5))) / half);
     }
 };
 
@@ -1591,8 +1592,8 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         const lim = layer.limit(img);
         const w: f32 = @floatFromInt(sz[0]);
         const h: f32 = @floatFromInt(sz[1]);
-        try std.testing.expectApproxEqAbs(@as(f32, 151.0), lim[0] * w, 1e-4);
-        try std.testing.expectApproxEqAbs(@as(f32, 75.25), lim[1] * h, 1e-4);
+        try std.testing.expectApproxEqAbs(@as(f32, 150.5), lim[0] * w, 1e-4);
+        try std.testing.expectApproxEqAbs(@as(f32, 74.5), lim[1] * h, 1e-4);
     }
     const tiny: Layer = .{
         .image = .{ .width = 1, .height = 1 },
@@ -1687,8 +1688,8 @@ test "pooled layer size leaves limit texel, paint pass, and composite scissor in
         try std.testing.expectEqual(@as(f32, 76), Mock.paint_vp.height);
         try std.testing.expectEqual(@as(u32, 152), Mock.scissors[1].extent.width);
         try std.testing.expectEqual(@as(u32, 76), Mock.scissors[1].extent.height);
-        try std.testing.expectEqual(@as(u32, @min(sz[0], 153)), Mock.scissors[3].extent.width);
-        try std.testing.expectEqual(@as(u32, @min(sz[1], 77)), Mock.scissors[3].extent.height);
+        try std.testing.expectEqual(@as(u32, @min(sz[0], 152)), Mock.scissors[3].extent.width);
+        try std.testing.expectEqual(@as(u32, @min(sz[1], 76)), Mock.scissors[3].extent.height);
         try std.testing.expectEqual(6, Mock.sc_count);
         try std.testing.expectEqual(2, Mock.grains);
         try std.testing.expectEqual(Mock.scissors[3].extent, Mock.scissors[5].extent);
