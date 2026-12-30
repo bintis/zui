@@ -3,11 +3,16 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const vk = @import("vulkan");
-const Pfn = @import("device.zig").Pfn;
+const gpu = @import("device.zig");
+const Pfn = gpu.Pfn;
 const driver = @import("driver.zig");
-const nt = std.os.windows.ntdll;
+const Graphics = @import("../root.zig").Graphics;
 
 const windows = builtin.os.tag == .windows;
+const switches = @import("../features.zig").active;
+const direct = windows and switches.direct;
+const table = if (direct) @import("direct/table.zig") else struct {};
+const sets = [_]type{ gpu.InstanceCalls, gpu.DeviceCalls, Calls };
 pub const apple = builtin.os.tag == .macos or builtin.os.tag == .ios;
 pub const android = builtin.abi.isAndroid();
 pub const wayland = !(windows or apple or android);
@@ -35,31 +40,45 @@ pub const instance_extensions: []const [*c]const u8 = switch (builtin.os.tag) {
 pub const instance_flags: vk.VkInstanceCreateFlags =
     if (apple) vk.VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR else 0;
 pub const choose = driver.choose;
-pub const Library = if (windows) struct {
-    module: *anyopaque,
+pub const Library = if (windows) @import("direct/library.zig").Library else std.DynLib;
+pub const forget = driver.forget;
 
-    pub fn open(comptime name: []const u8) !@This() {
-        var library: @This() = undefined;
-        const path = std.unicode.utf8ToUtf16LeStringLiteral(name);
-        const status = nt.LdrLoadDll(null, null, &.init(path), &library.module);
-        return if (status == .SUCCESS) library else error.FileNotFound;
-    }
+pub const Kind = if (switches.direct) Graphics else void;
+pub const Loader = if (direct) union(enum) {
+    library: Library,
+    direct,
 
     pub fn close(self: *@This()) void {
-        _ = nt.LdrUnloadDll(self.module);
+        switch (self.*) {
+            .library => |*library| library.close(),
+            .direct => {},
+        }
     }
 
     pub fn lookup(self: *@This(), comptime T: type, name: [:0]const u8) ?T {
-        var symbol: *anyopaque = undefined;
-        const status = nt.LdrGetProcedureAddress(self.module, &.initZ(name), 0, &symbol);
-        return if (status == .SUCCESS) @ptrCast(@alignCast(symbol)) else null;
+        switch (self.*) {
+            .library => |*library| return library.lookup(T, name),
+            .direct => {
+                if (T != Pfn("GetInstanceProcAddr")) return null;
+                return &table.Table(&sets).vkGetInstanceProcAddr;
+            },
+        }
     }
-} else std.DynLib;
-pub const forget = driver.forget;
+} else Library;
 
-pub fn openLoader() !Library {
+pub fn openLoader(kind: Kind) !Loader {
+    if (comptime direct) switch (kind) {
+        .automatic, .vulkan => {},
+        .d3d12, .d3d11 => {
+            table.kind = if (kind == .d3d12) .d3d12 else .d3d11;
+            return .direct;
+        },
+    };
     inline for (loaders) |name| {
-        if (Library.open(name)) |library| return library else |_| {}
+        if (Library.open(name)) |library| {
+            if (comptime direct) return .{ .library = library };
+            return library;
+        } else |_| {}
     }
     return error.FileNotFound;
 }

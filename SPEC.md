@@ -13,21 +13,25 @@
 
 | 路径 | 内容 |
 |---|---|
-| `build.zig`、`build.zig.zon` | 模块 `zui`（根 `src/root.zig`，`link_libc`），单元测试步骤 `test`。步骤 `check-windows` 把 zui 和它的测试编译到 `x86_64-windows-gnu`，只编译，不运行。步骤 `check-macos` 把它们编译到 `aarch64-macos`，只编译，不运行。步骤 `check-ios`、`check-ios-simulator`、`check-android`、`check-android-x86_64` 把它们编译到 `aarch64-ios`、`aarch64-ios-simulator`、`aarch64-linux-android`、`x86_64-linux-android`，只编译，不运行；Zig 不带 iOS 和 Android 的 libc。每个步骤从环境变量读 libc 文件的路径：`check-ios` 读 `ZUI_IOS_LIBC`，`check-ios-simulator` 读 `ZUI_IOS_SIMULATOR_LIBC`，`check-android` 读 `ZUI_ANDROID_LIBC`，`check-android-x86_64` 读 `ZUI_ANDROID_X86_64_LIBC`。变量没有设定时，步骤失败，消息写出变量名。iOS 文件写 `include_dir`、`sys_include_dir`（SDK 的 `usr/include`）、`crt_dir`（SDK 的 `usr/lib`）和 `darwin_sdk_dir`（`iPhoneOS.sdk` 或 `iPhoneSimulator.sdk`）。Android 文件写 NDK sysroot 的 `include_dir`（`usr/include`）、`sys_include_dir`（`usr/include/<三元组>`）、`crt_dir` 和 `cc_dir`（`usr/lib/<三元组>/29`，默认 API 级别 29）。步骤 `check` 依赖 `check-windows` 和 `check-macos` |
+| `build.zig`、`build.zig.zon` | 模块 `zui`（根 `src/root.zig`，`link_libc`），单元测试步骤 `test`。步骤 `check-windows` 把 zui 和它的测试编译到 `x86_64-windows-gnu`，只编译，不运行。步骤 `check-macos` 把它们编译到 `aarch64-macos`，只编译，不运行。步骤 `check-ios`、`check-ios-simulator`、`check-android`、`check-android-x86_64` 把它们编译到 `aarch64-ios`、`aarch64-ios-simulator`、`aarch64-linux-android`、`x86_64-linux-android`，只编译，不运行；Zig 不带 iOS 和 Android 的 libc。每个步骤从环境变量读 libc 文件的路径：`check-ios` 读 `ZUI_IOS_LIBC`，`check-ios-simulator` 读 `ZUI_IOS_SIMULATOR_LIBC`，`check-android` 读 `ZUI_ANDROID_LIBC`，`check-android-x86_64` 读 `ZUI_ANDROID_X86_64_LIBC`。变量没有设定时，步骤失败，消息写出变量名。iOS 文件写 `include_dir`、`sys_include_dir`（SDK 的 `usr/include`）、`crt_dir`（SDK 的 `usr/lib`）和 `darwin_sdk_dir`（`iPhoneOS.sdk` 或 `iPhoneSimulator.sdk`）。Android 文件写 NDK sysroot 的 `include_dir`（`usr/include`）、`sys_include_dir`（`usr/include/<三元组>`）、`crt_dir` 和 `cc_dir`（`usr/lib/<三元组>/29`，默认 API 级别 29）。步骤 `check` 依赖 `check-windows` 和 `check-macos`。步骤 `test`、`check-windows` 和 `check-macos` 编译 zui 的测试两次：一次用默认开关，一次打开 `world` 和 `direct`（`src/world_check.zig`）。步骤 `test` 和 `check-windows` 再编译两次：一次只打开 `direct`（`src/direct_check.zig`），一次只编译 Direct3D 层的测试（根是 `src/gpu/direct/table.zig`）。只有打开 `direct` 的 Windows 程序需要名为 `direct` 的导入（由 `src/gpu/direct/direct.h` 翻译）；构建选项 `-Ddirect=true` 为模块 `zui` 提供它，默认不提供 |
 | `src/root.zig` | 第 3 节的公开声明与类型导出 |
 | `desktop/` | 可选的桌面渲染（实验）。它是一套独立的源码，有自己的 `root.zig`。只有构建选项 `-Dbackend=vulkan`、`d3d11`、`d3d12` 或 `ca` 才编译它。默认的 `auto` 只编译 `src/`，不读 `desktop/`。`d3d11` 和 `d3d12` 使用 `src/gpu/direct/` 的层。`src/` 用 `zui_features.direct` 使用同一层，所以仓库只有一份 Direct3D 实现。`desktop/` 也使用 `src/shaders/` 的 `.spv` 文件。接口见 `desktop/SPEC.md`，迁移见 `MIGRATION.md` |
-| `src/features.zig` | 编译期特性开关 `Features`（通过消费方根模块 `pub const zui_features` 裁剪未启用的着色器、管线与表面通道，默认全开） |
+| `build-support/header.zig`、`build-support/translate/` | `addHeader` 把一个 C 头文件翻译成模块。标准库有 `addTranslateC` 时用它；较新的 Zig 没有它，`addHeader` 就用 `build-support/translate/` 的独立构建取得包 `translate_c` 并运行它。这个包不写在 `build.zig.zon` 里，因为较旧的 Zig 不能编译它的构建脚本 |
+| `src/features.zig` | 编译期特性开关 `Features`（通过消费方根模块 `pub const zui_features` 裁剪未启用的着色器、管线与表面通道。`glass`、`surfaces`、`external_import` 和 `theme_wave` 默认打开，`world` 和 `direct` 默认关闭）。`dithered` 在 `world` 或 `direct` 打开时为真，它选择带噪声的着色器和噪声的幅度 |
+| `src/world_check.zig`、`src/direct_check.zig`、`src/check_run.zig` | 两个测试运行器和它们共用的循环。`world_check.zig` 打开 `world` 和 `direct`，`direct_check.zig` 只打开 `direct`。每个运行器运行全部单元测试和打开的部分的测试 |
 | `src/minimal_check.zig` | 验证最小特性集下零着色器字节嵌入与编译期死代码消除的独立检查程序 |
-| `src/gpu/` | Vulkan 设备与交换链（`device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig`、`export.zig`、`import.zig`，许可证 MIT）。Vulkan 声明在构建时由 `src/gpu/vulkan.h` 翻译（`addTranslateC`，模块名 `vulkan`，头文件目录来自 `ZUI_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。`import.zig` 封装三端 Vulkan 外部内存纹理导入（Linux `dma-buf`、Windows `VK_KHR_external_memory_win32` DXGI Shared `HANDLE`、macOS `VK_EXT_metal_objects` `IOSurface`/Metal）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library` 用 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它 |
+| `src/gpu/` | Vulkan 设备与交换链（`device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig`、`export.zig`、`import.zig`，许可证 MIT）。Vulkan 声明在构建时由 `src/gpu/vulkan.h` 翻译（`build-support/header.zig` 的 `addHeader`，模块名 `vulkan`，头文件目录来自 `ZUI_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。`import.zig` 封装三端 Vulkan 外部内存纹理导入（Linux `dma-buf`、Windows `VK_KHR_external_memory_win32` DXGI Shared `HANDLE`、macOS `VK_EXT_metal_objects` `IOSurface`/Metal）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library`（`src/gpu/direct/library.zig`）用 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它 |
 | `src/glass.zig` | Liquid Glass（含最多 8 面板 `smin` 融合）、`ProgressiveBlur`、`ThemeWave` 数据结构与 `GpuParams`（448 字节）/ `Push`（32 字节）打包，以及玻璃存储（`Stores`）的计划、复制、合成和释放 |
 | `src/surface.zig` | 全分辨率（`>1024px`）纹理槽选项、双缓冲即时流式表面与跨平台外部纹理描述符（`SurfaceOptions`、`ExternalFormat`、`ExternalHandle`、`ExternalTexture`） |
 | `src/canvas.zig`、`src/canvas_test.zig` | `Canvas`：上传命令、离屏层、效果合成、帧流程与单元测试 |
 | `src/sheets.zig` | 组的图层图像：小的模糊组共用的图层页（`Sheet`）和其他组自己的图像 |
+| `src/world.zig`、`src/backdrop.zig`、`src/gpu/ahead.zig` | 只在开关 `world` 打开时编译：`Canvas.vulkan` 和 `world` 入口的调用（第 4 节）、世界上面的背景模糊面板、交换链的帧节奏和计数 |
+| `src/gpu/direct/` | Windows 上把 Vulkan 调用翻译到 Direct3D 12 和 Direct3D 11 的层（第 4 节）。除 `library.zig` 外，它只在开关 `direct` 打开时编译。这个目录是独立的：它只导入 `std`、`builtin`、自己的文件、模块 `vulkan` 和模块 `direct`（只在 Windows 上，由 `direct.h` 翻译）。`table.zig` 是函数表和根文件，`port.zig` 是两个后端共用的类型，`record.zig` 记录命令，`screen.zig` 创建窗口的交换链并用 DirectComposition 挂载它，`share.zig` 读共享纹理的参数，`programs.zig` 读着色器包 `direct.bin`，`d3d12*.zig` 和 `d3d11*.zig` 是两个后端 |
 | `src/textures.zig` | `Textures`：纹理块、图片、路径和字形页的位置，图片上限，上传队列 |
 | `src/scene.zig` | `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试 |
 | `src/motion.zig` | 曲线公式（cubic、spring、decay） |
 | `src/path.zig` | 路径 → `FT_Outline` → 覆盖率位图（FreeType 的 `extern` 声明在本文件中，所以 zui 不需要 FreeType 头文件）。FreeType 库由调用方提供。Linux 目标链接系统的 `freetype`。Windows 和 macOS 目标链接 `ZUI_FREETYPE` 目录下的 `lib/libfreetype.a`、`lib/libbrotlidec.a`、`lib/libbrotlicommon.a`。zui 没有自己的路径栅格器 |
-| `src/shaders/` | `zui.vert`、`zui.frag`、`filter.vert`、`filter.frag`、`glass.frag` 和预编译的 `.spv`（`glass.frag.spv` 按 `zui_features` 编译期惰性嵌入与创建） |
+| `src/shaders/` | `zui.vert`、`zui.frag`、`filter.vert`、`filter.frag`、`glass.frag` 和预编译的 `.spv`（`glass.frag.spv` 按 `zui_features` 编译期惰性嵌入与创建）。`zui.frag.world.spv`、`filter.frag.world.spv` 和 `glass.frag.world.spv` 来自同一源文件，编译时定义 `ZUI_WORLD`；开关 `world` 或 `direct` 打开时使用它们。`blit.*` 和 `resolve_depth.*` 是 `src/gpu/direct/direct.bin` 中后端工具的源文件，zui 不嵌入它们 |
 
 ## 3. 公开声明（`src/root.zig`）
 
@@ -107,6 +111,8 @@ pub const Features = struct {
     theme_wave: bool = true,
     full_res_surface: bool = true,
     external_import: bool = true,
+    world: bool = false, // 界面下面的 3D 世界
+    direct: bool = false, // Windows 上的 Direct3D 层
 }; // 消费方根模块可定义 `pub const zui_features: zui.Features = .{ ... };` 在编译期裁剪能力
 
 pub const Property = enum(u8) { translation, scale, opacity, tone };
@@ -140,6 +146,33 @@ pub const Frame = struct {
     step_ns: u64 = std.math.maxInt(u64),
 };
 pub const Tap = struct { ns: u64, rects: []const Box, pixels: []const u8 };
+// `Vulkan`、`Stage`、`World`、`Canvas.world`、`Canvas.vulkan` 和 `Canvas.showWorld` 需要 `.world = true`。
+pub const Vulkan = struct {
+    get: ?*const anyopaque, // vkGetInstanceProcAddr
+    instance: ?*anyopaque, // VkInstance
+    physical: ?*anyopaque, // VkPhysicalDevice
+    device: ?*anyopaque, // VkDevice
+    queue: ?*anyopaque, // VkQueue
+    family: u32,
+    format: u32, // 画面图像的 VkFormat
+    indirect: bool, // 设备支持多条间接绘制
+};
+pub const Stage = struct {
+    commands: ?*anyopaque, // VkCommandBuffer
+    view: ?*anyopaque, // 画面图像的 VkImageView
+    width: u32,
+    height: u32,
+    slot: u8,
+};
+pub const World = struct {
+    context: *anyopaque,
+    draw: *const fn (context: *anyopaque, stage: Stage) void,
+};
+// `graphics`、`graphicsName` 和 `addPrograms` 需要 `.direct = true`。
+pub const Graphics = enum { automatic, vulkan, d3d12, d3d11 };
+pub var graphics: Graphics // 在打开第一个 `Canvas` 之前设定
+pub fn graphicsName() []const u8
+pub fn addPrograms(bytes: []const u8) error{ BadPrograms, OutOfMemory }!void
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
 
 pub const Scene = struct {
@@ -178,6 +211,9 @@ pub const Canvas = struct {
     pub fn warmGlass(c: *Canvas, see_through: bool) Error!void
     pub fn gpuTime(c: *Canvas) u64
     pub fn tapped(c: *Canvas) Error!?Tap
+    world: ?World = null,
+    pub fn vulkan(c: *const Canvas) Vulkan
+    pub fn showWorld(c: *Canvas, world: ?World) void
 };
 
 pub const HostHeap = struct {
@@ -260,6 +296,29 @@ pub const HostHeap = struct {
 - `Property.tone`：动效改变组的 `tone`。静止值是 `{ 1, 1 }`。
 - 内存：CPU 上每个实例只保留包围盒、tag、组编号，以及差异比较用的哈希。
 
+- 开关 `world` 和 `direct` 默认关闭。关闭时，zui 不编译这两个部分，程序不含它们的代码、着色器和日志。程序在根模块写 `pub const zui_features: zui.Features = .{ .world = true, .direct = true };` 打开它们。每个开关可以单独打开。开关关闭时使用这两个部分的声明，编译器报告错误，并写出需要的开关。
+- 开关 `world` 或 `direct` 打开时，噪声不同：每个模糊 pass 在写入 8 位图像前加上噪声，幅度小于半级。红、绿、蓝用同一个噪声值，所以噪声不带颜色。噪声由层内的像素位置决定，所以图层页的格子改变位置时，结果不变。层、读背景的玻璃和有 `fade` 的图片在乘以 `tone` 和 `alpha` 之后，写入目标时再加一次同样幅度的噪声。这次噪声由目标的像素位置决定，滚动时不移动。缩小的模糊层中的图片不加这次噪声。所以平缓的颜色渐变没有彩色条纹，单色区域不变。开关 `world` 打开时，模糊层换 key 时，zui 写一行 info 日志：`tag`、缩小倍数、设备像素尺寸和 `tone`。
+- `world`：调用方在界面下面画自己的内容（例如 3D 世界）的入口。默认是 null，zui 的行为不变。不为 null 时，每一帧都是整个画面重画：zui 不用 `background` 清除画面，在画 4 个场景之前调用一次 `draw`。调用时，命令缓冲区正在记录，没有打开的渲染；画面图像的布局是 `VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL`。`draw` 用自己的 `vkCmdBeginRendering` 把 `view` 作为颜色附件，写满 `width` × `height` 的每个像素，然后结束渲染，并让画面图像保持这个布局。深度图像和管线属于调用方。`slot` 是这一帧的槽（0 或 1）：zui 只在 GPU 用完一个槽以后再次使用它，所以调用方可以为每个槽保留一份每帧数据，并在 `draw` 中改写这个槽的数据。surface 没有准备好或这一帧被丢弃时，zui 不调用 `draw`。场景中的背景效果（`backdrop_blur`、`glass`）读到的是调用方画的内容。调用方在 `close` 之前把 `world` 设回 null，并销毁自己的 GPU 对象。
+- `vulkan`：返回 zui 的 Vulkan 对象，供 `world` 的调用方创建自己的图像、缓冲区和管线。调用方用 `get`（`vkGetInstanceProcAddr`）取得函数指针。对象属于 zui，调用方不销毁它们。实例的版本是 Vulkan 1.3，设备启用了 dynamic rendering。调用方只在主线程、并且只在 `draw` 之内或两次 `frame` 之间使用 `queue` 和设备。
+
+### Direct3D 层（模块 `zui_direct`）
+
+`src/gpu/direct/table.zig` 用 Direct3D 12 或 Direct3D 11 回答 Vulkan 调用。zui 用相对路径导入它。另一个渲染器把它作为模块 `zui_direct` 的根文件，并给出导入 `vulkan` 和 `direct`。
+
+```zig
+pub var kind: enum { d3d12, d3d11 } // 在打开设备之前设定
+pub fn Table(comptime sets: []const type) type // 有 `vkGetInstanceProcAddr`
+```
+
+- `sets` 是渲染器的调用结构（实例、设备和窗口）。表没有 `sets` 中的一个名字时，编译器报告错误。`vkCreateWin32SurfaceKHR` 的参数结构可以是调用方自己的类型，它的字段顺序与 `VkWin32SurfaceCreateInfoKHR` 相同。
+- 呈现模式：`FIFO` 等待垂直同步。`MAILBOX` 用同步间隔 0，没有撕裂，新的帧代替还没有显示的帧。`IMMEDIATE` 用同步间隔 0，系统允许时有撕裂。
+- 保留像素：交换链的 `clipped` 是 `VK_FALSE` 时，窗口图像在呈现后保留像素（`DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL`）。创建成功就是对这个性质的回答。`vkAcquireNextImageKHR` 的编号表示图像，所以调用方只需要复制这个编号上次使用以后改变的区域。表不使用 Direct3D 11 的编号。它按顺序计数，并报告比缓冲区多一张的图像。所以调用方复制的区域可以更大，但不会更小。`clipped` 是 `VK_TRUE` 时（zui 使用这个值），图像在呈现后不保留像素。
+- 透明窗口：窗口有样式 `WS_EX_NOREDIRECTIONBITMAP` 并且 DirectComposition 可以使用时，表报告 `VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR`。交换链使用这个值时，表用预乘 alpha 创建它，并用 DirectComposition 把它挂到窗口。挂载失败时，窗口保持不透明，表不再报告这个能力。
+- 共享纹理：表提供 `VK_KHR_external_memory_win32`。`vkCreateImage` 带 `VkExternalMemoryImageCreateInfo`，下一次带 `VkImportMemoryWin32HandleInfoKHR` 的 `vkAllocateMemory` 把共享的 DXGI 纹理给这个图像。图像只能取样或作为复制的来源。尺寸或格式不同时，结果是 `VK_ERROR_INVALID_EXTERNAL_HANDLE`。
+- Direct3D 11 把共享纹理复制到自己的纹理。`VkWin32KeyedMutexAcquireReleaseInfoKHR` 给出 keyed mutex 的键：表用超时 0 取得第一个取得键，复制，然后用第一个释放键释放。没有键而纹理有 mutex 时，两个键都是 0。mutex 正在使用时，结果是 `VK_NOT_READY`，调用方以后再试。有键而纹理没有 mutex 时，结果是 `VK_ERROR_INVALID_EXTERNAL_HANDLE`。所有检查都在取得键之前。
+- Direct3D 12 直接使用共享纹理，不复制。它只接受 NT 句柄，并且不接受键；其他情况的结果是 `VK_ERROR_INVALID_EXTERNAL_HANDLE`。
+- 窗口尺寸改变时，zui 先等到所有的槽都空闲：GPU 还在画时，这一帧不画，下一帧再试。
+
 ## 5. GPU 数据
 
 按设计第 4 节，有以下不同：
@@ -287,3 +346,5 @@ pub const HostHeap = struct {
 10. 图片上限：当前重建的图片先上传；保留的图片等待没有 damage 的帧，其他图片删除；`exit` 期间图片层不给其他图片；没有上限时队列行为不变。
 11. 图片渐隐：没有离屏层；CPU 上的着色器副本与离屏层的结果相差不超过 1/255；damage 只有图片自己的矩形；图片与相邻项目在同一条绘制命令中。
 12. `HostHeap`：Vulkan 回调保持请求的对齐，重新分配保留内容，释放后计数回到原值。
+13. `world`（只在 `src/world_check.zig` 中运行）：`draw` 收到画面图像的大小和这一帧的槽，画面图像不离开颜色附件布局；`world` 设回 null 后，整个画面重画一次；下面的模糊面板有 `tone` 时，上面的面板走普通路径。
+14. Direct3D 层（只在 `direct` 打开时运行，也以 `table.zig` 为根运行）：命令的记录、着色器包、纹理格式、共享纹理的参数、呈现模式和图像的数量。在 Linux 上只运行不需要 Windows 声明的测试。

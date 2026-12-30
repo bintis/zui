@@ -10,3 +10,10 @@ float rounded(vec2 p, vec2 half_size, vec4 radii) {
 float cover(float d) {
     return clamp(0.5 - d / max(fwidth(d), 0.0001), 0.0, 1.0);
 }
+
+#ifdef ZUI_WORLD
+vec4 dithered(vec4 c, vec2 at) {
+    float noise = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715)))) - 0.5;
+    return vec4(clamp(c.rgb + noise * 0.99 / 255.0, vec3(0.0), vec3(c.a)), c.a);
+}
+#endif

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const Build = std.Build;
+const addHeader = @import("zui").addHeader;
 
 const Protocol = struct { rel: []const u8, name: []const u8 };
 
@@ -34,14 +35,14 @@ fn pkgQuery(b: *Build, flag: []const u8, pkgs: []const []const u8) ![]const u8 {
 
 fn addPkgConfig(
     b: *Build,
-    c_step: ?*Build.Step.TranslateC,
+    include: ?*std.ArrayList(Build.LazyPath),
     mod: ?*Build.Module,
     pkgs: []const []const u8,
 ) !void {
     var it_i = std.mem.tokenizeAny(u8, try pkgQuery(b, "--cflags-only-I", pkgs), " \t\r\n");
     while (it_i.next()) |flag| if (std.mem.startsWith(u8, flag, "-I")) {
         const dir: Build.LazyPath = .{ .cwd_relative = flag[2..] };
-        if (c_step) |cs| cs.addIncludePath(dir);
+        if (include) |list| list.append(b.allocator, dir) catch @panic("oom");
         if (mod) |m| m.addIncludePath(dir);
     };
     if (mod) |m| {
@@ -72,8 +73,7 @@ fn overrideRoot(b: *Build) ?[]const u8 {
     if (override.len == 0) return null;
     const cwd = std.Io.Dir.cwd();
     const io = b.graph.io;
-    const up = b.root.joinString(b.allocator, "..") catch @panic("oom");
-    const repo = cwd.realPathFileAlloc(io, up, b.allocator) catch return override;
+    const repo = cwd.realPathFileAlloc(io, "..", b.allocator) catch return override;
     const requested = cwd.realPathFileAlloc(io, override, b.allocator) catch return override;
     return if (std.mem.eql(u8, repo, requested)) null else requested;
 }
@@ -81,7 +81,7 @@ fn overrideRoot(b: *Build) ?[]const u8 {
 fn buildZuiModule(
     b: *Build,
     target: Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
+    optimize: std.builtin.OptimizeMode,
 ) *Build.Module {
     const backend = b.option(Backend, "backend", "auto: src/, else desktop/") orelse .auto;
     const root = overrideRoot(b) orelse {
@@ -95,16 +95,13 @@ fn buildZuiModule(
         .optimize = optimize,
         .link_libc = true,
     });
-    const vk_c = b.addTranslateC(.{
-        .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ root, "src/gpu/vulkan.h" }) },
+    const inc = b.graph.environ_map.get("ZUI_VULKAN_INCLUDE") orelse "";
+    zui_mod.addImport("vulkan", addHeader(b, .{
+        .file = .{ .cwd_relative = b.pathJoin(&.{ root, "src/gpu/vulkan.h" }) },
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
-    });
-    if (b.graph.environ_map.get("ZUI_VULKAN_INCLUDE")) |inc| {
-        if (inc.len > 0) vk_c.addIncludePath(.{ .cwd_relative = inc });
-    }
-    zui_mod.addImport("vulkan", vk_c.createModule());
+        .include = if (inc.len > 0) &.{.{ .cwd_relative = inc }} else &.{},
+    }));
     return zui_mod;
 }
 
@@ -137,20 +134,22 @@ fn addWayland(
     optimize: std.builtin.OptimizeMode,
 ) !void {
     try addPkgConfig(b, null, zui_mod, &.{"freetype2"});
-    const tc = b.addTranslateC(.{
-        .root_source_file = b.path("src/c.h"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    try addPkgConfig(b, tc, null, &gui_libs);
+    var include: std.ArrayList(Build.LazyPath) = .empty;
+    try addPkgConfig(b, &include, null, &gui_libs);
 
     var sources: [protocols.len]Build.LazyPath = undefined;
     for (protocols, 0..) |p, i| {
         const hdr = scanProtocol(b, p, "client-header", "-client-protocol.h");
-        tc.addIncludePath(hdr.dirname());
+        include.append(b.allocator, hdr.dirname()) catch @panic("oom");
         sources[i] = scanProtocol(b, p, "private-code", ".c");
     }
+
+    const c_mod = addHeader(b, .{
+        .file = b.path("src/c.h"),
+        .target = target,
+        .optimize = optimize,
+        .include = include.items,
+    });
 
     const app_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -160,7 +159,7 @@ fn addWayland(
         .link_libc = true,
         .imports = &.{
             .{ .name = "zui", .module = zui_mod },
-            .{ .name = "c", .module = tc.createModule() },
+            .{ .name = "c", .module = c_mod },
         },
     });
     try addPkgConfig(b, null, app_mod, &gui_libs);

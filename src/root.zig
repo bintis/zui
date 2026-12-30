@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const Rect = Bounds(f32);
 pub const Region = Bounds(i32);
@@ -192,7 +193,50 @@ pub const Memory = struct {
     taps: u64 = 0,
 };
 pub const Tap = struct { ns: u64, rects: []const Box, pixels: []const u8 };
+pub const Vulkan = if (features.active.world) struct {
+    get: ?*const anyopaque,
+    instance: ?*anyopaque,
+    physical: ?*anyopaque,
+    device: ?*anyopaque,
+    queue: ?*anyopaque,
+    family: u32,
+    format: u32,
+    indirect: bool,
+} else @compileError(features.world_off);
+pub const Stage = if (features.active.world) struct {
+    commands: ?*anyopaque,
+    view: ?*anyopaque,
+    width: u32,
+    height: u32,
+    slot: u8,
+} else @compileError(features.world_off);
+pub const World = if (features.active.world) struct {
+    context: *anyopaque,
+    draw: *const fn (context: *anyopaque, stage: Stage) void,
+} else @compileError(features.world_off);
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
+
+pub const Graphics = enum { automatic, vulkan, d3d12, d3d11 };
+pub var graphics: Graphics = if (features.active.direct)
+    .automatic
+else
+    @compileError(features.direct_off);
+
+pub fn graphicsName() []const u8 {
+    if (comptime !features.active.direct) @compileError(features.direct_off);
+    return switch (@import("gpu/device.zig").runs) {
+        .automatic => "none",
+        .vulkan => "Vulkan",
+        .d3d12 => "Direct3D 12",
+        .d3d11 => "Direct3D 11",
+    };
+}
+
+pub fn addPrograms(bytes: []const u8) error{ BadPrograms, OutOfMemory }!void {
+    if (comptime !features.active.direct) @compileError(features.direct_off);
+    if (builtin.os.tag != .windows) return;
+    return @import("gpu/direct/programs.zig").add(bytes);
+}
 
 pub const features = @import("features.zig");
 pub const Features = features.Features;
@@ -213,6 +257,10 @@ pub const sample = @import("motion.zig").sample;
 pub const Canvas = @import("canvas.zig").Canvas;
 pub const Atlas = @import("atlas.zig").Atlas;
 pub const HostHeap = @import("gpu/device.zig").HostHeap;
+pub const Trace = if (features.active.world)
+    @import("gpu/device.zig").Trace
+else
+    @compileError(features.world_off);
 pub const pipeline_cache = @import("gpu/pipeline_cache.zig");
 
 test {
@@ -232,4 +280,12 @@ test {
     _ = @import("atlas.zig");
     _ = @import("textures.zig");
     _ = @import("textures_test.zig");
+    if (comptime features.active.world) {
+        _ = @import("backdrop.zig");
+        _ = @import("world.zig");
+        _ = @import("gpu/ahead.zig");
+    }
+    if (comptime features.active.direct) {
+        _ = @import("gpu/direct/table.zig");
+    }
 }

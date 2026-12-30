@@ -21,6 +21,7 @@ A Blazing Fast, ultra-low-memory UI framework written in Zig, purpose-built for 
 - **Low Memory & VRAM Footprint**: On-demand growing texture array chunks, shared `Atlas` across canvases, and automatic reclamation (`trim`) of staging buffers and offscreen layers.
 - **Core Capabilities**: Rounded boxes, gradients, shadows, FreeType vector path rasterization, glyph atlases, offscreen fade & blur layers, group animations (cubic / spring / decay), and hit testing.
 - **Cross-Platform Backend**: Unified Vulkan backend supporting Linux (Wayland), Windows, and macOS (MoltenVK).
+- **Optional 3D Parts (off by default)**: `world` lets a program draw its own 3D scene under the interface, and `direct` adds Direct3D 12 and Direct3D 11 on Windows. See [Optional Parts](#optional-parts).
 - **Layered Ecosystem**: `zui` focuses on the single-threaded, non-blocking GPU rendering core; upper-layer native windowing, HarfBuzz text layout, Flex / virtualized list layout, widgets & overlays, system tray, native dialogs, WebView, internationalization, and terminal canvas live in [`zui-kit`](https://github.com/bintis/zui-kit).
 
 ## Desktop Backends (Optional, Experimental)
@@ -88,6 +89,17 @@ zig build test
 ```
 
 See [SPEC.md](./SPEC.md) for interface specifications.
+
+### Optional Parts
+
+Two parts are off by default. A program that does not turn them on contains no code of them. Turn them on in the root source file of the program:
+
+```zig
+pub const zui_features: zui.Features = .{ .world = true, .direct = true };
+```
+
+- `world`: a 3D world under the interface (`Canvas.showWorld`, `Canvas.vulkan`).
+- `direct`: Direct3D 12 and Direct3D 11 on Windows. It does not need `world`. For Windows, also give the option `.direct = true` to `b.dependency("zui", ...)`. A program that adds `src/root.zig` by hand gives the import `direct` instead, translated from `src/gpu/direct/direct.h`.
 
 ## Related Projects
 

@@ -51,17 +51,19 @@ fn checks(b: *Build, mode: Mode) *Build.Step {
     for (queries) |entry| {
         const query, const backend = entry;
         const target = b.resolveTargetQuery(query);
-        if (backend != .ca) {
-            const module = b.createModule(.{ .root_source_file = b.path("desktop/root.zig") });
-            link(b, module, target, mode, backend, false);
-            all.dependOn(&b.addTest(.{ .root_module = module }).step);
+        const module = b.createModule(.{ .root_source_file = b.path("desktop/backend_check.zig") });
+        if (backend == .ca) {
+            configure(b, module, target, mode, backend, false);
+            const arch = @tagName(target.result.cpu.arch);
+            const name = b.fmt("{s}-{s}", .{ @tagName(backend), arch });
+            native.dependOn(&b.addObject(.{ .name = name, .root_module = module }).step);
             continue;
         }
-        const module = b.createModule(.{ .root_source_file = b.path("desktop/backend_check.zig") });
-        configure(b, module, target, mode, backend, false);
-        const arch = @tagName(target.result.cpu.arch);
-        const name = b.fmt("{s}-{s}", .{ @tagName(backend), arch });
-        native.dependOn(&b.addObject(.{ .name = name, .root_module = module }).step);
+        const tests = b.createModule(.{ .root_source_file = b.path("desktop/root.zig") });
+        for ([_]*Build.Module{ module, tests }) |root| {
+            link(b, root, target, mode, backend, false);
+            all.dependOn(&b.addTest(.{ .root_module = root }).step);
+        }
     }
     return all;
 }
@@ -221,9 +223,11 @@ fn tools(b: *Build, mode: Mode, chosen: Backend) void {
     });
     const optimization = b.fmt("-Doptimize={s}", .{@tagName(mode)});
     const option = b.fmt("-Dbackend={s}", .{@tagName(chosen)});
-    const child = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "test", "-j2" });
-    child.setCwd(consumer);
+    const child = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "test", "-j2", "--build-file" });
+    child.addFileArg(consumer.path(b, "build.zig"));
+    child.setCwd(b.path("."));
     child.addArgs(&.{ optimization, option, "--summary", "all" });
+    child.setEnvironmentVariable("ZIG_LOCAL_PKG_DIR", ".zig-cache/packages");
     child.has_side_effects = true;
     package.dependOn(&child.step);
     const native = chosen != .auto and chosen != .vulkan;
