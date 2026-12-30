@@ -101,7 +101,7 @@ jobs:
             README.ja.md \
             README.zh-CN.md \
             "$stage/"
-          tar -C dist -czf "zui-${VERSION}.tar.gz" "zui-${VERSION}"
+          tar -C "$stage" -czf "zui-${VERSION}.tar.gz" .
           (cd dist && zip -rq "../zui-${VERSION}.zip" "zui-${VERSION}")
           sha256sum "zui-${VERSION}.tar.gz" "zui-${VERSION}.zip" > SHA256SUMS.txt
           ls -lh "zui-${VERSION}.tar.gz" "zui-${VERSION}.zip" SHA256SUMS.txt
