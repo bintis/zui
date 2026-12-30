@@ -31,8 +31,11 @@ The default build compiles `src/` only. The new desktop renderers live in `deskt
 | --- | --- | --- |
 | `-Dbackend=auto` (default) | All | Vulkan from `src/` |
 | `-Dbackend=vulkan` | Linux, Windows, macOS | Vulkan from `desktop/` with incremental updates |
-| `-Dbackend=d3d11` | Windows | Direct3D 11 |
+| `-Dbackend=d3d11` | Windows | The same `desktop/` renderer on Direct3D 11 |
+| `-Dbackend=d3d12` | Windows | The same `desktop/` renderer on Direct3D 12 |
 | `-Dbackend=ca` | macOS | Core Animation |
+
+Direct3D 11 and 12 use one shared layer in `src/gpu/direct/`. It answers Vulkan calls with Direct3D. The default `src/` renderer reaches the same layer with `zui_features.direct`.
 
 See [MIGRATION.md](./MIGRATION.md) (Chinese) for usage, window ownership, and limits.
 

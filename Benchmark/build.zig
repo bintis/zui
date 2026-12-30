@@ -108,7 +108,7 @@ fn buildZuiModule(
     return zui_mod;
 }
 
-const Backend = enum { auto, vulkan, d3d11, ca };
+const Backend = enum { auto, vulkan, d3d11, d3d12, ca };
 
 pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});

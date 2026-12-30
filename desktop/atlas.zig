@@ -103,19 +103,35 @@ pub const Atlas = struct {
     }
 
     pub fn importExternal(a: *Atlas, key: []const u8, desc: surface.ExternalTexture) !void {
-        var img = try importer.importImage(a.device, desc);
-        errdefer img.destroy(a.device);
+        return a.receive(key, desc, null);
+    }
+
+    pub fn importKeyed(
+        a: *Atlas,
+        key: []const u8,
+        desc: surface.ExternalTexture,
+        keys: surface.DxgiKeys,
+    ) !void {
+        if (comptime zui.renderer != .d3d11) return error.Unsupported;
+        return a.receive(key, desc, keys);
+    }
+
+    fn receive(
+        a: *Atlas,
+        key: []const u8,
+        desc: surface.ExternalTexture,
+        keys: ?surface.DxgiKeys,
+    ) !void {
+        if (a.textures.available(key) == null) return error.Unavailable;
         try a.parked.ensureUnusedCapacity(a.gpa, 1);
+        var img = try importer.importImage(a.device, desc, keys);
+        errdefer img.destroy(a.device);
         const idx = try a.textures.attachExternal(key, desc.width, desc.height) orelse
             return error.Unavailable;
         try a.park(idx);
         a.arrays[idx] = img;
         a.held[idx] = tex.external_class;
         a.version += 1;
-    }
-
-    pub fn importKeyed(_: *Atlas, _: []const u8, _: zui.ExternalTexture, _: zui.DxgiKeys) !void {
-        return error.Unsupported;
     }
 
     pub fn dropPicture(a: *Atlas, key: []const u8) void {

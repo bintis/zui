@@ -20,11 +20,7 @@ export fn verifyDesktop(display: *anyopaque, window: *anyopaque, tick: u64) u64 
     const desc = zui.ExternalTexture{
         .width = 8,
         .height = 1,
-        .handle = switch (zui.renderer) {
-            .d3d11 => .{ .dxgi_shared = .{ .handle = @intFromPtr(window) } },
-            .ca => .{ .metal_iosurface = .{ .iosurface = window } },
-            .vulkan => @compileError("Expected a native desktop renderer"),
-        },
+        .handle = .{ .metal_iosurface = .{ .iosurface = window } },
     };
     c.importExternal("probe", desc) catch {};
     const rgba = [_]u8{ 0, 0, 0, 0 };

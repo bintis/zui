@@ -47,7 +47,7 @@ pub fn capabilities(c: *const Canvas) zui.Capabilities {
     const imports = features.active.external_import;
     const mode = presentation(t);
     return .{
-        .backend = .vulkan,
+        .backend = zui.renderer,
         .present = mode,
         .transparent = mode != .unavailable and t.blended,
         .readback = true,

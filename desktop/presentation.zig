@@ -96,14 +96,6 @@ pub const History = struct {
 
     pub fn plan(self: *History, index: usize, partial: bool) *const Batch {
         const age = if (self.valid(index)) self.ages[index] else invalid;
-        return self.collect(age, partial);
-    }
-
-    pub fn sequential(self: *History, partial: bool) *const Batch {
-        return self.collect(if (self.count != 0) self.count else invalid, partial);
-    }
-
-    fn collect(self: *History, age: usize, partial: bool) *const Batch {
         const patch = &self.repairs;
         patch.copy(&self.pending);
         if (!partial) {

@@ -3,10 +3,14 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const vk = @import("vulkan");
-const Pfn = @import("device.zig").Pfn;
+const device = @import("device.zig");
+const Pfn = device.Pfn;
 const driver = @import("driver.zig");
+const selected = @import("../backend.zig").selected;
 
 const windows = builtin.os.tag == .windows;
+pub const direct = selected == .d3d11 or selected == .d3d12;
+const table = if (direct) @import("zui_direct") else struct {};
 pub const apple = builtin.os.tag == .macos or builtin.os.tag == .ios;
 pub const android = builtin.abi.isAndroid();
 pub const wayland = !(windows or apple or android);
@@ -34,10 +38,29 @@ pub const instance_extensions: []const [*c]const u8 = switch (builtin.os.tag) {
 pub const instance_flags: vk.VkInstanceCreateFlags =
     if (apple) vk.VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR else 0;
 pub const choose = driver.choose;
-pub const Library = if (windows) @import("../windows_library.zig").Library else std.DynLib;
+pub const Library = if (direct)
+    Direct
+else if (windows)
+    @import("../windows_library.zig").Library
+else
+    std.DynLib;
 pub const forget = driver.forget;
 
+const Direct = struct {
+    const sets = [_]type{ device.InstanceCalls, device.DeviceCalls, Calls };
+
+    pub fn close(_: *Direct) void {}
+
+    pub fn lookup(_: *Direct, comptime T: type, _: [:0]const u8) ?T {
+        return &table.Table(&sets).vkGetInstanceProcAddr;
+    }
+};
+
 pub fn openLoader() !Library {
+    if (direct) {
+        table.kind = if (selected == .d3d11) .d3d11 else .d3d12;
+        return .{};
+    }
     inline for (loaders) |name| {
         if (Library.open(name)) |library| return library else |_| {}
     }

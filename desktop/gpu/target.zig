@@ -1011,6 +1011,9 @@ pub const Target = struct {
         const extent: vk.VkExtent2D =
             if (turned) .{ .width = size.height, .height = size.width } else size;
         if (extent.width == 0 or extent.height == 0) return false;
+        if (comptime system.direct) for (&self.slots) |*slot| {
+            if (!try self.idle(slot, 0)) return false;
+        };
         var modes: [8]vk.VkPresentModeKHR = @splat(vk.VK_PRESENT_MODE_FIFO_KHR);
         var mode_count: u32 = modes.len;
         const listed = device.i.vkGetPhysicalDeviceSurfacePresentModesKHR;

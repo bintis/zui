@@ -31,8 +31,11 @@ Zig で書かれた、Blazing Fast かつ超低メモリ消費、240Hz アプリ
 | --- | --- | --- |
 | `-Dbackend=auto`（既定） | すべて | `src/` の Vulkan |
 | `-Dbackend=vulkan` | Linux、Windows、macOS | `desktop/` の Vulkan、増分更新 |
-| `-Dbackend=d3d11` | Windows | Direct3D 11 |
+| `-Dbackend=d3d11` | Windows | `desktop/` の同じレンダラーを Direct3D 11 で実行 |
+| `-Dbackend=d3d12` | Windows | `desktop/` の同じレンダラーを Direct3D 12 で実行 |
 | `-Dbackend=ca` | macOS | Core Animation |
+
+Direct3D 11 と 12 は `src/gpu/direct/` の 1 つの層を共有します。この層は Vulkan の呼び出しに Direct3D で応答します。既定の `src/` レンダラーは `zui_features.direct` で同じ層を使います。
 
 使い方と制限は [MIGRATION.md](./MIGRATION.md)（中国語）を参照してください。
 

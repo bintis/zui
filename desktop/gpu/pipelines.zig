@@ -6,10 +6,12 @@ const gpu = @import("device.zig");
 const features = @import("../features.zig");
 const glass_mod = @import("../glass.zig");
 const pipeline_cache = @import("pipeline_cache.zig");
+const system = @import("window_system.zig");
 const Device = gpu.Device;
 const check = gpu.check;
 const allocator = std.heap.c_allocator;
 const log = std.log.scoped(.zui);
+const fragment_file = if (system.direct) ".frag.world.spv" else ".frag.spv";
 
 pub const stores = 5;
 pub const arrays = @import("../textures.zig").arrays;
@@ -199,7 +201,7 @@ pub const Pipelines = struct {
     }
 
     fn module(self: *Pipelines, comptime name: []const u8) !vk.VkShaderModule {
-        const code align(4) = @embedFile("../shaders/" ++ name).*;
+        const code align(4) = @embedFile(name).*;
         const info = vk.VkShaderModuleCreateInfo{
             .sType = vk.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
             .codeSize = code.len,
@@ -265,7 +267,7 @@ pub const Pipelines = struct {
         const d = &device.d;
         const vertex = try self.module(vert ++ ".vert.spv");
         defer d.vkDestroyShaderModule(device.handle, vertex, null);
-        const shading = try self.module(frag ++ ".frag.spv");
+        const shading = try self.module(frag ++ fragment_file);
         defer d.vkDestroyShaderModule(device.handle, shading, null);
         const stage_type = vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         const shaders = [_]vk.VkPipelineShaderStageCreateInfo{

@@ -1,10 +1,8 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
-const ns = std.time.ns_per_s;
 const Io = std.Io;
-const Ref = ?*anyopaque;
-const State = enum { pending, ready, missing, reused, disjoint, invalid, failed };
+const State = enum { pending, ready, reused, invalid, failed };
 
 const Row = struct {
     tick: u32,
@@ -65,34 +63,6 @@ fn vulkan(row: *Row, target: anytype) State {
     return row.finish(device.tick);
 }
 
-fn dxRead(ctx: Ref, query: Ref, out: anytype) State {
-    const method = @import("dxgi_probe.zig").method;
-    const Get = fn (Ref, Ref, Ref, u32, u32) callconv(.winapi) i32;
-    const rc = method(ctx, 29, Get)(ctx, query, out, @sizeOf(@TypeOf(out.*)), 1);
-    return switch (rc) {
-        0 => .ready,
-        1 => .pending,
-        else => .failed,
-    };
-}
-
-fn d3d11(row: *Row, target: anytype) State {
-    const timer = &target.driver.timer;
-    if (!timer.available) return .missing;
-    const q = &timer.queries[row.slot];
-    if (!q.valid) return .reused;
-    const ctx = target.device.ctx;
-    var span: extern struct { frequency: u64, broken: i32 } = undefined;
-    const a = dxRead(ctx, q.span, &span);
-    if (a != .ready) return a;
-    if (span.broken != 0 or span.frequency == 0) return .disjoint;
-    const b = dxRead(ctx, q.begin, &row.low);
-    if (b != .ready) return b;
-    const c = dxRead(ctx, q.end, &row.high);
-    if (c != .ready) return c;
-    return row.finish(ns / @as(f64, @floatFromInt(span.frequency)));
-}
-
 fn generation(target: anytype) u64 {
     if (@hasField(@TypeOf(target.*), "session")) return target.session.generation;
     return 0;
@@ -107,35 +77,17 @@ const Queue = struct {
         row.slot = index;
     }
 
-    fn submit(self: *Queue, row: *Row, target: anytype, comptime dx: bool) void {
+    fn submit(self: *Queue, row: *Row, target: anytype) void {
         row.generation = generation(target);
-        if (dx) {
-            if (row.retries != 0) {
-                for (&self.pending) |*item| {
-                    if (item.*) |older| older.state = .reused;
-                    item.* = null;
-                }
-            }
-            const t = &target.driver.timer;
-            if (!t.available or !t.ended) {
-                row.state = .missing;
-                return;
-            }
-            const n = t.queries.len;
-            self.push(row, (t.head + t.used + n - 1) % n);
-        } else {
-            row.serial = target.slots[target.slot].round;
-            self.push(row, target.slot);
-        }
+        row.serial = target.slots[target.slot].round;
+        self.push(row, target.slot);
     }
 
-    fn observe(self: *Queue, target: anytype, stamp: u64, comptime dx: bool) void {
+    fn observe(self: *Queue, target: anytype, stamp: u64) void {
         for (&self.pending) |*item| {
             const row = item.* orelse continue;
             row.state = if (row.generation != generation(target))
                 .reused
-            else if (dx)
-                d3d11(row, target)
             else
                 vulkan(row, target);
             if (row.state == .pending) continue;
@@ -145,7 +97,7 @@ const Queue = struct {
     }
 };
 
-pub fn run(probe: anytype, cfg: anytype, clock: anytype, comptime dx: bool) !void {
+pub fn run(probe: anytype, cfg: anytype, clock: anytype) !void {
     const kind = cfg.only orelse return error.ExpectedCase;
     if (kind == .fixed or cfg.duration == 0) return error.ExpectedMotion;
     const count = cfg.duration * cfg.hz;
@@ -167,7 +119,7 @@ pub fn run(probe: anytype, cfg: anytype, clock: anytype, comptime dx: bool) !voi
         const start = clock(out.io);
         for (rows, 1..) |*row, i| {
             _ = try probe.pace(start, @intCast(i), cfg.hz);
-            queue.observe(target, clock(out.io), dx);
+            queue.observe(target, clock(out.io));
             const s = try probe.record(kind, tick, false);
             row.* = .{
                 .tick = tick,
@@ -176,11 +128,11 @@ pub fn run(probe: anytype, cfg: anytype, clock: anytype, comptime dx: bool) !voi
                 .aggregate = s.gpu,
                 .retries = s.retries,
             };
-            queue.submit(row, target, dx);
+            queue.submit(row, target);
             tick += 1;
         }
         try Io.sleep(out.io, .fromMilliseconds(50), .awake);
-        queue.observe(target, clock(out.io), dx);
+        queue.observe(target, clock(out.io));
         for (rows) |row| try row.save(out, round);
     }
 }

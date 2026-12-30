@@ -31,8 +31,11 @@
 | --- | --- | --- |
 | `-Dbackend=auto`（默认） | 全部 | `src/` 的 Vulkan |
 | `-Dbackend=vulkan` | Linux、Windows、macOS | `desktop/` 的 Vulkan，增量更新 |
-| `-Dbackend=d3d11` | Windows | Direct3D 11 |
+| `-Dbackend=d3d11` | Windows | `desktop/` 的同一渲染器，用 Direct3D 11 |
+| `-Dbackend=d3d12` | Windows | `desktop/` 的同一渲染器，用 Direct3D 12 |
 | `-Dbackend=ca` | macOS | Core Animation |
+
+Direct3D 11 和 12 共用 `src/gpu/direct/` 的一个层。它用 Direct3D 回答 Vulkan 调用。默认的 `src/` 渲染器用 `zui_features.direct` 使用同一层。
 
 用法、窗口所有权和限制见[迁移说明](MIGRATION.md)。
 

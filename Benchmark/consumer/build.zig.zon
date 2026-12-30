@@ -4,7 +4,7 @@
     .name = .zui_consumer,
     .fingerprint = 0xafbd1818eff36b4d,
     .version = "0.0.0",
-    .minimum_zig_version = "0.17.1",
+    .minimum_zig_version = "0.18.0-dev.1452+1261d08ff",
     .dependencies = .{ .zui = .{ .path = "../zui" } },
     .paths = .{ "build.zig", "build.zig.zon", "main.zig" },
 }

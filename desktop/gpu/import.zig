@@ -20,6 +20,20 @@ const ImportMemoryWin32 = extern struct {
     name: ?*const anyopaque = null,
 };
 
+const no_wait: u32 = 0;
+
+const KeyedMutex = extern struct {
+    sType: u32 = 1000075000,
+    pNext: ?*const anyopaque = null,
+    acquireCount: u32 = 1,
+    pAcquireSyncs: ?*const vk.VkDeviceMemory = null,
+    pAcquireKeys: *const u64,
+    pAcquireTimeouts: *const u32 = &no_wait,
+    releaseCount: u32 = 1,
+    pReleaseSyncs: ?*const vk.VkDeviceMemory = null,
+    pReleaseKeys: *const u64,
+};
+
 const ImportMetalIOSurface = extern struct {
     sType: u32 = 1000311009,
     pNext: ?*const anyopaque = null,
@@ -40,13 +54,17 @@ pub fn vkFormat(fmt: surface.ExternalFormat) vk.VkFormat {
     };
 }
 
-pub fn importImage(device: *gpu.Device, desc: surface.ExternalTexture) !targets.Image {
+pub fn importImage(
+    device: *gpu.Device,
+    desc: surface.ExternalTexture,
+    keys: ?surface.DxgiKeys,
+) !targets.Image {
     if (!features.active.external_import) return error.Unsupported;
     if (desc.width == 0 or desc.height == 0) return error.InvalidDimensions;
     const fmt = vkFormat(desc.format);
     return switch (desc.handle) {
         .dma_buf => |d| importDmaBuf(device, desc.width, desc.height, fmt, d),
-        .dxgi_shared => |w| importWin32(device, desc.width, desc.height, fmt, w),
+        .dxgi_shared => |w| importWin32(device, desc.width, desc.height, fmt, w, keys),
         .metal_iosurface => |m| importMetal(device, desc.width, desc.height, fmt, m),
     };
 }
@@ -111,6 +129,7 @@ fn importWin32(
     height: u32,
     fmt: vk.VkFormat,
     w: @FieldType(surface.ExternalHandle, "dxgi_shared"),
+    keys: ?surface.DxgiKeys,
 ) !targets.Image {
     if (builtin.os.tag != .windows) return error.Unsupported;
     if (w.handle == 0 or !device.import_win32) return error.Unsupported;
@@ -122,7 +141,12 @@ fn importWin32(
         .sType = vk.VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
         .handleTypes = handle_type,
     };
+    const keyed: ?KeyedMutex = if (keys) |*pair| .{
+        .pAcquireKeys = &pair.acquire,
+        .pReleaseKeys = &pair.release,
+    } else null;
     const win32_mem = ImportMemoryWin32{
+        .pNext = if (keyed) |*link| link else null,
         .handleType = handle_type,
         .handle = @ptrFromInt(w.handle),
     };

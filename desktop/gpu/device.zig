@@ -529,7 +529,9 @@ pub const Device = struct {
         };
         var memory: vk.VkDeviceMemory = null;
         const from_ns = clock();
-        try check(self.d.vkAllocateMemory(self.handle, &info, null, &memory));
+        const result = self.d.vkAllocateMemory(self.handle, &info, null, &memory);
+        if (result == vk.VK_NOT_READY or result == vk.VK_TIMEOUT) return error.Busy;
+        try check(result);
         const took_us = (clock() - from_ns) / std.time.ns_per_us;
         const line = "gpu memory of {d} KiB taken at {d} ns in {d} us";
         log.info(line, .{ needs.size >> 10, from_ns, took_us });

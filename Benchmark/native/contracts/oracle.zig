@@ -25,7 +25,7 @@ pub const Patch = struct {
 const Grid = struct {
     content: Plane = zero,
     visible: Plane = zero,
-    buffers: [9]Plane = @splat(zero),
+    buffers: [8]Plane = @splat(zero),
     sequence: u32 = 0,
     copied: usize = 0,
 
@@ -155,29 +155,6 @@ pub fn exercise(model: anytype, count: usize, seed: u64, steps: usize) !usize {
         model.finish(at, ok);
     }
     return grid.copied;
-}
-
-pub fn flip(model: anytype, count: usize, physical: usize) !void {
-    var grid: Grid = .{};
-    var slot: usize = 0;
-    for (0..513) |i| {
-        if (i % 173 == 0) {
-            grid.rebuild();
-            model.rebuild(count, width, height);
-        }
-        const x: i32 = @intCast((i * 13) % (width - 1));
-        const y: i32 = @intCast((i * 7) % height);
-        const dirty = [_]Box{.{ .x = x, .y = y, .w = 2, .h = 1 }};
-        grid.write(&dirty);
-        model.update(&dirty);
-        if (i % 31 == 0) continue;
-        const plan = model.prepare(0);
-        const ok = i % 71 != 0;
-        try grid.submit(slot, plan, ok);
-        model.finish(0, ok);
-        if (ok or i % 2 == 0) slot = (slot + 1) % physical;
-    }
-    try testing.expect(grid.copied < stride * 128);
 }
 
 const Full = struct {

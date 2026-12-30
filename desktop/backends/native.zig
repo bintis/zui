@@ -90,7 +90,6 @@ pub fn Backend(comptime Impl: type) type {
             }
 
             fn ensure(t: *Target, size: zui.Size) !void {
-                if (t.device.lost) return error.DeviceLost;
                 const surface = t.surface orelse return error.SurfaceLost;
                 if (t.stale) {
                     try t.driver.prepare(t, surface, size);
@@ -105,7 +104,6 @@ pub fn Backend(comptime Impl: type) type {
             fn fail(t: *Target, err: anyerror) void {
                 t.session.busy = err == error.Busy;
                 switch (err) {
-                    error.DeviceLost => t.device.lost = true,
                     error.SurfaceLost => t.session.detached = true,
                     error.Busy => {},
                     else => t.reset(),
@@ -169,7 +167,6 @@ pub fn Backend(comptime Impl: type) type {
                 size: zui.Size,
                 options: zui.Options,
             ) zui.Error!*Canvas {
-                if (atlas.device.lost) return error.Unavailable;
                 const seat = try atlas.seat();
                 errdefer atlas.unseat(seat);
                 const t = try gpa.create(Target);
@@ -232,10 +229,7 @@ pub fn Backend(comptime Impl: type) type {
 
             pub fn resize(c: *Canvas, size: zui.Size) void {
                 const t = c.target;
-                if (std.meta.eql(c.size, size)) {
-                    if (t.stale or !@hasDecl(Impl.Driver, "matches")) return;
-                    if (t.driver.matches(size)) return;
-                }
+                if (std.meta.eql(c.size, size)) return;
                 c.size = size;
                 t.width = size.width;
                 t.height = size.height;
@@ -245,7 +239,6 @@ pub fn Backend(comptime Impl: type) type {
             }
 
             pub fn attach(c: *Canvas, surface: zui.Surface) zui.Error!void {
-                if (c.target.device.lost) return error.Unavailable;
                 if (c.target.surface != null) c.detach();
                 c.target.surface = surface;
                 c.target.session.detached = false;
@@ -270,16 +263,13 @@ pub fn Backend(comptime Impl: type) type {
             }
 
             pub fn pictureRead(
-                c: *Canvas,
-                key: []const u8,
-                size: [2]u32,
-                levels: u8,
-                file: anytype,
-            ) !bool {
-                return c.atlas.read(key, size, levels, file) catch |err| {
-                    if (err == error.DeviceLost) c.target.device.lost = true;
-                    return err;
-                };
+                _: *Canvas,
+                _: []const u8,
+                _: [2]u32,
+                _: u8,
+                _: anytype,
+            ) zui.Error!bool {
+                return false;
             }
 
             pub fn pictureTrim(c: *Canvas, limit_bytes: u64) void {
@@ -290,7 +280,7 @@ pub fn Backend(comptime Impl: type) type {
 
             pub fn rest(c: *Canvas) bool {
                 const t = c.target;
-                if (t.changed() or t.device.lost) return false;
+                if (t.changed()) return false;
                 if (t.options.spare) c.atlas.spare(tex.rest_share);
                 return t.driver.rest(c);
             }
@@ -308,7 +298,6 @@ pub fn Backend(comptime Impl: type) type {
 
             pub fn tapped(c: *Canvas) zui.Error!?zui.Tap {
                 const t = c.target;
-                if (t.device.lost) return error.Unavailable;
                 return t.taps.read(t) catch |err| {
                     t.fail(err);
                     return publicError(err);
@@ -328,13 +317,13 @@ pub fn Backend(comptime Impl: type) type {
                 return m;
             }
 
-            pub fn gpuTime(c: *Canvas) u64 {
-                return c.target.driver.elapsed(c.target);
+            pub fn gpuTime(_: *Canvas) u64 {
+                return 0;
             }
 
             pub fn status(c: *const Canvas) zui.Status {
                 const t = c.target;
-                const state = t.session.state(c.size, t.device.lost, t.stale);
+                const state = t.session.state(c.size, false, t.stale);
                 const pending = c.atlas.textures.uploads.items.len != 0;
                 const dirty = common.needsDisplay(c);
                 return t.session.report(state, dirty, pending, t.unread, t.device.generation);
@@ -351,7 +340,7 @@ pub fn Backend(comptime Impl: type) type {
             pub fn capabilities(c: *const Canvas) zui.Capabilities {
                 const t = c.target;
                 var result = t.driver.capabilities(t);
-                if (t.stale or t.session.detached or t.device.lost) {
+                if (t.stale or t.session.detached) {
                     result.present = .unavailable;
                     result.transparent = false;
                 }
@@ -366,7 +355,7 @@ pub fn Backend(comptime Impl: type) type {
                 const t = c.target;
                 const session = &t.session;
                 session.metrics = .{};
-                if (session.paused(c.size) or session.detached or t.device.lost) return common.idle;
+                if (session.paused(c.size) or session.detached) return common.idle;
                 t.last_ns = readback.clock();
                 defer c.atlas.textures.running = false;
                 const active = common.sample(c, now_ns);
@@ -377,8 +366,8 @@ pub fn Backend(comptime Impl: type) type {
                 };
                 session.metrics.uploaded_bytes = @intCast(c.atlas.textures.uploaded);
                 common.finish(c, &shown, active);
-                if (session.detached or t.device.lost) shown.more = false;
-                if (t.options.spare and !t.device.lost) {
+                if (session.detached) shown.more = false;
+                if (t.options.spare) {
                     c.atlas.spare(if (session.metrics.uploaded_bytes > 0) 8 else 4);
                 }
                 t.mark(.after);

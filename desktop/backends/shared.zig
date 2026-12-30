@@ -21,7 +21,6 @@ pub fn Shared(comptime Impl: type) type {
         arrays: [tex.arrays]Image = @splat(.{}),
         held: [tex.arrays]u8 = @splat(tex.empty),
         seats: u8 = 0,
-        staging: []u8 = &.{},
 
         const Access = @import("../resources.zig").Api(Atlas);
         pub const setLimits = Access.setLimits;
@@ -60,7 +59,6 @@ pub fn Shared(comptime Impl: type) type {
         pub fn close(a: *Atlas) void {
             std.debug.assert(a.seats == 0);
             for (&a.arrays) |*image| image.free(a.device);
-            a.gpa.free(a.staging);
             a.textures.deinit();
             a.device.deinit();
             a.gpa.destroy(a.device);
@@ -80,32 +78,10 @@ pub fn Shared(comptime Impl: type) type {
         }
 
         pub fn importExternal(a: *Atlas, key: []const u8, desc: zui.ExternalTexture) !void {
-            return a.receive(key, desc, null);
-        }
-
-        pub fn importKeyed(
-            a: *Atlas,
-            key: []const u8,
-            desc: zui.ExternalTexture,
-            keys: zui.DxgiKeys,
-        ) !void {
-            return a.receive(key, desc, keys);
-        }
-
-        fn receive(
-            a: *Atlas,
-            key: []const u8,
-            desc: zui.ExternalTexture,
-            keys: ?zui.DxgiKeys,
-        ) !void {
             if (!features.active.external_import) return error.Unsupported;
             if (desc.width == 0 or desc.height == 0) return error.InvalidDimensions;
-            if (a.device.lost) return error.Unavailable;
             if (a.textures.available(key) == null) return error.Unavailable;
-            var input = Image.external(a.device, desc, keys) catch |err| {
-                if (err == error.DeviceLost) a.device.lost = true;
-                return err;
-            };
+            var input = try Image.external(a.device, desc);
             errdefer input.free(a.device);
             const idx = try a.textures.attachExternal(key, desc.width, desc.height) orelse
                 return error.Unavailable;
@@ -113,6 +89,15 @@ pub fn Shared(comptime Impl: type) type {
             a.arrays[idx] = input;
             a.held[idx] = tex.external_class;
             a.collect();
+        }
+
+        pub fn importKeyed(
+            _: *Atlas,
+            _: []const u8,
+            _: zui.ExternalTexture,
+            _: zui.DxgiKeys,
+        ) !void {
+            return error.Unsupported;
         }
 
         pub fn dropPicture(a: *Atlas, key: []const u8) void {
@@ -135,8 +120,6 @@ pub fn Shared(comptime Impl: type) type {
         pub fn trim(a: *Atlas) Allocator.Error!void {
             a.textures.sweep();
             a.collect();
-            a.gpa.free(a.staging);
-            a.staging = &.{};
         }
 
         fn sync(a: *Atlas, index: usize) !void {
@@ -189,7 +172,6 @@ pub fn Shared(comptime Impl: type) type {
         }
 
         pub fn use(a: *Atlas, key: []const u8) !?[2]u32 {
-            if (a.device.lost) return error.Unavailable;
             const t = &a.textures;
             const p = t.pictures.get(key) orelse return null;
             if (!p.ready) {
@@ -200,24 +182,6 @@ pub fn Shared(comptime Impl: type) type {
                 t.sent(t.uploads.orderedRemove(at));
             }
             return .{ p.width, p.height };
-        }
-
-        pub fn read(a: *Atlas, key: []const u8, size: [2]u32, levels: u8, file: anytype) !bool {
-            if (!a.device.compressed or a.device.lost) return false;
-            const t = &a.textures;
-            t.start();
-            var u = try t.reserve(key, size, levels) orelse return false;
-            errdefer a.dropPicture(key);
-            var length: usize = 0;
-            for (0..u.levels) |level| length += tex.levelBytes(true, u.width, u.height, level);
-            if (a.staging.len < length) a.staging = try a.gpa.realloc(a.staging, length);
-            u.bytes = a.staging[0..length];
-            if (!file.fill(u.bytes)) return error.Unavailable;
-            try a.sync(u.texture);
-            try a.arrays[u.texture].upload(a.device, u);
-            t.published +%= 1;
-            t.publish(key);
-            return true;
         }
 
         pub fn spare(a: *Atlas, share: u32) void {
@@ -232,7 +196,6 @@ pub fn Shared(comptime Impl: type) type {
         }
 
         pub fn account(a: *const Atlas, m: *zui.Memory) void {
-            m.staging += a.staging.len;
             for (&a.arrays, a.held) |*image, class| {
                 if (class == tex.empty) continue;
                 m.chunks += 1;

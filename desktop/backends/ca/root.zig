@@ -39,10 +39,6 @@ pub const Driver = struct {
         self.tiles.close(t.gpa);
     }
 
-    pub fn elapsed(_: *Driver, _: *Target) u64 {
-        return 0;
-    }
-
     pub fn prune(self: *Driver, t: *Target) void {
         self.tiles.tree.buffers.trim(t.gpa, 0);
     }

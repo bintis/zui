@@ -5,6 +5,7 @@ const vk = @import("vulkan");
 const zui = @import("root.zig");
 const model = @import("scene.zig");
 const canvas = @import("canvas.zig");
+const system = @import("gpu/window_system.zig");
 const targets = @import("gpu/target.zig");
 const pipes = @import("gpu/pipelines.zig");
 const Canvas = canvas.Canvas;
@@ -31,7 +32,7 @@ const Sweep = struct {
     spot: [4]f32,
     source: [4]f32 = .{ 0, 0, 1, 1 },
     ways: []const f32 = &.{1},
-    grain: f32 = 0,
+    grain: f32 = if (system.direct) 1 else 0,
 };
 
 pub const Cell = struct {

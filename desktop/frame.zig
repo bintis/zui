@@ -25,8 +25,6 @@ pub const Presentation = enum {
     unavailable,
     fifo,
     mailbox,
-    dxgi_interval_0,
-    dxgi_interval_1,
     core_animation,
     dma_buf,
 };

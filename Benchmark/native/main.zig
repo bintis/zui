@@ -7,10 +7,7 @@ const scenarios = @import("scene.zig");
 const options = @import("options");
 const capture = @import("capture.zig");
 const audit = @import("audit.zig");
-const dxgi = builtin.os.tag == .windows and options.native_renderer;
-pub const zui_dxgi_probe = if (dxgi and options.read_window) @import("dxgi_probe.zig") else void;
-const Witness = if (dxgi) zui_dxgi_probe else @import("window_probe.zig");
-const Proof = if (options.read_window) Witness.Proof else void;
+const Proof = if (options.read_window) @import("window_probe.zig").Proof else void;
 const profile = @import("profile.zig");
 const variants = @import("variants.zig");
 const Host = switch (builtin.os.tag) {
@@ -405,10 +402,7 @@ fn run(out: Output, cfg: Config) !void {
     });
     if (w != cfg.width or h != cfg.height) return error.ExtentChanged;
     if (cfg.mode == .signals) {
-        if (options.read_window) {
-            if (dxgi) return zui_dxgi_probe.run(&host, out);
-            return @import("faults.zig").run(&host, out);
-        }
+        if (options.read_window) return @import("faults.zig").run(&host, out);
         return error.DiagnosticsDisabled;
     }
     const reference = switch (cfg.mode) {
@@ -456,13 +450,10 @@ fn run(out: Output, cfg: Config) !void {
         .stages => return @import("stages.zig").run(&probe, cfg),
         .gpu => {
             if (!options.gpu_samples) return error.DiagnosticsDisabled;
-            return @import("gpu_samples.zig").run(&probe, cfg, clock, dxgi);
+            return @import("gpu_samples.zig").run(&probe, cfg, clock);
         },
         .timeline => {
-            if (options.present_time) {
-                if (dxgi) return @import("dxgi_stats.zig").run(&probe, cfg, clock);
-                return @import("feedback.zig").run(&probe, cfg);
-            }
+            if (options.present_time) return @import("feedback.zig").run(&probe, cfg);
             return error.DiagnosticsDisabled;
         },
         .migration, .migration_full => {
@@ -563,7 +554,6 @@ pub fn main(init: std.process.Init) !void {
 
 test {
     _ = @import("gpu_samples.zig");
-    _ = @import("dxgi_stats.zig");
     _ = @import("transfer.zig");
     _ = capture;
     _ = profile;

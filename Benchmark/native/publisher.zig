@@ -4,6 +4,7 @@ const std = @import("std");
 const zui = @import("zui");
 const Ref = *anyopaque;
 const trial = @import("external.zig");
+const eleven = @hasDecl(zui, "renderer") and zui.renderer == .d3d11;
 const Guid = extern struct {
     a: u32,
     b: u16,
@@ -148,12 +149,7 @@ pub fn testTexture(probe: anytype, nt: bool) !void {
         };
         try cv.importExternal("feed", external);
         defer cv.dropPicture("feed");
-        if (@import("options").native_renderer and @hasDecl(zui.Canvas, "importKeyed") and !nt) {
-            try trial.refused(cv, external, true, error.Unavailable);
-            var invalid = external;
-            invalid.handle.dxgi_shared.dedicated = false;
-            try trial.rejected(cv, invalid, error.Unavailable);
-        }
+        if (eleven and !nt) try trial.refused(cv, external, true, error.VulkanFailed);
         try trial.show(probe, @intFromBool(nt), i, value);
     }
 }
@@ -202,8 +198,7 @@ fn change(p: Publisher, texture: Ref, color: [4]u8, io: std.Io) !void {
 }
 
 pub fn keyed(probe: anytype) !void {
-    if (@import("builtin").os.tag != .windows or !@import("options").native_renderer or
-        !@hasDecl(zui.Canvas, "importKeyed")) return error.RequiresD3D11;
+    if (!eleven) return error.RequiresD3D11;
     const p = try Publisher.open();
     defer p.close();
     const cv = probe.host.canvas;
@@ -240,10 +235,10 @@ pub fn keyed(probe: anytype) !void {
         try lock.send(0);
         var invalid = external;
         invalid.width += 1;
-        try trial.rejected(cv, invalid, error.Unavailable);
+        try trial.rejected(cv, invalid, error.VulkanFailed);
         invalid = external;
         invalid.format = .rgba8;
-        try trial.rejected(cv, invalid, error.Unavailable);
+        try trial.rejected(cv, invalid, error.VulkanFailed);
         try trial.refused(cv, external, true, error.Busy);
         try trial.show(probe, 2, i, rgba);
     }

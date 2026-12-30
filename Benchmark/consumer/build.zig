@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const Profile = enum { all, minimal, no_glass, no_wave, no_surfaces, no_external };
-const Backend = enum { auto, vulkan, d3d11, ca };
+const Backend = enum { auto, vulkan, d3d11, d3d12, ca };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -24,8 +24,8 @@ pub fn build(b: *std.Build) void {
         });
         root.addImport("zui", zui);
         const opts = b.addOptions();
-        const direct = backend == .d3d11 or backend == .ca;
-        opts.addOption(bool, "native_renderer", direct);
+        const native = backend != .auto and backend != .vulkan;
+        opts.addOption(bool, "native_renderer", native);
         opts.addOption(bool, "glass", profile != .minimal and profile != .no_glass);
         opts.addOption(bool, "theme_wave", profile != .minimal and profile != .no_wave);
         opts.addOption(bool, "surfaces", profile != .minimal and profile != .no_surfaces);

@@ -18,21 +18,24 @@ ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`
 | 目标 | 实现 | Surface.display | Surface.window |
 | --- | --- | --- | --- |
 | Linux 桌面 | Vulkan | wl_display | wl_surface |
-| Windows | Vulkan 对照或 D3D11、DXGI | HINSTANCE | HWND |
+| Windows | Vulkan，或经共用层运行的 Direct3D 11、Direct3D 12 | HINSTANCE | HWND |
 | macOS | Core Animation | 宿主视图 | 父 CALayer |
 | macOS Vulkan 对照和 iOS | MoltenVK | 宿主对象 | CAMetalLayer |
 | Android | Vulkan | 宿主对象 | ANativeWindow |
 
-- 构建选项为 `-Dbackend=auto|vulkan|d3d11|ca`。auto 是默认值，只编译 `src/`，不编译本目录。
-  iOS 和 Android 只使用现有路径。D3D11 仅适用于 Windows。CA 仅适用于 macOS。
-  选项与目标不相容时构建失败。原生目标不加载 Vulkan，不需要 Vulkan 头和着色器。
+- 构建选项为 `-Dbackend=auto|vulkan|d3d11|d3d12|ca`。auto 是默认值，只编译 `src/`，不编译本目录。
+  iOS 和 Android 只使用现有路径。d3d11 和 d3d12 仅适用于 Windows。CA 仅适用于 macOS。
+  选项与目标不相容时构建失败。
+- d3d11 和 d3d12 运行与 vulkan 相同的渲染器。`src/gpu/direct/` 的层用 Direct3D 回答 Vulkan 调用。
+  `src/` 用 `zui_features.direct` 使用同一层。仓库只有这一份 Direct3D 实现。
+  d3d11 和 d3d12 不打开 `vulkan-1.dll`，编译时需要 Vulkan 头文件。CA 不需要 Vulkan 头和着色器。
 - 每个窗口只有一个提交方。窗口及其连接、视图或父层由调用方保持到 detach 或 close。
-  CA 的层操作在主线程上完成。库只修改自己添加的子树。D3D11 以窗口样式和实际合成能力
-  区分普通与预乘透明窗口。父层材质和窗口输入保留给应用。
+  CA 的层操作在主线程上完成。库只修改自己添加的子树。Direct3D 层以窗口样式
+  `WS_EX_NOREDIRECTIONBITMAP` 区分普通与预乘透明窗口。父层材质和窗口输入保留给应用。
   Windows 子窗口后方的底色由宿主绘制。预乘合成不会移除子窗口自己的 GDI 内容。
-  D3D11 在创建和尺寸重建时按实际客户区配置交换链。画布和读回保持调用方请求的尺寸。
-  两者不同时从左上角复制完整交集，清空多余区域，暂停局部复制。客户区恢复后再传入
-  相同的请求尺寸也能重新对齐。最小化或客户区为空时重建返回忙，宿主应通知暂停。
+  Windows 构建在创建和尺寸重建时按实际客户区配置交换链。画布和读回保持调用方请求的尺寸。
+  两者不同时从左上角复制完整交集，清空多余区域，暂停局部复制。
+  最小化或客户区为空时重建返回忙，宿主应通知暂停。
 - 原有调用与特性是最低要求。未通过本机功能、逐帧画面、内存和所有可配对性能指标的
   实现保持实验状态。缺显示、平台或必需指标时继续提供原路径。不能放宽门槛或跳过特性。
   运行时不可在同一窗口另启第二个后端。切换使用独立构建和旧版本包。
@@ -51,14 +54,13 @@ ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`
 - `Frame.drawn` 只在输出成功交付时成立。此时空的 `rects` 表示整帧。
   `rects` 记录本次重画范围。输出变化还包含上次成功提交后积累的未交付部分。
   每个目标缓冲另记欠补区域。复制区域合并欠补区与本次变化。提示按后端规则计算。
-  D3D11 使用顺序翻转。若索引重复或跳号，合并本次变化和最近 N 次成功提交的变化，
-  N 为配置的缓冲数。这也覆盖多一张表面的情况。索引接口缺失或值越界时整窗复制，
-  重建后重新判定。DXGI 的脏区与实际复制范围相同。
+  Direct3D 的窗口缓冲在提交后不保证保留内容，所以 d3d11 和 d3d12 每次提交都整窗复制，
+  `partial_copy` 能力为 false。
   只有提交成功才能推进历史。失败时保留变化、撤销未发布的取帧，必要时整面刷新。
 - `hit` 在逻辑坐标中按显示顺序逆序查询，遵守组变换、圆角与裁剪。返回场景、项目和组标识。
   `scroll` 只提供复用提示。比例、内容、依赖或裁剪不符时走普通重绘。背景复用必须验证
   输入顺序、区域、缩放和效果依赖。`setOptimizations` 分开控制局部补拷、滚动、背景和
-  栅格内容复用。关闭 `retained_raster` 时，Vulkan 和 D3D11 对本帧用到的离屏图层重新
+  栅格内容复用。关闭 `retained_raster` 时，Vulkan 和 Direct3D 对本帧用到的离屏图层重新
   绘制，允许复用存储空间。CA 保留宿主子树，重新计算批次和效果分块。调用方要求全量
   参照时还要关闭其余复用并对每帧调用 `damageAll`。
 - `Atlas` 最多供八个画布共享，生命周期长于全部关联画布。每个画布独立保存四个场景、
@@ -71,17 +73,18 @@ ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`
   原生资源按各自的 GPU 完成或合成器释放信号回收。首次或中断后的取帧完整，
   按序返回预乘 BGRA8，最多保留三帧。Linux 的导出缓冲与同步文件独立于窗口交换链。
   非 Linux 目标不提供此导出能力。
-- D3D11 的 `dxgi_shared` 借用句柄，在返回前提交到自有纹理的复制。有键控互斥量的源由
-  `Canvas.importKeyed(key, desc, keys)` 接收 `DxgiKeys` 的 `acquire` 和 `release` 两个键。
-  `importExternal` 保留原描述符和布局，两个键默认为 0。ZUI 对获取只尝试一次。
-  未获准时返回 Busy。调用方重新取得交接键后才可写入。无互斥量的源只允许交付完成写入后
-  不再修改的专用纹理。指定交接键而源无法同步时拒绝导入。Vulkan 与 CA 拒绝显式交接键。
+- 有键控互斥量的 DXGI 源由 `Canvas.importKeyed(key, desc, keys)` 接收 `DxgiKeys` 的
+  `acquire` 和 `release` 两个键。只有 d3d11 接受交接键，其他后端返回 `error.Unsupported`。
+  Direct3D 11 的层对获取只尝试一次，复制到自有纹理，然后交出释放键。未获准时返回 Busy。
+  调用方重新取得交接键后才可写入。指定交接键而源无法同步时拒绝导入。
+  `importExternal` 不带交接键，只允许交付完成写入后不再修改的纹理。
+  Direct3D 12 只接受 NT 句柄。
 - CA 只接受调用期间有效且完成写入的 IOSurface。要求 BGRA8 或 RGBA8、单平面、尺寸和行距
   匹配。ZUI 在只读锁内复制，返回后释放借用。不能无等待加锁时返回 Busy。
   非空的 Metal 纹理参数在 CA 路径返回 MetalTextureUnsupported，原 Vulkan 导入约定不变。
 
-下列有关 Vulkan 对象、命令和交换链的实现细节适用于 Vulkan 构建。
-桌面原生实现遵守上述共同语义，按各自系统的 API 管理资源。
+下列有关 Vulkan 对象、命令和交换链的实现细节适用于 vulkan、d3d11 和 d3d12 构建。
+CA 遵守上述共同语义，按系统的 API 管理资源。
 
 ## 2. 目录
 
@@ -91,7 +94,7 @@ ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`
 | `desktop/root.zig` | 第 3 节的公开声明与类型导出 |
 | `desktop/features.zig` | 编译期特性开关 `Features`（通过消费方根模块 `pub const zui_features` 裁剪未启用的着色器、管线与表面通道，默认全开） |
 | `desktop/minimal_check.zig` | 检查最小特性集的按需嵌入和裁剪 |
-| `desktop/gpu/` | Vulkan 设备与交换链（`device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig`、`export.zig`、`import.zig`，许可证 MIT）。Vulkan 声明在构建时由 `desktop/gpu/vulkan.h` 翻译（`addTranslateC`，模块名 `vulkan`，头文件目录来自 `ZUI_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。`import.zig` 封装三端 Vulkan 外部内存纹理导入（Linux `dma-buf`、Windows `VK_KHR_external_memory_win32` DXGI Shared `HANDLE`、macOS `VK_EXT_metal_objects` `IOSurface`/Metal）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library` 用 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它 |
+| `desktop/gpu/` | Vulkan 设备与交换链（`device.zig`、`target.zig`、`window_system.zig`、`driver.zig`、`pipelines.zig`、`export.zig`、`import.zig`，许可证 MIT）。Vulkan 声明在构建时由 `desktop/gpu/vulkan.h` 翻译（`addTranslateC`，模块名 `vulkan`，头文件目录来自 `ZUI_VULKAN_INCLUDE`，即 nixpkgs `vulkan-headers`）。`import.zig` 封装三端 Vulkan 外部内存纹理导入（Linux `dma-buf`、Windows `VK_KHR_external_memory_win32` DXGI Shared `HANDLE`、macOS `VK_EXT_metal_objects` `IOSurface`/Metal）。不链接 Vulkan 加载器。加载器在运行时打开。`window_system.zig` 的 `Library` 是两个平台的同一接口（`open`、`lookup`、`close`）。Linux 上 `Library` 是 `std.DynLib`，打开 `libvulkan.so.1`。Windows 上 `Library` 用 `std.os.windows.ntdll` 已有的 `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrUnloadDll` 声明打开 `vulkan-1.dll`。d3d11 和 d3d12 构建中，`Library` 是模块 `zui_direct` 的函数表，不打开 `vulkan-1.dll`。macOS 上 `Library` 是 `std.DynLib`。`openLoader` 先打开 `libvulkan.1.dylib`，失败时打开 `libMoltenVK.dylib`。macOS 实例启用 `VK_EXT_metal_surface`。实例列出 `VK_KHR_portability_enumeration` 时（经 Vulkan 加载器），zui 也启用它，并设置 `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`。直接打开 MoltenVK 时没有这个扩展，zui 不请求它。设备报告 `VK_KHR_portability_subset` 时，zui 启用它 |
 | `desktop/backend.zig`、`desktop/backend_options.zig` | 构建期后端选择与目标检查 |
 | `desktop/frame.zig`、`desktop/frame_view.zig` | 帧状态、能力、计数、借用视图和命中 |
 | `desktop/damage.zig`、`desktop/presentation.zig` | 重绘范围、每张交换图像的欠补区域与提交结果 |
@@ -99,8 +102,8 @@ ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`
 | `desktop/resources.zig`、`desktop/textures.zig` | 图片修订、上传队列、预算、字形页和纹理槽 |
 | `desktop/atlas.zig`、`desktop/canvas.zig`、`desktop/sheets.zig` | Vulkan 画布、上传、图层与小图合批 |
 | `desktop/backends/vulkan/` | Vulkan 提交状态、滚动与效果合成 |
-| `desktop/backends/native.zig`、`shared.zig`、`readback.zig` | D3D11 和 CA 的公共画布、图集和读回队列 |
-| `desktop/backends/d3d11/` | D3D11 资源、绘制、查询、DXGI 与 DirectComposition |
+| `desktop/backends/native.zig`、`shared.zig`、`readback.zig` | CA 的画布、图集和读回队列 |
+| `src/gpu/direct/` | 与 `src/` 共用的 Direct3D 11 和 Direct3D 12 层，模块名 `zui_direct`，根文件 `table.zig` |
 | `desktop/backends/ca/` | CALayer 子树、IOSurface 池、文字缓存、分块栅格化与效果 |
 | `desktop/glass.zig` | 玻璃、渐进模糊、主题波浪、448 字节参数与 32 字节常量 |
 | `desktop/replay.zig` | 无窗口的场景与变化区回放 |
@@ -109,7 +112,7 @@ ZUI 持有场景、资源、合成与呈现状态。应用用同一套 `Surface`
 | `desktop/scene.zig` | `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试 |
 | `desktop/motion.zig` | 曲线公式（cubic、spring、decay） |
 | `desktop/path.zig` | 路径 → `FT_Outline` → 覆盖率位图（FreeType 的 `extern` 声明在本文件中，所以 zui 不需要 FreeType 头文件）。FreeType 库由调用方提供。Linux 目标链接系统的 `freetype`。Windows 和 macOS 目标链接 `ZUI_FREETYPE` 目录下的 `lib/libfreetype.a`、`lib/libbrotlidec.a`、`lib/libbrotlicommon.a`。zui 没有自己的路径栅格器 |
-| `desktop/shaders/` | GLSL 450、Vulkan 用 SPIR-V、D3D11 用 DXBC 和清单 |
+| `src/shaders/` | 与 `src/` 共用的 GLSL 450 和 SPIR-V。构建脚本把每个 `.spv` 文件加入桌面模块 |
 
 ## 3. 公开声明（`desktop/root.zig`）
 
@@ -226,12 +229,12 @@ pub const Frame = struct {
 pub const Tap = struct { ns: u64, rects: []const Box, pixels: []const u8 };
 pub const Error = error{Unavailable} || std.mem.Allocator.Error;
 
-pub const Backend = enum { vulkan, d3d11, ca };
+pub const Backend = enum { vulkan, d3d11, d3d12, ca };
 pub const Present = enum(u8) { fifo, mailbox };
 pub const Options = struct { present: Present = .fifo, images: u32 = 0, spare: bool = false };
 pub const State = enum { ready, stale, busy, paused, detached, lost };
 pub const Presentation = enum {
-    unavailable, fifo, mailbox, dxgi_interval_0, dxgi_interval_1, core_animation, dma_buf,
+    unavailable, fifo, mailbox, core_animation, dma_buf,
 };
 pub const Hit = struct { scene: u8, tag: Tag, group: Tag };
 pub const Scroll = struct {
@@ -332,7 +335,7 @@ pub const HostHeap = struct {
   `Status.display` 表示场景或目标有待画变化。还要分别检查 `upload` 和 `unread`。
   `generation` 是目标代次，`device_generation` 是设备代次，`submitted` 只计接受的提交。
 - `Options.present` 表示请求。`Capabilities.present` 是实际提交方式，类型为 `Presentation`。
-  Vulkan 窗口返回 fifo 或 mailbox，导出画布返回 dma_buf。DXGI 报告 `Present1` 间隔 0 或 1。
+  Vulkan 和 Direct3D 窗口返回 fifo 或 mailbox，导出画布返回 dma_buf。
   CA 提交由系统合成，返回 core_animation。目标尚未准备好、解绑或丢失时返回 unavailable。
   这个字段不表示画面实际上屏的时间。
 - `Scene.view()` 借用当前及上一版的数组。调用方不得跨场景修改、下一帧或释放期保留切片。
@@ -347,7 +350,7 @@ pub const HostHeap = struct {
   `Diagnostics` 中的绘制、变化、复制与呈现面积分别计算。需要单列回退原因与未取得的时间。
   计数按最近一次 `frame` 调用返回。Vulkan 的 `staged_bytes` 按提交的命令记录中每次成功暂存申请的长度
   累加，包括借用和扩容前的空间，排除对齐空隙。同一输入重试时，宿主逐次累计工作量。
-- D3D11 使用 `Present1`，在透明窗口使用 DirectComposition。CA 在父层下更新保留子树，
+- Direct3D 层在透明窗口使用 DirectComposition。CA 在父层下更新保留子树，
   需要时在 IOSurface 上按块栅格化。普通整块位移可以复用已栅格化的文字。
   分数缩放、颜色、字形页修订和实际生效的裁剪会参与复用判断。
   CA 不提供 BC7、DMA-BUF 导出和 GPU 时间戳。
@@ -431,13 +434,13 @@ pub const HostHeap = struct {
 - 种类只有 `box`、`shadow`、`mask`、`picture`。字形和路径都是 `mask`。`picture` 的 `fade` 是 4 个 f16，放在 `fill`（上、右）和 `edge_color`（下、左）中，标志位是 4；实例仍然是 64 字节。
 - 纹理放在固定大小的数组块中，每块属于一个类：glyph R8、彩色 glyph RGBA8、路径 R8（每块 4 层），`rgba8` 和 `bc7` 图片各有 128、256、512、1024 四个尺寸类（每块 64、64、16、8 层，带 mip），以及按需分配的独立全分辨率表面槽（`surface_class`）与外部内存导入槽（`external_class`）。一个类的所有块都满时，在空闲的描述符位置创建一个新块；旧块不复制、不改变。块中最后一层释放时（例如 `pictureTrim` 或 `dropPicture` 删除图片），块被释放。最多 64 个块。P0 的调用方只发 `rgba8`。路径默认最多用 2 个块；当空闲描述符槽位大于 8 时自动扩容至最多 16 个块，满足高频矢量路径场景同时保留纹理槽安全余量。
 - 组是变换记录加裁剪记录。组动效写在变换记录的 `motion` 字段。
-- Vulkan 着色器从 `uint` 解包记录。D3D11 用离线编译的着色器读取同一份实例。
-  两种构建均按功能保留着色器。CA 读取场景记录，使用图层属性或在分块上栅格化。
-  CA 没有运行时 Vulkan 和 DXBC 依赖。
+- 着色器从 `uint` 解包记录。vulkan、d3d11 和 d3d12 使用 `src/shaders/` 的同一组 SPIR-V 文件，
+  按功能保留着色器。CA 读取场景记录，使用图层属性或在分块上栅格化。
+  CA 没有运行时 Vulkan 依赖。
 
 ### 玻璃着色器的来源
 
-`desktop/shaders/glass.frag` 和 `desktop/glass.zig` 是第一方代码。液态玻璃的数值参数和行为描述来自 liquid-glass（https://github.com/bilalgursen/liquid-glass ，commit `476bd84c`，MIT，Copyright (c) 2026 Bilal Abdullah Guersen）。这个项目说明它的部分数值来自另外三个 MIT 项目：Glass HQ liquid-glass 0.0.2、Liquid Glass Studio（iyinchao）和 Glisse（0kzh）。zui 没有复制或翻译这些项目的代码。MIT 许可文本在 zui-kit 的 notices 中。
+`src/shaders/glass.frag` 和 `desktop/glass.zig` 是第一方代码。液态玻璃的数值参数和行为描述来自 liquid-glass（https://github.com/bilalgursen/liquid-glass ，commit `476bd84c`，MIT，Copyright (c) 2026 Bilal Abdullah Guersen）。这个项目说明它的部分数值来自另外三个 MIT 项目：Glass HQ liquid-glass 0.0.2、Liquid Glass Studio（iyinchao）和 Glisse（0kzh）。zui 没有复制或翻译这些项目的代码。MIT 许可文本在 zui-kit 的 notices 中。
 
 ## 6. 构建和测试
 
@@ -448,10 +451,10 @@ pub const HostHeap = struct {
 | `test` | 所选后端的单元测试和最小特性检查，无需窗口 |
 | `test-contract` | 与 Vulkan 头文件无关的公共逻辑测试 |
 | `test-replay` | 变化区、缓冲轮转、窗口、图像与时限规则 |
-| `test-shaders` | 检查 GLSL、SPIR-V、DXBC 清单与生成工具 |
 | `test-ca` | 模拟 CA 图层、栅格缓存和全绘结果，无 AppKit |
-| `check-native` | 编译 Windows 和 macOS 的 x86_64、aarch64 原生目标 |
-| `check-windows`、`check-macos` | 同时检查原生目标和既有 Vulkan 目标 |
+| `check-native` | 编译 macOS 的 x86_64、aarch64 Core Animation 目标 |
+| `check-desktop` | 编译 vulkan、d3d11、d3d12 和 ca 的桌面目标，需要 Vulkan 头文件 |
+| `check-windows`、`check-macos` | 编译 `src/` 的 Windows 和 macOS 目标 |
 | `check` | 包含两个桌面编译检查和仓库行数检查，需要 Vulkan 头文件 |
 | `check-package` | 在独立目录编译六种消费者配置 |
 | `test-native`、`bench-native` | 使用与构建选项匹配的桌面宿主。运行时需要窗口环境 |

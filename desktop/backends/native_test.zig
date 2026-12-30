@@ -14,7 +14,6 @@ const Canvas = types.Canvas;
 pub const Device = struct {
     max_image_dim: u32 = 4096,
     generation: u64 = 7,
-    lost: bool = false,
     compressed: bool = false,
 
     pub fn init(_: Allocator, _: *anyopaque) !Device {
@@ -31,8 +30,8 @@ pub const Image = struct {
     bytes: u64 = 0,
     pixel: u8 = 0,
 
-    pub fn external(_: *Device, _: zui.ExternalTexture, _: ?zui.DxgiKeys) error{DeviceLost}!Image {
-        return error.DeviceLost;
+    pub fn external(_: *Device, _: zui.ExternalTexture) error{Busy}!Image {
+        return error.Busy;
     }
 
     pub fn free(im: *Image, _: *Device) void {
@@ -189,7 +188,7 @@ test "capture overwrite is atomic and a hidden canvas preserves its pending uplo
     try equal(0, c.memory().pictures);
 }
 
-test "shared device generation, seat release, detach and loss are observable" {
+test "shared device generation, seat release and detach are observable" {
     const atlas = try types.Atlas.open(mem, win.display);
     defer atlas.close();
     var windows: [8]*Canvas = undefined;
@@ -213,13 +212,6 @@ test "shared device generation, seat release, detach and loss are observable" {
     try c.attach(win);
     try expect(c.frame(2, black).drawn);
     try equal(2, c.status().generation);
-    c.target.driver.inject = error.DeviceLost;
-    c.damage(partial);
-    try expect(!c.frame(3, black).drawn);
-    for (windows[0..opened]) |other| {
-        try equal(zui.State.lost, other.status().state);
-        try expect(!other.frame(4, black).more);
-    }
 }
 
 test "ready events identify only current references across windows and seat reuse" {
@@ -317,7 +309,6 @@ test "invalid external dimensions never reach the driver or replace a live pictu
     desc.height = 0;
     try std.testing.expectError(failure, c.atlas.importExternal(key, desc));
     try equal(before, c.atlas.pictureSize(key));
-    try expect(!c.atlas.device.lost);
 }
 
 test "readback allocates by peak unread depth and preserves outstanding shots" {

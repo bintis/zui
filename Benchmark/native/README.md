@@ -45,19 +45,22 @@ use `ZUI_VULKAN_INCLUDE`. A real macOS window needs the SDK and a GUI session.
 | domain, burst | Shared atlas versions, resource notifications and rapid stream replacement |
 | stages, features | System composition controls and independent feature profiles |
 | signals, dxgi, kmt, dmabuf | Backend failures, external inputs and Linux export |
-| keyed | D3D11 mutex contention, handoff, producer reuse and rejected imports |
+| keyed | Direct3D 11 mutex contention, handoff, producer reuse and rejected imports |
 | iosurface | CA owner subtree, padded BGRA and RGBA, release, bad imports and reattachment |
-| timeline | Wayland presentation feedback or D3D11 frame statistics |
+| timeline | Wayland presentation feedback |
 | gpu | Independent timestamp pairs with frame and slot identity |
 | residency | Linux host allocator diagnostics |
 
 Use `-Dtrace=true` for per-frame work records. The `logic` step builds the CPU replay executable.
-Use `-Dread-window=true` on Vulkan and D3D11 to inspect the output before presentation or to
-inject submission failures. On Windows and macOS, `-Dnative-renderer=true` selects D3D11 or CA.
+Use `-Dread-window=true` on Vulkan and Direct3D to inspect the output before presentation or to
+inject submission failures. On Windows and macOS, `-Dnative-renderer=true` selects Direct3D 11 or
+CA. Add `-Dd3d12=true` on Windows to select Direct3D 12. Both Direct3D builds run the Vulkan
+renderer of `desktop/` on the layer in `src/gpu/direct/`. `src/` reaches the same layer with
+`zui_features.direct`. Direct3D 12 accepts NT handles only, so `kmt` needs Vulkan or Direct3D 11.
 For a Windows rotation check, set `-Dwindow-images=2` or `-Dwindow-images=8` and add
 `-Dwindow-fifo=true` for FIFO or `-Dtransparent=true` for a composition window. The defaults
 are three requested buffers, mailbox and a regular HWND. Read the observed buffer count in the
-`.window` rows. A constant DXGI index can still accompany partial updates on D3D11.
+`.window` rows. Direct3D builds copy the whole window on each submission.
 
 For Windows `stages`, the test host paints the parent white under the entire child. The child
 has no background brush. Check its system-composited RGB against the readback over white,
@@ -87,28 +90,17 @@ readings separately and check per-reservation events before attributing a change
 
 The public `gpuTime()` sums completed queries since the last call. It can return zero or combine
 several submissions. To inspect individual frames separately use `-Dgpu-samples=true` on Vulkan or
-D3D11 and run `gpu` with a moving scene, seconds and input rate. This reads prior timestamp pairs
-at the next scheduled input and once after the round. Vulkan requires a completed fence. D3D11
-uses GetData without flushing. Each row includes the public aggregate, retries, generation, slot,
+Direct3D and run `gpu` with a moving scene, seconds and input rate. This reads prior timestamp
+pairs at the next scheduled input and once after the round. It requires a completed fence. Each row includes the public aggregate, retries, generation, slot,
 status, raw tick pair, period in nanoseconds, duration and observation start. Only `ready` rows
 have a usable duration. Keep missing samples and retries in the results. Extra reads cost time,
 so exclude these runs from CPU and end-to-end release comparisons.
 
-For presentation diagnostics build with `-Dpresent-time=true` and select a moving scene.
-On Windows also use `-Dnative-renderer=true` and keep the window visible.
+For Wayland presentation diagnostics build with `-Dpresent-time=true` and select a moving scene.
 
 ```sh
 zig-out/bin/zui-probe display.csv timeline 1920 1080 60 10 5 1 scroll 125 60
 ```
-
-The Windows header records the scene, QPC frequency and count per round. The `dxgi` rows contain
-round, index, deadline, start, submit end, retries, generation, last present status and ID, frame
-statistics status, observed ID, present refresh, sync refresh, raw QPC, synchronized vblank and
-observation end. Times other than raw QPC use nanoseconds. Index zero records one final observation
-without a submission. Within each round and generation match successful last present IDs to later
-observations by ID. Reject duplicates with conflicting times, missing IDs, disjoint statistics,
-a zero vblank or times outside the start and observation interval. The vblank is a compositor
-timing estimate. Retain the unmatched count and keep these samples separate from latency gates.
 
 The independent contracts check buffer rotation, movement, version changes, swept geometry,
 pixel tolerances and submission deadlines. Keep raw failures and label incomplete observations.

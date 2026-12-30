@@ -1,16 +1,19 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+const addHeader = @import("header.zig").addHeader;
 const Build = std.Build;
 const Target = Build.ResolvedTarget;
 const Mode = std.builtin.OptimizeMode;
 
-pub const Backend = enum { auto, vulkan, d3d11, ca };
+pub const Backend = enum { auto, vulkan, d3d11, d3d12, ca };
+
+const shaders = [_][]const u8{ "zui.vert", "filter.vert", "zui.frag", "filter.frag", "glass.frag" };
 
 pub fn addSteps(b: *Build, target: Target, mode: Mode, chosen: Backend) *Build.Step {
     const backend: Backend = if (chosen == .auto) .vulkan else chosen;
     const os = target.result.os.tag;
-    if (backend == .d3d11 and os != .windows) @panic("-Dbackend=d3d11 requires Windows");
+    if (direct(backend) and os != .windows) @panic("-Dbackend=d3d11 and d3d12 require Windows");
     if (backend == .ca and os != .macos) @panic("-Dbackend=ca requires macOS");
     const root: Build.Module.CreateOptions = .{ .root_source_file = b.path("desktop/root.zig") };
     const zui = if (chosen == .auto) b.createModule(root) else b.addModule("zui", root);
@@ -21,7 +24,6 @@ pub fn addSteps(b: *Build, target: Target, mode: Mode, chosen: Backend) *Build.S
     link(b, minimal, target, mode, backend, false);
     const least = b.addExecutable(.{ .name = "zui-desktop-minimal-check", .root_module = minimal });
     unit.dependOn(&b.addRunArtifact(least).step);
-    shaderTests(b, mode);
     const cpu = b.createModule(root);
     link(b, cpu, target, mode, .vulkan, true);
     const contract = b.step("test-contract", "Run the scene and resource tests without Vulkan");
@@ -34,20 +36,22 @@ pub fn addSteps(b: *Build, target: Target, mode: Mode, chosen: Backend) *Build.S
 
 fn checks(b: *Build, mode: Mode) *Build.Step {
     const all = b.step("check-desktop", "Compile desktop/ for each platform and backend");
-    const native = b.step("check-native", "Compile the desktop drivers without Vulkan");
+    const native = b.step("check-native", "Compile the desktop driver without Vulkan");
     all.dependOn(native);
     const queries = [_]struct { std.Target.Query, Backend }{
         .{ .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu }, .vulkan },
         .{ .{ .cpu_arch = .aarch64, .os_tag = .macos }, .vulkan },
         .{ .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu }, .d3d11 },
         .{ .{ .cpu_arch = .aarch64, .os_tag = .windows, .abi = .gnu }, .d3d11 },
+        .{ .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu }, .d3d12 },
+        .{ .{ .cpu_arch = .aarch64, .os_tag = .windows, .abi = .gnu }, .d3d12 },
         .{ .{ .cpu_arch = .aarch64, .os_tag = .macos }, .ca },
         .{ .{ .cpu_arch = .x86_64, .os_tag = .macos }, .ca },
     };
     for (queries) |entry| {
         const query, const backend = entry;
         const target = b.resolveTargetQuery(query);
-        if (backend == .vulkan) {
+        if (backend != .ca) {
             const module = b.createModule(.{ .root_source_file = b.path("desktop/root.zig") });
             link(b, module, target, mode, backend, false);
             all.dependOn(&b.addTest(.{ .root_module = module }).step);
@@ -72,15 +76,22 @@ fn link(
 ) void {
     configure(b, zui, target, mode, backend, logic);
     const env = &b.graph.environ_map;
-    if (!logic and backend == .vulkan) {
-        const vulkan = b.addTranslateC(.{
-            .root_source_file = b.path("desktop/gpu/vulkan.h"),
+    if (!logic and backend != .ca) {
+        const headers = env.get("ZUI_VULKAN_INCLUDE");
+        const calls = addHeader(b, .{
+            .file = b.path("desktop/gpu/vulkan.h"),
             .target = target,
             .optimize = mode,
-            .link_libc = true,
+            .include = if (headers) |path| &.{.{ .cwd_relative = path }} else &.{},
         });
-        if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
-        zui.addImport("vulkan", vulkan.createModule());
+        zui.addImport("vulkan", calls);
+        for (shaders) |shader| {
+            const dithers = direct(backend) and std.mem.endsWith(u8, shader, ".frag");
+            const name = b.fmt("{s}{s}.spv", .{ shader, if (dithers) ".world" else "" });
+            const file = b.path(b.fmt("src/shaders/{s}", .{name}));
+            zui.addAnonymousImport(name, .{ .root_source_file = file });
+        }
+        if (direct(backend)) addDirect(b, zui, target, mode, calls);
     }
     if (!logic and backend == .ca) {
         const names = [_][]const u8{ "QuartzCore", "IOSurface", "CoreGraphics", "CoreFoundation" };
@@ -88,6 +99,34 @@ fn link(
         zui.linkSystemLibrary("objc", .{});
     }
     freetype(b, zui, target);
+}
+
+fn direct(backend: Backend) bool {
+    return backend == .d3d11 or backend == .d3d12;
+}
+
+fn addDirect(
+    b: *Build,
+    zui: *Build.Module,
+    target: Target,
+    mode: Mode,
+    calls: *Build.Module,
+) void {
+    const headers = addHeader(b, .{
+        .file = b.path("src/gpu/direct/direct.h"),
+        .target = target,
+        .optimize = mode,
+    });
+    zui.addAnonymousImport("zui_direct", .{
+        .root_source_file = b.path("src/gpu/direct/table.zig"),
+        .target = target,
+        .optimize = mode,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "vulkan", .module = calls },
+            .{ .name = "direct", .module = headers },
+        },
+    });
 }
 
 fn freetype(b: *Build, zui: *Build.Module, target: Target) void {
@@ -115,19 +154,7 @@ fn configure(
     opts.addOption(bool, "logic", logic);
     opts.addOption([]const u8, "renderer", @tagName(backend));
     zui.addOptions("backend_options.zig", opts);
-    if (logic or backend != .vulkan) zui.addOptions("vulkan_backend.zig", b.addOptions());
-}
-
-fn shaderTests(b: *Build, mode: Mode) void {
-    const step = b.step("test-shaders", "Check the GLSL, SPIR-V and DXBC manifest");
-    for ([_][]const u8{ "desktop/dxbc_test.zig", "build-support/dxbc.zig" }) |path| {
-        const module = b.createModule(.{
-            .root_source_file = b.path(path),
-            .target = b.graph.host,
-            .optimize = mode,
-        });
-        step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
-    }
+    if (logic or backend == .ca) zui.addOptions("vulkan_backend.zig", b.addOptions());
 }
 
 fn replayTests(b: *Build, target: Target, mode: Mode, cpu: *Build.Module) void {
@@ -199,12 +226,13 @@ fn tools(b: *Build, mode: Mode, chosen: Backend) void {
     child.addArgs(&.{ optimization, option, "--summary", "all" });
     child.has_side_effects = true;
     package.dependOn(&child.step);
-    const direct = chosen == .d3d11 or chosen == .ca;
+    const native = chosen != .auto and chosen != .vulkan;
     for ([_][]const u8{ "test-native", "bench-native" }, 0..) |name, i| {
         const detail = if (i == 0) "Smoke test a desktop window" else "Run a desktop benchmark";
         const step = b.step(name, detail);
         const cmd = b.addSystemCommand(&.{ b.graph.zig_exe, "build", name, optimization, "-j2" });
-        if (direct) cmd.addArg("-Dnative-renderer=true");
+        if (native) cmd.addArg("-Dnative-renderer=true");
+        if (chosen == .d3d12) cmd.addArg("-Dd3d12=true");
         if (i == 1) {
             cmd.addArg("--");
             cmd.addPassthruArgs();

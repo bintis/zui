@@ -15,7 +15,6 @@ pub const Device = struct {
     space: api.Id = null,
     generation: u64 = 0,
     revision: u64 = 0,
-    lost: bool = false,
     compressed: bool = false,
     max_image_dim: u32 = 16384,
 
@@ -172,8 +171,7 @@ pub const Image = struct {
         try importRows(dest, data[0..size], api.IOSurfaceGetBytesPerRow(io));
     }
 
-    pub fn external(d: *Device, desc: zui.ExternalTexture, keys: ?zui.DxgiKeys) !Image {
-        if (keys != null) return error.Unsupported;
+    pub fn external(d: *Device, desc: zui.ExternalTexture) !Image {
         if (!api.native) return error.Unavailable;
         if (@max(desc.width, desc.height) > d.max_image_dim) return error.Unavailable;
         const shared = switch (desc.handle) {

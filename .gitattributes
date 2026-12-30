@@ -1,8 +1,0 @@
-# Copyright (c) 2026 Bintis@Xiryn
-# SPDX-License-Identifier: MIT
-desktop/shaders/*.glsl text eol=lf
-desktop/shaders/*.vert text eol=lf
-desktop/shaders/*.frag text eol=lf
-desktop/shaders/*.sha256 text eol=lf
-desktop/shaders/*.spv binary
-desktop/shaders/*.dxbc binary

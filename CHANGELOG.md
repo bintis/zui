@@ -7,7 +7,9 @@
 - 新的渲染代码全部在 `desktop/`，默认不编译。默认构建只用 `src/`，机器码与合入前相同。
   保持 64 字节实例、四场景顺序、特性开关和移动端目标。发布版本与 ZUI-KIT 不变。
 - `-Dbackend=vulkan` 选择 `desktop/` 里的新 Vulkan 路径，不是默认路径。
-- Windows 可通过 `-Dbackend=d3d11` 试用 D3D11 和 DXGI。
+- Windows 可通过 `-Dbackend=d3d11` 试用 Direct3D 11，通过 `-Dbackend=d3d12` 试用 Direct3D 12。
+  两者运行 `desktop/` 的同一个 Vulkan 渲染器，由 `src/gpu/direct/` 的共用层回答 Vulkan 调用。
+  `src/` 用 `zui_features.direct` 使用同一层。仓库只有这一份 Direct3D 实现。
   macOS 可通过 `-Dbackend=ca` 试用 Core Animation。仍需逐个平台通过验收。
 - 应用只拥有一个窗口提交方。新后端保留通用接口，底层设备对象与导入错误按目标区分。
   采用原生后端前请先阅读[迁移说明](MIGRATION.md)。
@@ -24,7 +26,8 @@
 ### 平台实现
 
 - Vulkan 路径记录交换图像历史、提交结果、待释放资源和缓存。保留 Linux 导出接口。
-- D3D11 路径包含离线 DXBC、窗口与透明合成、纹理、效果、共享句柄交接和异步读回。
+- Direct3D 11 构建支持键控互斥量的共享句柄交接。Direct3D 构建每次提交都整窗复制。
+- `desktop/` 使用 `src/shaders/` 的着色器，没有自己的副本。
 - Core Animation 路径包含宿主子树、文字表面、分块栅格化、背景效果、IOSurface 输入和读回。
   没有 Mac 实机的模型和编译结果不能作为上屏性能结论。
 

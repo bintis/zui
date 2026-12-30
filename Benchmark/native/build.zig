@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const Build = std.Build;
+const addHeader = @import("zui").addHeader;
 const Features = enum { all, minimal, no_glass, no_wave, no_surfaces, no_external };
+const shaders = [_][]const u8{ "zui.vert", "filter.vert", "zui.frag", "filter.frag", "glass.frag" };
 
 pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});
@@ -27,9 +29,17 @@ pub fn build(b: *Build) void {
     const options = b.addOptions();
     const native = b.option(bool, "native-renderer", "Select the platform renderer") orelse false;
     options.addOption(bool, "native_renderer", native);
+    const twelve = b.option(bool, "d3d12", "Use Direct3D 12 as the native renderer") orelse false;
+    if (twelve and !(native and os == .windows)) @panic("Native Windows renderer required");
+    if (twelve) {
+        const chosen = b.addOptions();
+        chosen.addOption(bool, "logic", false);
+        chosen.addOption([]const u8, "renderer", "d3d12");
+        zui.addOptions("backend_options.zig", chosen);
+    }
     const legacy = b.option(bool, "metal-parent", "Host in CAMetalLayer") orelse false;
     options.addOption(bool, "metal_parent", legacy);
-    const witness = b.option(bool, "read-window", "Check Vulkan or DXGI output") orelse false;
+    const witness = b.option(bool, "read-window", "Check the Vulkan output") orelse false;
     if (witness and native and os == .macos) @panic("Use the macOS host capture check");
     options.addOption(bool, "read_window", witness);
     const trace = b.option(bool, "trace", "Also log frame phases and allocations") orelse false;
@@ -55,26 +65,31 @@ pub fn build(b: *Build) void {
     const precise = b.option(bool, "precise-wake", "Use a high resolution Windows timer");
     if (os != .windows and precise == true) @panic("Windows host required");
     options.addOption(bool, "precise_wake", precise orelse false);
-    const timing = b.option(bool, "present-time", "Measure Wayland or DXGI") orelse false;
-    if (timing and os != .linux and !(native and os == .windows)) {
-        @panic("Wayland or native D3D11 required");
-    }
+    const timing = b.option(bool, "present-time", "Measure Wayland") orelse false;
+    if (timing and os != .linux) @panic("Wayland required");
     options.addOption(bool, "present_time", timing);
     const gpu = b.option(bool, "gpu-samples", "Pair timestamps with their frames") orelse false;
     if (gpu and native and os == .macos) @panic("GPU queries unavailable for CA");
     options.addOption(bool, "gpu_samples", gpu);
     app.addOptions("options", options);
-    if (!native or os == .linux) {
-        const vk = b.addTranslateC(.{
-            .root_source_file = path(b, root, "desktop/gpu/vulkan.h"),
+    if (!native or os != .macos) {
+        const headers = env.get("ZUI_VULKAN_INCLUDE");
+        const types = addHeader(b, .{
+            .file = path(b, root, "desktop/gpu/vulkan.h"),
             .target = target,
             .optimize = mode,
-            .link_libc = true,
+            .include = if (headers) |dir| &.{.{ .cwd_relative = dir }} else &.{},
         });
-        if (env.get("ZUI_VULKAN_INCLUDE")) |inc| vk.addIncludePath(.{ .cwd_relative = inc });
-        const types = vk.createModule();
         zui.addImport("vulkan", types);
         if (witness or gpu) app.addImport("vulkan", types);
+        const layered = native and os == .windows;
+        for (shaders) |shader| {
+            const dithers = layered and std.mem.endsWith(u8, shader, ".frag");
+            const name = b.fmt("{s}{s}.spv", .{ shader, if (dithers) ".world" else "" });
+            const file = path(b, root, b.fmt("src/shaders/{s}", .{name}));
+            zui.addAnonymousImport(name, .{ .root_source_file = file });
+        }
+        if (layered) direct(b, root, zui, target, mode, types);
     } else {
         zui.addOptions("vulkan_backend.zig", b.addOptions());
     }
@@ -136,6 +151,31 @@ fn path(b: *Build, root: []const u8, name: []const u8) Build.LazyPath {
     return .{ .cwd_relative = b.pathJoin(&.{ root, name }) };
 }
 
+fn direct(
+    b: *Build,
+    root: []const u8,
+    zui: *Build.Module,
+    target: Build.ResolvedTarget,
+    mode: std.builtin.OptimizeMode,
+    calls: *Build.Module,
+) void {
+    const headers = addHeader(b, .{
+        .file = path(b, root, "src/gpu/direct/direct.h"),
+        .target = target,
+        .optimize = mode,
+    });
+    zui.addAnonymousImport("zui_direct", .{
+        .root_source_file = path(b, root, "src/gpu/direct/table.zig"),
+        .target = target,
+        .optimize = mode,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "vulkan", .module = calls },
+            .{ .name = "direct", .module = headers },
+        },
+    });
+}
+
 fn wayland(
     b: *Build,
     root: []const u8,
@@ -147,20 +187,18 @@ fn wayland(
 ) void {
     const wp = b.graph.environ_map.get("ZUI_WAYLAND_PROTOCOLS") orelse
         "/usr/share/wayland-protocols";
-    const c = b.addTranslateC(.{
-        .root_source_file = path(b, root, "Benchmark/src/c.h"),
-        .target = target,
-        .optimize = mode,
-        .link_libc = true,
-    });
+    var folders: std.ArrayList(Build.LazyPath) = .empty;
+    const arena = b.graph.arena;
     const includes = b.run(&.{
         "pkg-config",     "--cflags-only-I", "freetype2", "harfbuzz", "fontconfig",
         "wayland-client", "xkbcommon",
     });
     var dirs = std.mem.tokenizeAny(u8, includes, " \n\t");
     while (dirs.next()) |arg| {
-        if (std.mem.startsWith(u8, arg, "-I")) c.addIncludePath(.{ .cwd_relative = arg[2..] });
+        if (!std.mem.startsWith(u8, arg, "-I")) continue;
+        folders.append(arena, .{ .cwd_relative = arg[2..] }) catch @panic("OOM");
     }
+    const shared = folders.items.len;
     const protocols = [_][2][]const u8{
         .{ "stable/xdg-shell/xdg-shell.xml", "xdg-shell" },
         .{ "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml", "xdg-decoration-unstable-v1" },
@@ -169,7 +207,7 @@ fn wayland(
         const hdr = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
         hdr.addFileArg(path(b, wp, item[0]));
         const dest = hdr.addOutputFileArg(b.fmt("{s}-client-protocol.h", .{item[1]}));
-        c.addIncludePath(dest.dirname());
+        folders.append(arena, dest.dirname()) catch @panic("OOM");
         const src = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
         src.addFileArg(path(b, wp, item[0]));
         app.addCSourceFile(.{ .file = src.addOutputFileArg(b.fmt("{s}.c", .{item[1]})) });
@@ -178,24 +216,23 @@ fn wayland(
         const xml = path(b, wp, "stable/presentation-time/presentation-time.xml");
         const hdr = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
         hdr.addFileArg(xml);
-        const defs = b.addTranslateC(.{
-            .root_source_file = hdr.addOutputFileArg("presentation-time-client.h"),
+        const defs = addHeader(b, .{
+            .file = hdr.addOutputFileArg("presentation-time-client.h"),
             .target = target,
             .optimize = mode,
-            .link_libc = true,
+            .include = folders.items[0..shared],
         });
-        var inc = std.mem.tokenizeAny(u8, includes, " \n\t");
-        while (inc.next()) |arg| {
-            if (std.mem.startsWith(u8, arg, "-I")) {
-                defs.addIncludePath(.{ .cwd_relative = arg[2..] });
-            }
-        }
         const src = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
         src.addFileArg(xml);
         app.addCSourceFile(.{ .file = src.addOutputFileArg("presentation-time.c") });
-        app.addImport("timestamp", defs.createModule());
+        app.addImport("timestamp", defs);
     }
-    const api = c.createModule();
+    const api = addHeader(b, .{
+        .file = path(b, root, "Benchmark/src/c.h"),
+        .target = target,
+        .optimize = mode,
+        .include = folders.items,
+    });
     const win = b.createModule(.{
         .root_source_file = path(b, root, "Benchmark/src/window.zig"),
         .target = target,
