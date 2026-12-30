@@ -32,6 +32,8 @@ pub const ExternalHandle = union(enum) {
     },
 };
 
+pub const DxgiKeys = struct { acquire: u64, release: u64 };
+
 pub const ExternalTexture = struct {
     width: u32,
     height: u32,

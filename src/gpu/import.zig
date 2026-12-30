@@ -4,7 +4,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const vk = @import("vulkan");
 const gpu = @import("device.zig");
-const targets = @import("target.zig");
+const memory = @import("memory.zig");
+const subrange = @import("layout.zig").subrange;
 const surface = @import("../surface.zig");
 const system = @import("window_system.zig");
 const features = @import("../features.zig");
@@ -18,6 +19,20 @@ const ImportMemoryWin32 = extern struct {
     handleType: u32,
     handle: ?*anyopaque,
     name: ?*const anyopaque = null,
+};
+
+const no_wait: u32 = 0;
+
+const KeyedMutex = extern struct {
+    sType: u32 = 1000075000,
+    pNext: ?*const anyopaque = null,
+    acquireCount: u32 = 1,
+    pAcquireSyncs: ?*const vk.VkDeviceMemory = null,
+    pAcquireKeys: *const u64,
+    pAcquireTimeouts: *const u32 = &no_wait,
+    releaseCount: u32 = 1,
+    pReleaseSyncs: ?*const vk.VkDeviceMemory = null,
+    pReleaseKeys: *const u64,
 };
 
 const ImportMetalIOSurface = extern struct {
@@ -40,13 +55,17 @@ pub fn vkFormat(fmt: surface.ExternalFormat) vk.VkFormat {
     };
 }
 
-pub fn importImage(device: *gpu.Device, desc: surface.ExternalTexture) !targets.Image {
+pub fn importImage(
+    device: *gpu.Device,
+    desc: surface.ExternalTexture,
+    keys: ?surface.DxgiKeys,
+) !memory.Image {
     if (!features.active.external_import) return error.Unsupported;
     if (desc.width == 0 or desc.height == 0) return error.InvalidDimensions;
     const fmt = vkFormat(desc.format);
     return switch (desc.handle) {
         .dma_buf => |d| importDmaBuf(device, desc.width, desc.height, fmt, d),
-        .dxgi_shared => |w| importWin32(device, desc.width, desc.height, fmt, w),
+        .dxgi_shared => |w| importWin32(device, desc.width, desc.height, fmt, w, keys),
         .metal_iosurface => |m| importMetal(device, desc.width, desc.height, fmt, m),
     };
 }
@@ -57,7 +76,7 @@ fn importDmaBuf(
     height: u32,
     fmt: vk.VkFormat,
     d: @FieldType(surface.ExternalHandle, "dma_buf"),
-) !targets.Image {
+) !memory.Image {
     if (builtin.os.tag != .linux) return error.Unsupported;
     if (d.fd < 0 or !device.import_dmabuf) return error.Unsupported;
     const plane = vk.VkSubresourceLayout{
@@ -90,17 +109,17 @@ fn importDmaBuf(
         .handleType = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
         .fd = dup_fd,
     };
-    const shape: targets.Shape = .{ .width = width, .height = height, .array = true };
-    const tiling = if (use_drm)
+    const shape: memory.Shape = .{ .width = width, .height = height, .array = true };
+    const tiling: vk.VkImageTiling = if (use_drm)
         vk.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
     else
         vk.VK_IMAGE_TILING_LINEAR;
-    const extra: targets.Extra = .{
+    const extra: memory.Extra = .{
         .image = &external,
         .memory = &mem_import,
         .tiling = tiling,
     };
-    const img = try targets.Image.make(device, shape, fmt, sampled_usage, extra);
+    const img = try memory.Image.make(device, shape, fmt, sampled_usage, extra);
     owned = false;
     return img;
 }
@@ -111,7 +130,8 @@ fn importWin32(
     height: u32,
     fmt: vk.VkFormat,
     w: @FieldType(surface.ExternalHandle, "dxgi_shared"),
-) !targets.Image {
+    keys: ?surface.DxgiKeys,
+) !memory.Image {
     if (builtin.os.tag != .windows) return error.Unsupported;
     if (w.handle == 0 or !device.import_win32) return error.Unsupported;
     const handle_type: u32 = if (w.nt_handle)
@@ -122,17 +142,22 @@ fn importWin32(
         .sType = vk.VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
         .handleTypes = handle_type,
     };
+    const keyed: ?KeyedMutex = if (keys) |*pair| .{
+        .pAcquireKeys = &pair.acquire,
+        .pReleaseKeys = &pair.release,
+    } else null;
     const win32_mem = ImportMemoryWin32{
+        .pNext = if (keyed) |*link| link else null,
         .handleType = handle_type,
         .handle = @ptrFromInt(w.handle),
     };
-    const shape: targets.Shape = .{ .width = width, .height = height, .array = true };
-    const extra: targets.Extra = .{
+    const shape: memory.Shape = .{ .width = width, .height = height, .array = true };
+    const extra: memory.Extra = .{
         .image = &external,
         .memory = &win32_mem,
         .tiling = vk.VK_IMAGE_TILING_OPTIMAL,
     };
-    return targets.Image.make(device, shape, fmt, sampled_usage, extra);
+    return memory.Image.make(device, shape, fmt, sampled_usage, extra);
 }
 
 fn importMetal(
@@ -141,26 +166,26 @@ fn importMetal(
     height: u32,
     fmt: vk.VkFormat,
     m: @FieldType(surface.ExternalHandle, "metal_iosurface"),
-) !targets.Image {
+) !memory.Image {
     if (!system.apple) return error.Unsupported;
     if (!device.import_metal) return error.Unsupported;
-    const shape: targets.Shape = .{ .width = width, .height = height, .array = true };
+    const shape: memory.Shape = .{ .width = width, .height = height, .array = true };
     if (m.metal_texture) |tex| {
         const mtl_tex = ImportMetalTexture{ .mtlTexture = tex };
-        const extra: targets.Extra = .{ .image = &mtl_tex };
+        const extra: memory.Extra = .{ .image = &mtl_tex };
         return createWithoutMemory(device, shape, fmt, extra);
     }
     const mtl_io = ImportMetalIOSurface{ .ioSurface = m.iosurface };
-    const extra: targets.Extra = .{ .image = &mtl_io };
+    const extra: memory.Extra = .{ .image = &mtl_io };
     return createWithoutMemory(device, shape, fmt, extra);
 }
 
 fn createWithoutMemory(
     device: *gpu.Device,
-    shape: targets.Shape,
+    shape: memory.Shape,
     fmt: vk.VkFormat,
-    extra: targets.Extra,
-) !targets.Image {
+    extra: memory.Extra,
+) !memory.Image {
     const d = &device.d;
     const info = vk.VkImageCreateInfo{
         .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -176,10 +201,10 @@ fn createWithoutMemory(
         .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    var img = targets.Image{ .width = shape.width, .height = shape.height };
+    var img = memory.Image{ .width = shape.width, .height = shape.height };
     try check(d.vkCreateImage(device.handle, &info, null, &img.handle));
     errdefer d.vkDestroyImage(device.handle, img.handle, null);
-    const range = targets.subrange(0, 1, 0, 1);
+    const range = subrange(0, 1, 0, 1);
     img.view = try img.look(device, vk.VK_IMAGE_VIEW_TYPE_2D_ARRAY, fmt, range);
     return img;
 }

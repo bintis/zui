@@ -441,7 +441,7 @@ test "the second blur pass preserves sheet content only for small isolated group
     defer c.close();
     try t.expectEqual(null, try c.tapped());
     const s = c.scene(0);
-    const packs = @import("../layers.zig").packs;
+    const packs = @import("zui_core").layers.packs;
     const rect = zui.Rect{ .x = 8, .y = 8, .w = 64, .h = 48 };
     const clip = zui.Clip{ .rect = rect };
     for ([_]bool{ false, true }, 0..) |nested, i| {

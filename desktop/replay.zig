@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const model = @import("scene.zig");
-const Textures = @import("textures.zig").Textures;
+const Textures = @import("zui_core").textures.Textures;
 const Scene = model.Scene;
 const Allocator = std.mem.Allocator;
 

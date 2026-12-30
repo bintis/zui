@@ -11,8 +11,8 @@ const all = pixels.all;
 const real = pixels.real;
 const raster = @import("raster.zig");
 const Pass = raster.Pass;
-const shapes = @import("../layers.zig");
-const glass = @import("../../glass.zig");
+const shapes = @import("zui_core").layers;
+const glass = @import("zui_core").glass;
 const Allocator = std.mem.Allocator;
 
 pub const Scratch = struct {
@@ -58,8 +58,8 @@ pub const Layer = struct {
     down: u32 = 1,
     sheet_blend: bool = false,
 
-    pub const span = shapes.span;
-    pub const limit = shapes.limit;
+    pub const span = shapes.spanOf;
+    pub const limit = shapes.limitOf;
 
     pub fn levels(l: *Layer, s: *Scratch, c: anytype) !void {
         var previous = l.image;

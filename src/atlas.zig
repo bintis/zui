@@ -70,8 +70,7 @@ pub const Atlas = struct {
     }
 
     pub fn unseat(a: *Atlas, at: u3, t: *targets.Target) void {
-        const first = @as(usize, at) * tex.canvas_scenes;
-        for (a.textures.builds[first..][0..tex.canvas_scenes]) |*build| build.* += 1;
+        a.textures.unseat(at);
         a.seats &= ~(@as(u8, 1) << at);
         a.seated[at] = null;
         for (a.parked.items) |*p| p.marks[at] = null;
@@ -110,7 +109,7 @@ pub const Atlas = struct {
     }
 
     pub fn importExternal(a: *Atlas, key: []const u8, desc: surface.ExternalTexture) !void {
-        var img = try importer.importImage(a.device, desc);
+        var img = try importer.importImage(a.device, desc, null);
         errdefer img.destroy(a.device);
         const idx = try a.textures.attachExternal(key, desc.width, desc.height) orelse
             return error.Unavailable;
@@ -244,7 +243,7 @@ pub const Atlas = struct {
             .levels = k.levels,
             .array = true,
         };
-        a.arrays[index] = try Image.create(a.device, shape, k.format, usage);
+        a.arrays[index] = try Image.create(a.device, shape, targets.formatOf(k.format), usage);
         a.held[index] = class;
     }
 

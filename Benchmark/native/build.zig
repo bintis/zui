@@ -3,8 +3,8 @@
 const std = @import("std");
 const Build = std.Build;
 const addHeader = @import("zui").addHeader;
+const desktop = @import("zui").desktop;
 const Features = enum { all, minimal, no_glass, no_wave, no_surfaces, no_external };
-const shaders = [_][]const u8{ "zui.vert", "filter.vert", "zui.frag", "filter.frag", "glass.frag" };
 
 pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});
@@ -26,6 +26,7 @@ pub fn build(b: *Build) void {
         .link_libc = true,
     });
     app.addImport("zui", zui);
+    const core = desktop.addCore(b, zui, path(b, root, "src/core.zig"), target, mode);
     const options = b.addOptions();
     const native = b.option(bool, "native-renderer", "Select the platform renderer") orelse false;
     options.addOption(bool, "native_renderer", native);
@@ -74,24 +75,20 @@ pub fn build(b: *Build) void {
     app.addOptions("options", options);
     if (!native or os != .macos) {
         const headers = env.get("ZUI_VULKAN_INCLUDE");
+        const layered = native and os == .windows;
+        const kind = if (twelve) "d3d12" else if (layered) "d3d11" else "vulkan";
         const types = addHeader(b, .{
-            .file = path(b, root, "desktop/gpu/vulkan.h"),
+            .file = path(b, root, b.fmt("desktop/gpu/{s}.h", .{kind})),
             .target = target,
             .optimize = mode,
             .include = if (headers) |dir| &.{.{ .cwd_relative = dir }} else &.{},
         });
-        zui.addImport("vulkan", types);
+        for ([_]*Build.Module{ zui, core }) |module| module.addImport("vulkan", types);
         if (witness or gpu) app.addImport("vulkan", types);
-        const layered = native and os == .windows;
-        for (shaders) |shader| {
-            const dithers = layered and std.mem.endsWith(u8, shader, ".frag");
-            const name = b.fmt("{s}{s}.spv", .{ shader, if (dithers) ".world" else "" });
-            const file = path(b, root, b.fmt("src/shaders/{s}", .{name}));
-            zui.addAnonymousImport(name, .{ .root_source_file = file });
-        }
-        if (layered) direct(b, root, zui, target, mode, types);
+        const header = path(b, root, "src/gpu/direct/direct.h");
+        if (layered) desktop.addDirect(b, core, header, target, mode);
     } else {
-        zui.addOptions("vulkan_backend.zig", b.addOptions());
+        desktop.omitVulkan(b, zui, core);
     }
     if (os == .windows) app.linkSystemLibrary("d3d11", .{});
     if (os == .linux) {
@@ -149,31 +146,6 @@ pub fn build(b: *Build) void {
 
 fn path(b: *Build, root: []const u8, name: []const u8) Build.LazyPath {
     return .{ .cwd_relative = b.pathJoin(&.{ root, name }) };
-}
-
-fn direct(
-    b: *Build,
-    root: []const u8,
-    zui: *Build.Module,
-    target: Build.ResolvedTarget,
-    mode: std.builtin.OptimizeMode,
-    calls: *Build.Module,
-) void {
-    const headers = addHeader(b, .{
-        .file = path(b, root, "src/gpu/direct/direct.h"),
-        .target = target,
-        .optimize = mode,
-    });
-    zui.addAnonymousImport("zui_direct", .{
-        .root_source_file = path(b, root, "src/gpu/direct/table.zig"),
-        .target = target,
-        .optimize = mode,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "vulkan", .module = calls },
-            .{ .name = "direct", .module = headers },
-        },
-    });
 }
 
 fn wayland(

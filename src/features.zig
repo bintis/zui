@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 const root = @import("root");
 
+pub const desktop = @hasDecl(@import("vulkan"), "ZUI_DESKTOP");
+
 pub const Features = struct {
     glass: bool = true,
     surfaces: bool = true,

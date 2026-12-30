@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const zui = @import("../root.zig");
-const tex = @import("../textures.zig");
+const tex = @import("zui_core").textures;
 const Allocator = std.mem.Allocator;
-const features = @import("../features.zig");
+const features = @import("zui_core").features;
 
 pub fn publicError(err: anyerror) zui.Error {
     return if (err == error.OutOfMemory) error.OutOfMemory else error.Unavailable;

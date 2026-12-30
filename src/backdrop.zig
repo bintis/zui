@@ -7,7 +7,9 @@ const canvas = @import("canvas.zig");
 const glass = @import("glass.zig");
 const model = @import("scene.zig");
 const sheets = @import("sheets.zig");
+const shapes = @import("layers.zig");
 const tex = @import("textures.zig");
+const uploads = @import("uploads.zig");
 const targets = @import("gpu/target.zig");
 const pipes = @import("gpu/pipelines.zig");
 const Canvas = canvas.Canvas;
@@ -64,7 +66,7 @@ fn seat(c: *const Canvas, rect: zui.Rect, pad: i32, size: [2]u32) zui.Region {
 fn grow(c: *Canvas, layer: *Layer, need: [2]u32) !void {
     const image = &layer.image;
     if (image.width >= need[0] and image.height >= need[1]) return;
-    try c.stock(layer, .{
+    try shapes.stock(c, layer, .{
         .width = std.mem.alignForward(u32, @max(need[0], image.width), side_step),
         .height = std.mem.alignForward(u32, @max(need[1], image.height), side_step),
     });
@@ -140,7 +142,7 @@ pub fn lift(c: *Canvas, shown: *zui.Frame) !void {
         const reach = n.backdrop_blur * c.size.scale;
         const size = [2]u32{ t.canvas.width, t.canvas.height };
         const pad: i32 = @intFromFloat(@ceil(reach));
-        const box = seat(c, c.edge(s.clipped(node)).rect, pad, size);
+        const box = seat(c, shapes.edge(c, s.clipped(node)).rect, pad, size);
         if (box.area() == 0) continue;
         const high = std.mem.alignForward(u32, @intCast(box.h), 4);
         const long = std.mem.alignForward(u32, @intCast(box.w), 4);
@@ -148,7 +150,7 @@ pub fn lift(c: *Canvas, shown: *zui.Frame) !void {
         const full = tall[1] + high > limit or wide[0] + long / down + gap > limit;
         const mark = c.steps.items.len;
         const sides = @Vector(4, i32){ box.x, box.y, box.w, box.h };
-        const rect = c.logical(@floatFromInt(sides));
+        const rect = shapes.logical(c, @floatFromInt(sides));
         const prior = if (full) null else try before(c, scene, node, rect);
         if (prior == null) {
             c.steps.shrinkRetainingCapacity(mark);
@@ -221,7 +223,7 @@ fn overlay(c: *Canvas, panes: []const Pane, size: [2]u32, shown: *zui.Frame) !vo
 fn play(c: *Canvas, pass: canvas.Pass, steps: []const model.Step, shown: *zui.Frame) !void {
     try c.program(pass);
     const d = &c.target.device.d;
-    const base = c.stores[@backingInt(canvas.Record.instances)].base[pass.scene];
+    const base = c.stores[@backingInt(uploads.Record.instances)].base[pass.scene];
     const layout = c.pipelines.program_layout;
     const offset = @offsetOf(pipes.Push, "instance_base");
     for (steps) |step| {
@@ -274,7 +276,7 @@ fn soften(c: *Canvas, panes: []Pane, size: [2]u32) !void {
 pub fn draw(c: *Canvas, pass: canvas.Pass, s: *const model.Scene, at: u16) !bool {
     const pane = c.panes.find(pass.scene, at) orelse return false;
     const n = s.now.nodes.items[at];
-    const clip = c.edge(s.clipped(at));
+    const clip = shapes.edge(c, s.clipped(at));
     const tone = [2]f32{ n.tone[0] * n.hue[0], n.tone[1] * n.hue[1] };
     const alpha = n.alpha * n.shade;
     try c.composite(pass, pane.layer, n.backdrop_blur, null, tone, alpha, clip);

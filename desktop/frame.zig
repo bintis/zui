@@ -3,8 +3,8 @@
 const std = @import("std");
 const model = @import("scene.zig");
 const Scene = model.Scene;
-const layers = @import("backends/layers.zig");
-const surf = @import("surface.zig");
+const layers = @import("zui_core").layers;
+const surf = @import("zui_core").surface;
 const coverage_mod = @import("damage.zig");
 const Allocator = std.mem.Allocator;
 const zui = @import("root.zig");
@@ -214,15 +214,11 @@ pub fn Access(comptime Canvas: type) type {
         }
 
         pub fn edge(c: *const Canvas, k: ?zui.Clip) zui.Clip {
-            const s = c.size.scale;
-            const w: f32 = @floatFromInt(c.target.width);
-            const h: f32 = @floatFromInt(c.target.height);
-            return k orelse .{ .rect = .{ .w = w / s, .h = h / s } };
+            return layers.edge(c, k);
         }
 
         pub fn logical(c: *const Canvas, sides: @Vector(4, f32)) zui.Rect {
-            const at = sides / @as(@Vector(4, f32), @splat(c.size.scale));
-            return .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
+            return layers.logical(c, sides);
         }
 
         pub fn hit(c: *const Canvas, point: [2]f32) ?zui.Hit {
@@ -266,7 +262,7 @@ pub fn Access(comptime Canvas: type) type {
             c: *Canvas,
             key: []const u8,
             desc: surf.ExternalTexture,
-            keys: surf.DxgiKeys,
+            keys: zui.DxgiKeys,
         ) !void {
             return c.atlas.importKeyed(key, desc, keys);
         }

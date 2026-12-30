@@ -10,7 +10,7 @@
 
 A Blazing Fast, ultra-low-memory UI framework written in Zig, purpose-built for 240Hz apps.
 
-**Version `0.1.6` · pinned Zig `0.18.0-dev.2051+779ca78e4`**
+**Version `0.1.7` · pinned Zig `0.18.0-dev.2051+779ca78e4`**
 
 </div>
 
@@ -66,7 +66,7 @@ Across full-tree `app/3000` (all 3,000 real order rows and 3,000 wrapped message
 | Scroll CPU (144Hz full FPS, 0 drops) | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 2 drops) |
 | Min binary size | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
-**240 Hz gate, measured with `v0.1.5`** (the default benchmark program of `v0.1.6` is byte-identical): the slowest core interaction is `page-messages` with a median of **3.42 ms** (4 rounds, `app/3000`). The `list/1M` sort has a median of **3.31 ms** (5 rounds). Idle memory is **41.9 MB**. `main` before `v0.1.5` in the same rounds: 3.56 ms, 3.44 ms and 43.9 MB.
+**240 Hz gate, measured with `v0.1.7`** (median of the rounds whose inputs were sent on time): the slowest core interaction is `page-messages` with **2.98 ms** (6 rounds, `app/3000`). The `list/1M` sort takes **2.35 ms** (5 rounds). Idle memory is **42.0 MB**. `v0.1.6` in the same series: 2.87 ms, 2.56 ms and 42.0 MB.
 
 **Data Sources & Methodology**:
 - **Benchmark suite & harness**: Measured using [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) (fork of [`zortax/gui-bench`](https://github.com/zortax/gui-bench)) under its headless Wayland compositor (`fakeland`, `1280×800`). Interaction latency follows `gui-bench`'s standard `input_to_commit_p50 + commit_to_ready_p50` metric (median input-to-GPU-frame-ready time excluding VBlank wait). The complete `zui` benchmark app lives in [`./Benchmark`](./Benchmark).
@@ -78,7 +78,7 @@ Across full-tree `app/3000` (all 3,000 real order rows and 3,000 wrapped message
 Download the source archive (`.tar.gz` / `.zip`) from [GitHub Releases](https://github.com/bintis/zui/releases/latest), or fetch a release directly with `zig fetch`:
 
 ```sh
-zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.6/zui-0.1.6.tar.gz
+zig fetch --save https://github.com/bintis/zui/releases/download/v0.1.7/zui-0.1.7.tar.gz
 ```
 
 Requirements:

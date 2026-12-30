@@ -3,7 +3,7 @@
 const std = @import("std");
 const vk = @import("vulkan");
 const targets = @import("../../gpu/target.zig");
-const Device = @import("../../gpu/device.zig").Device;
+const Device = @import("zui_core").device.Device;
 const expect = std.testing.expect;
 const equal = std.testing.expectEqual;
 

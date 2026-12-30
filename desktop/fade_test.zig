@@ -4,7 +4,7 @@ const std = @import("std");
 const zui = @import("root.zig");
 const model = @import("scene.zig");
 const canvas = @import("canvas.zig");
-const tex = @import("textures.zig");
+const tex = @import("zui_core").textures;
 const targets = @import("gpu/target.zig");
 const bench = @import("canvas_test.zig");
 

@@ -3,7 +3,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const vk = @import("vulkan");
-const Device = @import("device.zig").Device;
 
 pub const limit = 1 << 20;
 const header_size = 32;
@@ -29,7 +28,7 @@ pub fn accepts(bytes: []const u8, key: Key) bool {
     return std.mem.eql(u8, bytes[16..32], &key.uuid);
 }
 
-pub fn create(device: *const Device, saved: *usize) vk.VkPipelineCache {
+pub fn create(device: anytype, saved: *usize) vk.VkPipelineCache {
     var buffer: [path_max]u8 = undefined;
     const mapped = map(path(&buffer, ""));
     defer {
@@ -49,7 +48,7 @@ pub fn create(device: *const Device, saved: *usize) vk.VkPipelineCache {
     return cache;
 }
 
-pub fn take(device: *const Device, cache: vk.VkPipelineCache, saved: *usize) ?[]u8 {
+pub fn take(device: anytype, cache: vk.VkPipelineCache, saved: *usize) ?[]u8 {
     if (cache == null or builtin.os.tag != .linux or directory.len == 0) return null;
     const get = device.d.vkGetPipelineCacheData;
     var size: usize = 0;

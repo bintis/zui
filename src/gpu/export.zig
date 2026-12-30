@@ -4,7 +4,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const vk = @import("vulkan");
 const gpu = @import("device.zig");
-const targets = @import("target.zig");
+const stored = @import("memory.zig");
+const desktop = @import("../features.zig").desktop;
 const check = gpu.check;
 
 pub const fourcc: u32 =
@@ -17,7 +18,7 @@ const dma_buf = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 const Known = vk.VkDrmFormatModifierPropertiesEXT;
 
 pub const Buffer = struct {
-    image: targets.Image = .{},
+    image: stored.Image = .{},
     fd: i32 = -1,
     stride: u32 = 0,
     offset: u32 = 0,
@@ -55,8 +56,8 @@ pub const Buffer = struct {
             .sType = vk.VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
             .handleTypes = dma_buf,
         };
-        const shape: targets.Shape = .{ .width = width, .height = height };
-        const extra: targets.Extra = .{ .image = &external, .memory = &memory, .tiling = drm };
+        const shape: stored.Shape = .{ .width = width, .height = height };
+        const extra: stored.Extra = .{ .image = &external, .memory = &memory, .tiling = drm };
         var b: Buffer = .{ .image = try .make(device, shape, gpu.color_format, usage, extra) };
         errdefer b.destroy(device);
         const handle = device.handle;
@@ -102,15 +103,17 @@ pub fn choose(offered: []const u64, known: []const Known, out: []u64) []u64 {
     return out[0..count];
 }
 
-pub fn fence(device: *gpu.Device, semaphore: vk.VkSemaphore) i32 {
-    const calls = device.exporting orelse return -1;
+pub fn fence(device: *gpu.Device, semaphore: vk.VkSemaphore) !i32 {
+    const calls = device.exporting orelse return error.Unavailable;
     const info = vk.VkSemaphoreGetFdInfoKHR{
         .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
         .semaphore = semaphore,
         .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
     };
     var fd: c_int = -1;
-    return if (calls.vkGetSemaphoreFdKHR(device.handle, &info, &fd) == vk.VK_SUCCESS) fd else -1;
+    const result = calls.vkGetSemaphoreFdKHR(device.handle, &info, &fd);
+    if (comptime desktop) try gpu.checked("vkGetSemaphoreFdKHR", result);
+    return if (result == vk.VK_SUCCESS) fd else error.VulkanFailed;
 }
 
 pub fn shut(fd: i32) void {
