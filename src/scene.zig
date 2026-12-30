@@ -3,7 +3,8 @@
 const std = @import("std");
 const zui = @import("root.zig");
 const motion = @import("motion.zig");
-const Coverage = @import("damage.zig").View;
+const damage_mod = @import("damage.zig");
+const Coverage = damage_mod.View;
 const tex = @import("textures.zig");
 const glass_mod = @import("glass.zig");
 const diff = @import("scene_diff.zig");
@@ -16,7 +17,7 @@ const Tag = zui.Tag;
 pub const none: u16 = 0xffff;
 const varied: u16 = none - 1;
 pub const identity = [6]f32{ 1, 0, 0, 1, 0, 0 };
-const marks = 8;
+const marks = damage_mod.marks;
 
 pub const Kind = enum(u8) { box, shadow, mask, picture };
 pub const flag_gradient: u8 = 1;
@@ -912,14 +913,7 @@ pub const Scene = struct {
         const list = s.damage.items;
         const given = if (s.home) |c| c.count.* > 0 else false;
         if (list.len <= @as(usize, if (given) 3 * marks else marks)) return;
-        var pair = [2]usize{ 0, 1 };
-        var least = std.math.inf(f32);
-        for (list, 0..) |a, i| for (list[i + 1 ..], i + 1..) |b, j| {
-            const added = a.join(b).area() - a.area() - b.area();
-            if (added >= least) continue;
-            least = added;
-            pair = .{ i, j };
-        };
+        const pair = damage_mod.closest(list);
         list[pair[0]] = list[pair[0]].join(list[pair[1]]);
         _ = s.damage.swapRemove(pair[1]);
     }
@@ -1714,6 +1708,7 @@ pub fn widen(r: Rect, by: f32) Rect {
 
 pub fn alike(was: *const Build, is: *const Build, a: Entry, b: Entry) bool {
     if (a.hash != b.hash or !std.meta.eql(a.bounds, b.bounds)) return false;
+    if (a.group == none and b.group == none) return true;
     const n = was.node(a.group);
     const m = is.node(b.group);
     if (n.shade != m.shade or !std.meta.eql(n.hue, m.hue)) return false;

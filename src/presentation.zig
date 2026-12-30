@@ -50,6 +50,10 @@ pub const Batch = struct {
 
     pub fn append(self: *Batch, rects: []const zui.Box) void {
         if (self.whole) return;
+        if (rects.len == self.damaged and rects.len > 1) {
+            const seen = std.mem.sliceAsBytes(self.boxes());
+            if (std.mem.eql(u8, seen, std.mem.sliceAsBytes(rects))) return;
+        }
         const screen = zui.Region{ .w = @intCast(self.width), .h = @intCast(self.height) };
         for (rects) |r| {
             const box = screen.overlap(areas.boxOf(r));
@@ -136,3 +140,18 @@ pub const History = struct {
         self.pending.clear();
     }
 };
+
+test "repeated repairs stay unchanged and a moved rectangle remains visible" {
+    var batch = Batch{ .width = 120, .height = 60 };
+    var rects = [_]zui.Box{
+        .{ .x = 4, .y = 10, .w = 20, .h = 14 },
+        .{ .x = 42, .y = 6, .w = 18, .h = 25 },
+    };
+    batch.append(&rects);
+    batch.append(&rects);
+    try std.testing.expectEqualSlices(zui.Box, &rects, batch.boxes());
+    rects[1].x = 88;
+    batch.append(&rects);
+    try std.testing.expectEqual(3, batch.damaged);
+    try std.testing.expect(areas.covered(areas.boxOf(rects[1]), batch.boxes()));
+}
