@@ -1,6 +1,6 @@
 # Desktop renderer checks
 
-Build from this directory with Zig 0.17.1. Set `ZUI_ROOT` to a separate source tree to exercise a
+Build from this directory with the pinned Zig version in `.zigversion`. Set `ZUI_ROOT` to a separate source tree to exercise a
 specific revision. Otherwise the host uses the repository containing this directory. Use the same
 compiler, options, workload, display, driver and build of the host on both sides of a comparison.
 
@@ -60,7 +60,7 @@ renderer of `desktop/` on the layer in `src/gpu/direct/`. `src/` reaches the sam
 For a Windows rotation check, set `-Dwindow-images=2` or `-Dwindow-images=8` and add
 `-Dwindow-fifo=true` for FIFO or `-Dtransparent=true` for a composition window. The defaults
 are three requested buffers, mailbox and a regular HWND. Read the observed buffer count in the
-`.window` rows. Direct3D builds copy the whole window on each submission.
+`.window` rows. Direct3D 11 reports one image more than the window has.
 
 For Windows `stages`, the test host paints the parent white under the entire child. The child
 has no background brush. Check its system-composited RGB against the readback over white,

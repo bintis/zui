@@ -96,8 +96,8 @@ Direct3D 11 和 Direct3D 12 只有一份实现，在 `src/gpu/direct/`。它用 
 两处使用同一组着色器，文件在 `src/shaders/`。
 
 这两个构建不打开 `vulkan-1.dll`。编译时仍需要 Vulkan 头文件。
-窗口缓冲在提交后不保证保留内容，所以每次提交都整窗复制，`capabilities().partial_copy` 为 false。
-场景的重绘仍只覆盖变化区。
+交换链使用顺序翻转，窗口缓冲在提交后保留内容。所以提交只复制变化区和缓冲的欠补区，
+`capabilities().partial_copy` 为 true。这条路径还没有在 Windows 实机上运行过。
 
 ## 比较和回退
 
