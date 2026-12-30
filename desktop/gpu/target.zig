@@ -10,6 +10,7 @@ const core = @import("zui_core");
 const layouts = core.layout;
 const memory = core.memory;
 const areas = core.damage;
+pub const part_limit = core.layers.part_limit;
 const gpu = core.device;
 const system = core.window_system;
 const exporting = core.exporting;
@@ -17,9 +18,11 @@ const Device = gpu.Device;
 const check = gpu.check;
 const checked = gpu.checked;
 const allocator = std.heap.c_allocator;
+pub const formatOf = memory.formatOf;
 pub const Shape = memory.Shape;
 pub const Image = memory.Image;
 pub const Buffer = memory.Buffer;
+pub const Span = memory.Span;
 pub const clock = memory.clock;
 pub const read_layout = layouts.read_layout;
 pub const write_layout = layouts.write_layout;
@@ -30,10 +33,9 @@ pub const boxOf = areas.boxOf;
 const Laps = core.Laps;
 const late_us = memory.late_us;
 
-pub const staging_keep = 64 << 10;
+pub const staging_keep = memory.staging_keep;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
-pub const part_limit = @import("../backends/layers.zig").part_limit;
 const behind_us = 2000;
 const presentation = @import("../presentation.zig");
 pub const preserve = system.wayland or builtin.os.tag == .windows;
@@ -42,20 +44,6 @@ const forever = std.math.maxInt(u64);
 const attachment = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 const semaphore_info = vk.VkSemaphoreCreateInfo{
     .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-};
-
-pub fn formatOf(kind: @import("../textures.zig").Storage) vk.VkFormat {
-    return switch (kind) {
-        .r8 => vk.VK_FORMAT_R8_UNORM,
-        .rgba8 => vk.VK_FORMAT_R8G8B8A8_UNORM,
-        .bc7 => vk.VK_FORMAT_BC7_UNORM_BLOCK,
-    };
-}
-
-pub const Span = struct {
-    buffer: vk.VkBuffer,
-    offset: usize,
-    bytes: [*]u8,
 };
 
 pub const Retired = union(enum) {

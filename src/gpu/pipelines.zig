@@ -11,7 +11,7 @@ const Device = gpu.Device;
 const check = gpu.check;
 const allocator = std.heap.c_allocator;
 const log = std.log.scoped(.zui);
-const dithered = features.dithered or system.direct;
+pub const dithered = features.dithered or system.direct;
 const fragment_file = if (dithered) ".frag.world.spv" else ".frag.spv";
 
 pub const stores = 5;
@@ -75,7 +75,7 @@ pub const Pipelines = struct {
     glass_pipelines: [2]vk.VkPipeline = .{ null, null },
     sampler: vk.VkSampler = null,
     pool: vk.VkDescriptorPool = null,
-    ready: if (system.desktop) [3]Returned else void = if (system.desktop) @splat(.{}) else {},
+    ready: if (features.desktop) [3]Returned else void = if (features.desktop) @splat(.{}) else {},
     cache: vk.VkPipelineCache = null,
     cache_saved: usize = 0,
     cache_grew: bool = false,
@@ -373,7 +373,7 @@ pub const Pipelines = struct {
     }
 
     pub fn allocate(self: *Pipelines, kind: Kind) !Set {
-        if (comptime system.desktop) {
+        if (comptime features.desktop) {
             if (self.ready[@backingInt(kind)].take()) |set| return set;
         }
         const set_layout = switch (kind) {
@@ -393,7 +393,7 @@ pub const Pipelines = struct {
         const result = call(handle, &info, &set);
         const full = result == vk.VK_ERROR_OUT_OF_POOL_MEMORY or
             result == vk.VK_ERROR_FRAGMENTED_POOL;
-        const again = system.desktop and full and try self.flush();
+        const again = features.desktop and full and try self.flush();
         try check(if (again) call(handle, &info, &set) else result);
         return set;
     }
@@ -525,7 +525,7 @@ pub const Pipelines = struct {
 };
 
 test "recycle retired descriptors by layout before giving idle capacity to another layout" {
-    if (comptime !system.desktop) return error.SkipZigTest;
+    if (comptime !features.desktop) return error.SkipZigTest;
     const Driver = struct {
         var made: usize = 0;
         var freed: u32 = 0;

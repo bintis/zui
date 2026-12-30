@@ -9,7 +9,7 @@ const system = @import("window_system.zig");
 const Pipelines = @import("pipelines.zig").Pipelines;
 const pipeline_cache = @import("pipeline_cache.zig");
 const clock = @import("memory.zig").clock;
-const desktop = system.desktop;
+const desktop = @import("../features.zig").desktop;
 
 pub const color_format: vk.VkFormat =
     if (system.android) vk.VK_FORMAT_R8G8B8A8_UNORM else vk.VK_FORMAT_B8G8R8A8_UNORM;

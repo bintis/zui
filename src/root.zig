@@ -264,6 +264,7 @@ else
 pub const pipeline_cache = @import("gpu/pipeline_cache.zig");
 
 test {
+    if (comptime features.desktop) return;
     _ = @import("motion.zig");
     _ = @import("path.zig");
     _ = @import("glass.zig");
@@ -274,7 +275,7 @@ test {
     _ = @import("scene.zig");
     _ = @import("ring.zig");
     _ = @import("canvas.zig");
-    _ = @import("sheets.zig");
+    _ = @import("sheets_test.zig");
     _ = @import("canvas_test.zig");
     _ = @import("fade_test.zig");
     _ = @import("atlas.zig");

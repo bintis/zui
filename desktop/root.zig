@@ -51,7 +51,7 @@ pub const Error = base.Error;
 pub const DxgiKeys = core.surface.DxgiKeys;
 
 pub const surface = core.surface;
-pub const glass_mod = @import("glass.zig");
+pub const glass_mod = @import("zui_core").glass;
 pub const Glass = glass_mod.Glass;
 pub const GlassStyle = glass_mod.GlassStyle;
 pub const GlassPane = glass_mod.GlassPane;
@@ -104,7 +104,6 @@ test {
     _ = @import("backends/ca/raster.zig");
     _ = @import("backends/ca/optics.zig");
     _ = @import("backends/ca/test.zig");
-    _ = @import("glass.zig");
     _ = @import("scene.zig");
     _ = @import("scene_test.zig");
     _ = @import("frame_view.zig");
@@ -113,7 +112,5 @@ test {
     _ = @import("backdrop.zig");
     _ = resources;
     _ = frame;
-    _ = @import("textures.zig");
-    _ = @import("textures_test.zig");
     if (!backend.logic) _ = backend.renderer;
 }

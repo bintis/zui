@@ -8,7 +8,7 @@ pub const pipeline_cache = @import("zui_core").pipeline_cache;
 test {
     _ = @import("present_test.zig");
     _ = @import("../../canvas.zig");
-    _ = @import("../../sheets.zig");
+    _ = @import("../../sheets_test.zig");
     _ = @import("../../canvas_test.zig");
     _ = @import("../../fade_test.zig");
     _ = @import("../../atlas.zig");

@@ -5,6 +5,7 @@ const zui = @import("../../root.zig");
 const canvas = @import("../../canvas.zig");
 const targets = @import("../../gpu/target.zig");
 const gpu = @import("zui_core").device;
+const uploads = @import("zui_core").uploads;
 const Canvas = canvas.Canvas;
 const Image = targets.Image;
 
@@ -42,7 +43,9 @@ pub fn update(c: *Canvas, shown: *zui.Frame) !void {
     const scene = bands.active.?;
     const s = &c.scenes[scene];
     const scale = c.size.scale;
-    for (plan.parts()) |edit| try c.ship(scene, &.{logical(edit, scale)}, 0);
+    for (plan.parts()) |edit| {
+        try uploads.ship(c, scene, &.{logical(edit, scale)}, 0);
+    }
     for (plan.parts()) |edit| {
         const split = plan.map(edit);
         for (split.parts()) |piece| {

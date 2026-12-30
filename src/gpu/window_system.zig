@@ -6,11 +6,11 @@ const vk = @import("vulkan");
 const gpu = @import("device.zig");
 const Pfn = gpu.Pfn;
 const driver = @import("driver.zig");
-const Graphics = @import("../root.zig").Graphics;
+const zui = @import("../root.zig");
+const Graphics = zui.Graphics;
 
 const windows = builtin.os.tag == .windows;
 const switches = @import("../features.zig").active;
-pub const desktop = @hasDecl(vk, "ZUI_DESKTOP");
 const only: ?Graphics = if (@hasDecl(vk, "ZUI_D3D12"))
     .d3d12
 else if (@hasDecl(vk, "ZUI_D3D11"))
@@ -49,6 +49,11 @@ pub const instance_flags: vk.VkInstanceCreateFlags =
 pub const choose = driver.choose;
 pub const Library = if (windows) @import("direct/library.zig").Library else std.DynLib;
 pub const forget = driver.forget;
+
+pub fn screen(phone: bool) zui.Options {
+    if (phone) return .{ .images = 3, .spare = true };
+    return .{ .present = .mailbox, .spare = true };
+}
 
 pub const Kind = if (switches.direct) Graphics else void;
 pub const Loader = if (direct) union(enum) {
@@ -162,4 +167,11 @@ pub fn createSurface(
     else
         .{ .sType = info_type, .display = connection, .surface = window };
     return @field(calls, names[names.len - 1])(instance, &info, null, surface);
+}
+
+test "a phone screen asks for 3 FIFO images and a desktop screen keeps mailbox" {
+    const phone: zui.Options = .{ .present = .fifo, .images = 3, .spare = true };
+    try std.testing.expectEqual(phone, screen(true));
+    const desktop: zui.Options = .{ .present = .mailbox, .images = 0, .spare = true };
+    try std.testing.expectEqual(desktop, screen(false));
 }

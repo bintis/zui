@@ -3,9 +3,15 @@
 pub const zui = @import("root.zig");
 pub const features = @import("features.zig");
 pub const motion = @import("motion.zig");
+pub const records = @import("records.zig");
 pub const path = @import("path.zig");
 pub const surface = @import("surface.zig");
 pub const glass = @import("glass.zig");
+pub const textures = @import("textures.zig");
+pub const uploads = @import("uploads.zig");
+pub const layers = @import("layers.zig");
+pub const sheets = @import("sheets.zig");
+pub const glass_draw = @import("glass_draw.zig");
 pub const damage = @import("gpu/damage.zig");
 pub const device = @import("gpu/device.zig");
 pub const pipeline_cache = @import("gpu/pipeline_cache.zig");
@@ -21,7 +27,11 @@ test {
     _ = glass;
     _ = motion;
     _ = path;
+    _ = textures;
+    _ = @import("textures_test.zig");
+    _ = uploads;
     _ = device;
+    _ = window_system;
     _ = pipelines;
     _ = importing;
     _ = exporting;

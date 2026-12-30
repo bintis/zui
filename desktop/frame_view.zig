@@ -30,7 +30,7 @@ pub const View = struct {
 
     pub fn borrow(s: *const model.Scene) View {
         return .{
-            .index = s.index % @import("textures.zig").canvas_scenes,
+            .index = s.index % @import("zui_core").textures.canvas_scenes,
             .nodes = s.now.nodes.items,
             .items = s.now.items.items,
             .item_tags = s.now.items.tags(),
@@ -176,7 +176,7 @@ test "a borrowed frame keeps 64-byte slots and exact item identities" {
 
 test "logical hit follows a moving rounded clip and scene stacking" {
     const t = std.testing;
-    var textures = try @import("textures.zig").Textures.init(t.allocator);
+    var textures = try @import("zui_core").textures.Textures.init(t.allocator);
     defer textures.deinit();
     var scenes: [4]model.Scene = undefined;
     for (&scenes, 0..) |*s, i| s.* = .init(t.allocator, &textures, @intCast(12 + i));

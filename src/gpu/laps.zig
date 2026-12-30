@@ -7,7 +7,9 @@ const linux = std.os.linux;
 const log = std.log.scoped(.zui);
 
 pub const Laps = struct {
-    pub const Phase = enum { upload, commands, acquire, draw, made, layers, submit, present, after };
+    pub const Phase = enum {
+        upload, commands, acquire, draw, made, layers, submit, present, after,
+    };
     const phases = std.enums.values(Phase).len;
 
     from: [4]u64 = @splat(0),

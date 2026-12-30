@@ -88,7 +88,7 @@ pub fn build(b: *Build) void {
         const header = path(b, root, "src/gpu/direct/direct.h");
         if (layered) desktop.addDirect(b, core, header, target, mode);
     } else {
-        zui.addOptions("vulkan_backend.zig", b.addOptions());
+        desktop.omitVulkan(b, zui, core);
     }
     if (os == .windows) app.linkSystemLibrary("d3d11", .{});
     if (os == .linux) {

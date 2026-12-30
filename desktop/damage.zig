@@ -5,24 +5,14 @@ const zui = @import("root.zig");
 const areas = @import("zui_core").damage;
 
 pub const limit = areas.limit;
+pub const pixel_limit = areas.pixel_limit;
+pub const deviceBox = areas.deviceBox;
 pub const covered = areas.covered;
 pub const boxOf = areas.boxOf;
 pub const complete = areas.complete;
 pub const fit = areas.fit;
 pub const admit = areas.admit;
 pub const marks = 8;
-pub const pixel_limit = 1 << 20;
-
-pub fn deviceBox(r: zui.Rect, scale: f32) [4]i32 {
-    return .{
-        pixel(@floor(r.x * scale)),        pixel(@floor(r.y * scale)),
-        pixel(@ceil((r.x + r.w) * scale)), pixel(@ceil((r.y + r.h) * scale)),
-    };
-}
-
-fn pixel(value: f32) i32 {
-    return @intFromFloat(std.math.clamp(value, -pixel_limit, pixel_limit));
-}
 
 pub fn closest(list: []const zui.Rect) [2]usize {
     if (list.len == marks + 1) return compact(list[0 .. marks + 1]);

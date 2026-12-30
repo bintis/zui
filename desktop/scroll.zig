@@ -311,7 +311,7 @@ fn simple(s: *const model.Scene, tag: zui.Tag, view: zui.Rect) bool {
         if (o.kind == .shadow or o.flags & model.flag_gradient != 0) return false;
         if (o.rect[2] <= 0 or o.rect[3] <= 0) return false;
         if (o.kind == .picture and s.textures.slots[o.texture].class ==
-            @import("textures.zig").external_class) return false;
+            @import("zui_core").textures.external_class) return false;
     }
     return true;
 }

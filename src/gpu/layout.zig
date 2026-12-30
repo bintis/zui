@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const vk = @import("vulkan");
 const gpu = @import("device.zig");
-const desktop = @import("window_system.zig").desktop;
+const desktop = @import("../features.zig").desktop;
 
 pub const read_layout = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 pub const write_layout = vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;

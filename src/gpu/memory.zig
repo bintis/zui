@@ -4,18 +4,28 @@ const std = @import("std");
 const vk = @import("vulkan");
 const gpu = @import("device.zig");
 const subrange = @import("layout.zig").subrange;
+const Storage = @import("../textures.zig").Storage;
 const Device = gpu.Device;
 const check = gpu.check;
 const allocator = std.heap.c_allocator;
 const log = std.log.scoped(.zui);
 
 pub const late_us = 1000;
+pub const staging_keep = 64 << 10;
 const views = [2]vk.VkImageViewType{ vk.VK_IMAGE_VIEW_TYPE_2D, vk.VK_IMAGE_VIEW_TYPE_2D_ARRAY };
 const visible = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 const memory_kinds = [2][]const vk.VkMemoryPropertyFlags{
     &.{ visible | vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT, visible },
     &.{vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT},
 };
+
+pub fn formatOf(kind: Storage) vk.VkFormat {
+    return switch (kind) {
+        .r8 => vk.VK_FORMAT_R8_UNORM,
+        .rgba8 => vk.VK_FORMAT_R8G8B8A8_UNORM,
+        .bc7 => vk.VK_FORMAT_BC7_UNORM_BLOCK,
+    };
+}
 
 pub const Shape = struct {
     width: u32,
@@ -296,6 +306,12 @@ pub const Buffer = struct {
         device.freeMemory(self.memory);
         self.* = .{};
     }
+};
+
+pub const Span = struct {
+    buffer: vk.VkBuffer,
+    offset: usize,
+    bytes: [*]u8,
 };
 
 pub fn clock() u64 {

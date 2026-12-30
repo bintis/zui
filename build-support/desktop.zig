@@ -120,6 +120,13 @@ pub fn addCore(
     return core;
 }
 
+pub fn omitVulkan(b: *Build, zui: *Build.Module, core: *Build.Module) void {
+    zui.addOptions("vulkan_backend.zig", b.addOptions());
+    const flags = b.addOptions();
+    flags.addOption(bool, "ZUI_DESKTOP", true);
+    core.addOptions("vulkan", flags);
+}
+
 pub fn addDirect(
     b: *Build,
     module: *Build.Module,
@@ -159,8 +166,9 @@ fn configure(
     opts.addOption(bool, "logic", logic);
     opts.addOption([]const u8, "renderer", @tagName(backend));
     zui.addOptions("backend_options.zig", opts);
-    if (logic or backend == .ca) zui.addOptions("vulkan_backend.zig", b.addOptions());
-    return addCore(b, zui, b.path("src/core.zig"), target, mode);
+    const core = addCore(b, zui, b.path("src/core.zig"), target, mode);
+    if (logic or backend == .ca) omitVulkan(b, zui, core);
+    return core;
 }
 
 fn replayTests(b: *Build, target: Target, mode: Mode, cpu: *Build.Module) void {
@@ -192,8 +200,7 @@ fn modelTests(b: *Build, mode: Mode) void {
     flags.addOption(bool, "logic", false);
     flags.addOption([]const u8, "renderer", "test-ca");
     driver.addOptions("backend_options.zig", flags);
-    driver.addOptions("vulkan_backend.zig", b.addOptions());
-    _ = addCore(b, driver, b.path("src/core.zig"), b.graph.host, mode);
+    omitVulkan(b, driver, addCore(b, driver, b.path("src/core.zig"), b.graph.host, mode));
     freetype(b, driver, b.graph.host);
     const root = b.createModule(.{
         .root_source_file = b.path("Benchmark/native/model.zig"),

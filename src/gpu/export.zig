@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 const vk = @import("vulkan");
 const gpu = @import("device.zig");
 const stored = @import("memory.zig");
-const desktop = @import("window_system.zig").desktop;
+const desktop = @import("../features.zig").desktop;
 const check = gpu.check;
 
 pub const fourcc: u32 =

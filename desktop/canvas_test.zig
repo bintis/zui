@@ -4,13 +4,15 @@ const std = @import("std");
 const zui = @import("root.zig");
 const model = @import("scene.zig");
 const canvas = @import("canvas.zig");
-const tex = @import("textures.zig");
+const tex = @import("zui_core").textures;
 const vk = @import("vulkan");
 const gpu = @import("zui_core").device;
 const exporting = @import("zui_core").exporting;
 const targets = @import("gpu/target.zig");
 const pipes = @import("zui_core").pipelines;
-const glass = @import("glass.zig");
+const uploads = @import("zui_core").uploads;
+const glass_draw = @import("zui_core").glass_draw;
+const glass = @import("zui_core").glass;
 const Atlas = @import("atlas.zig").Atlas;
 const Canvas = canvas.Canvas;
 const Textures = tex.Textures;
@@ -22,13 +24,18 @@ const pictures = tex.pictures;
 const empty = tex.empty;
 const weight = tex.weight;
 const cleared = canvas.cleared;
-pub const square = @import("textures_test.zig").square;
 pub const Probe = @import("coverage_test.zig").Probe;
 const layered = canvas.layered;
-const screen = canvas.screen;
 const chunk = tex.chunk;
 
 var submits: u32 = 0;
+
+pub fn square(t: *Textures, key: []const u8, side: u32) !void {
+    const bytes = try std.testing.allocator.alloc(u8, side * side * 4);
+    defer std.testing.allocator.free(bytes);
+    @memset(bytes, 0);
+    try t.store(key, .{ .format = .rgba8, .width = side, .height = side, .bytes = bytes }, false);
+}
 
 fn ended(_: vk.VkCommandBuffer) callconv(.c) vk.VkResult {
     return vk.VK_SUCCESS;
@@ -206,13 +213,6 @@ test "memory adds the bytes of each kind of allocation" {
     try std.testing.expectEqual(1 << 20, c.memory().staging);
 }
 
-test "a phone screen asks for 3 FIFO images and a desktop screen keeps mailbox" {
-    const phone: zui.Options = .{ .present = .fifo, .images = 3, .spare = true };
-    try std.testing.expectEqual(phone, screen(true));
-    const desktop: zui.Options = .{ .present = .mailbox, .images = 0, .spare = true };
-    try std.testing.expectEqual(desktop, screen(false));
-}
-
 test "a layer is kept only while a scene has a group that needs one" {
     var t = try Textures.init(std.testing.allocator);
     defer t.deinit();
@@ -385,23 +385,23 @@ test "ship uploads only intersecting 256-instance pages, coalesces, and skips se
     s.end();
     const stride = @sizeOf(model.Instance);
     const view: zui.Rect = .{ .w = 50, .h = 50 };
-    try c.ship(0, &.{view}, null);
+    try uploads.ship(&c, 0, &.{view}, null);
     try std.testing.expectEqual(2, Mock.count);
     try std.testing.expectEqual([2]u64{ 10 * stride, 256 * stride }, Mock.copies[0]);
     try std.testing.expectEqual([2]u64{ (10 + 512) * stride, 44 * stride }, Mock.copies[1]);
     try std.testing.expectEqual(2, Mock.barriers);
     try std.testing.expectEqual(@as(u64, 5), s.sent.items[0]);
-    try c.ship(0, &.{view}, null);
+    try uploads.ship(&c, 0, &.{view}, null);
     try std.testing.expectEqual(2, Mock.count);
     const far: zui.Rect = .{ .x = 500, .w = 50, .h = 50 };
-    try c.ship(0, &.{far}, null);
+    try uploads.ship(&c, 0, &.{far}, null);
     try std.testing.expectEqual(3, Mock.count);
     try std.testing.expectEqual([2]u64{ (10 + 256) * stride, 256 * stride }, Mock.copies[2]);
     try std.testing.expectEqual(@as(u64, 7), s.sent.items[0]);
     s.begin();
     for (0..300) |_| s.item(0, on);
     s.end();
-    try c.ship(0, &.{view}, null);
+    try uploads.ship(&c, 0, &.{view}, null);
     try std.testing.expectEqual(4, Mock.count);
     try std.testing.expectEqual([2]u64{ 10 * stride, 300 * stride }, Mock.copies[3]);
     try std.testing.expectEqual(@as(u64, 3), s.sent.items[0]);
@@ -1134,7 +1134,7 @@ test "a tall and a wide frost pane get stores of their own size" {
         .{ .rect = .{ .w = 232, .h = 1060 }, .value = frost },
         .{ .rect = .{ .x = 244, .y = 984, .w = 1616, .h = 76 }, .value = frost },
     });
-    try glass.planStores(&b.c);
+    try glass_draw.planStores(&b.c);
     const wants = b.c.glass.wants.items;
     try std.testing.expectEqual(2, wants.len);
     try std.testing.expectEqual([2]u32{ 116, 530 }, wants[0].room.size);
@@ -1157,7 +1157,7 @@ test "above the store limit the largest pane is flat and the others keep their s
         .{ .rect = .{ .x = 244, .y = 984, .w = 1616, .h = 76 }, .value = frost },
         .{ .rect = .{ .x = 300, .y = 300, .w = 100, .h = 40 }, .value = .{ .source = .sharp } },
     });
-    try glass.planStores(&b.c);
+    try glass_draw.planStores(&b.c);
     const wants = b.c.glass.wants.items;
     for (wants, [_]bool{ true, false, false }) |w, flat| {
         try std.testing.expectEqual(flat, w.flat);
@@ -1166,7 +1166,7 @@ test "above the store limit the largest pane is flat and the others keep their s
     const lens = glass.texelsOf(glass.lens_limit, glass.lens_levels);
     try std.testing.expect((wants[1].room.texels + lens) * 4 <= glass.store_limit);
     b.c.glass.grain = 16;
-    try glass.planStores(&b.c);
+    try glass_draw.planStores(&b.c);
     try std.testing.expect(b.c.glass.wants.items[1].flat);
     try std.testing.expectEqual(0, b.c.glass.frosts.items.len);
 }

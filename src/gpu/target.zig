@@ -16,9 +16,11 @@ const Device = gpu.Device;
 const check = gpu.check;
 const checked = gpu.checked;
 const allocator = std.heap.c_allocator;
+pub const formatOf = memory.formatOf;
 pub const Shape = memory.Shape;
 pub const Image = memory.Image;
 pub const Buffer = memory.Buffer;
+pub const Span = memory.Span;
 pub const clock = memory.clock;
 pub const read_layout = layouts.read_layout;
 pub const write_layout = layouts.write_layout;
@@ -31,22 +33,16 @@ pub const late_us = memory.late_us;
 const switches = @import("../features.zig").active;
 const paced = switches.world;
 
-pub const staging_keep = 64 << 10;
+pub const staging_keep = memory.staging_keep;
 const steady_keep = 4 << 20;
 const staging_idle_ns = 2 * std.time.ns_per_s;
-pub const part_limit = 256 << 10;
+pub const part_limit = @import("../layers.zig").part_limit;
 pub const behind_us = 2000;
 pub const damage_limit = areas.limit;
 const forever = std.math.maxInt(u64);
 const attachment = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 const semaphore_info = vk.VkSemaphoreCreateInfo{
     .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-};
-
-pub const Span = struct {
-    buffer: vk.VkBuffer,
-    offset: usize,
-    bytes: [*]u8,
 };
 
 pub const Retired = union(enum) {
@@ -318,7 +314,7 @@ pub const Target = struct {
         slot.retired.clearRetainingCapacity();
     }
 
-    pub fn destroy(self: *Target, item: Retired) void {
+    pub noinline fn destroy(self: *Target, item: Retired) void {
         const d = &self.device.d;
         const handle = self.device.handle;
         switch (item) {
