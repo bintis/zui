@@ -958,7 +958,7 @@ pub const Run = struct {
         const desc: direct.D3D11_SHADER_RESOURCE_VIEW_DESC = .{
             .Format = direct.DXGI_FORMAT_R32_TYPELESS,
             .ViewDimension = direct.D3D11_SRV_DIMENSION_BUFFEREX,
-            .unnamed_0 = .{ .BufferEx = .{
+            .u = .{ .BufferEx = .{
                 .FirstElement = first,
                 .NumElements = count,
                 .Flags = direct.D3D11_BUFFEREX_SRV_FLAG_RAW,

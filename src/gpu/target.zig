@@ -759,7 +759,7 @@ pub const Target = struct {
         const first: u32 = @intCast(self.slot * 2);
         d.vkCmdResetQueryPool(slot.commands, self.timer, first, 2);
         const top = vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-        d.vkCmdWriteTimestamp(slot.commands, top, self.timer, first);
+        if (self.device.tick > 0) d.vkCmdWriteTimestamp(slot.commands, top, self.timer, first);
         self.recording = true;
         return slot.commands;
     }
@@ -1177,8 +1177,9 @@ pub const Target = struct {
         const slot = &self.slots[self.slot];
         self.drawn();
         const bottom = vk.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
-        d.vkCmdWriteTimestamp(slot.commands, bottom, self.timer, @intCast(self.slot * 2 + 1));
-        slot.timed = true;
+        const last: u32 = @intCast(self.slot * 2 + 1);
+        slot.timed = device.tick > 0;
+        if (slot.timed) d.vkCmdWriteTimestamp(slot.commands, bottom, self.timer, last);
         self.recording = false;
         try checked("vkEndCommandBuffer", d.vkEndCommandBuffer(slot.commands));
         const stage: vk.VkPipelineStageFlags = vk.VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -1220,8 +1221,8 @@ pub const Target = struct {
         const done = results(self.device.handle, self.timer, first, 2, size, &stamps, 8, flags);
         if (done != vk.VK_SUCCESS) return;
         slot.timed = false;
-        const ticks: f64 = @floatFromInt(stamps[1] -% stamps[0]);
-        self.gpu_ns += @intFromFloat(ticks * self.device.tick);
+        const spent_ns = self.device.spanNs(stamps[0], stamps[1]);
+        self.gpu_ns +|= std.math.lossyCast(u64, spent_ns);
         if (self.device.zero[1] == 0) return;
         const began_us = self.device.sinceUs(stamps[0], slot.sent_ns);
         const ended_us = self.device.sinceUs(stamps[1], slot.sent_ns);
@@ -1480,6 +1481,40 @@ test "a tap packs each damage rectangle row by row and a full ring taps the whol
     try std.testing.expectEqual(1, whole.count);
     try std.testing.expectEqual(128, whole.bytes);
     try std.testing.expectEqual(8, whole.rects[0].extent.width);
+}
+
+test "GPU time adds a frame whose counter wrapped and nothing for stamps that run backwards" {
+    const Pool = struct {
+        var stamps: [2]u64 = undefined;
+
+        fn results(
+            _: vk.VkDevice,
+            _: vk.VkQueryPool,
+            _: u32,
+            _: u32,
+            _: usize,
+            out: ?*anyopaque,
+            _: vk.VkDeviceSize,
+            _: vk.VkQueryResultFlags,
+        ) callconv(.c) vk.VkResult {
+            @as(*[2]u64, @ptrCast(@alignCast(out.?))).* = stamps;
+            return vk.VK_SUCCESS;
+        }
+    };
+    var device: Device = undefined;
+    device.handle = null;
+    device.tick = 52;
+    device.spare_bits = 28;
+    device.zero = .{ 0, 0 };
+    device.d.vkGetQueryPoolResults = &Pool.results;
+    var target: Target = .{ .device = &device, .width = 8, .height = 8 };
+    const top = 1 << 36;
+    const cases = [_]struct { [2]u64, u64 }{ .{ .{ top - 4, 6 }, 520 }, .{ .{ 9, 5 }, 0 } };
+    for (cases) |case| {
+        Pool.stamps, const wanted_ns = case;
+        target.slots[0].timed = true;
+        try std.testing.expectEqual(wanted_ns, target.elapsed());
+    }
 }
 
 test "rebuild takes a fixed surface extent, clamps a free one and skips a zero one" {

@@ -631,7 +631,7 @@ pub const Gpu = struct {
         stamps.eleven = .{};
     }
 
-    pub fn readStamps(g: *Gpu, stamps: *port.Stamps, first: u32, out: []u64) bool {
+    pub fn readStamps(_: *Gpu, stamps: *port.Stamps, first: u32, out: []u64) bool {
         const marks = stamps.eleven.marks[first..][0..out.len];
         for (marks) |*mark| if (!mark.ready) return false;
         for (out, marks) |*ns, *mark| ns.* = mark.ns;

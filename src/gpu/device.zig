@@ -236,6 +236,7 @@ pub const Device = struct {
     import_metal: bool = false,
     max_image_dim: u32 = 4096,
     tick: f64,
+    spare_bits: u6 = 0,
     zero: [2]u64 = .{ 0, 0 },
     calibrate: ?Pfn("GetCalibratedTimestampsKHR") = null,
     capabilities: ?Pfn("GetPhysicalDeviceSurfaceCapabilities2KHR") = null,
@@ -364,7 +365,7 @@ pub const Device = struct {
             std.sort.insertion(vk.VkPhysicalDevice, found[0..count], &i, strongerFirst);
         }
         var chosen: ?vk.VkPhysicalDevice = null;
-        var family: u32 = 0;
+        var family: Family = .{};
         var properties: vk.VkPhysicalDeviceProperties = undefined;
         var available: [512]vk.VkExtensionProperties = undefined;
         var available_count: u32 = 0;
@@ -462,7 +463,7 @@ pub const Device = struct {
         const handle = try createDevice(
             &i,
             physical,
-            family,
+            family.index,
             &offered,
             swapchain_maintained,
             rendering,
@@ -492,7 +493,7 @@ pub const Device = struct {
             .physical = physical,
             .handle = handle,
             .queue = null,
-            .family = family,
+            .family = family.index,
             .memory = undefined,
             .present_regions = regions,
             .compressed = offered.textureCompressionBC != 0,
@@ -503,7 +504,8 @@ pub const Device = struct {
             .import_win32 = can_win32,
             .import_metal = can_metal,
             .max_image_dim = properties.limits.maxImageDimension2D,
-            .tick = properties.limits.timestampPeriod,
+            .tick = if (family.stamp_bits == 0) 0 else properties.limits.timestampPeriod,
+            .spare_bits = @intCast(64 - @max(1, family.stamp_bits)),
             .cache_key = .{
                 .vendor = properties.vendorID,
                 .device = properties.deviceID,
@@ -520,7 +522,7 @@ pub const Device = struct {
             .d = d,
             .host = host,
         };
-        d.vkGetDeviceQueue(handle, family, 0, &self.queue);
+        d.vkGetDeviceQueue(handle, family.index, 0, &self.queue);
         i.vkGetPhysicalDeviceMemoryProperties(physical, &self.memory);
     }
 
@@ -539,10 +541,14 @@ pub const Device = struct {
     }
 
     pub fn sinceUs(self: *const Device, stamp: u64, from_ns: u64) i64 {
-        const ticks: i64 = @bitCast(stamp -% self.zero[0]);
-        const passed_ns: i64 = @intFromFloat(@as(f64, @floatFromInt(ticks)) * self.tick);
+        const passed_ns = std.math.lossyCast(i64, self.spanNs(self.zero[0], stamp));
         const start_ns: i64 = @bitCast(self.zero[1] -% from_ns);
-        return @divTrunc(start_ns + passed_ns, std.time.ns_per_us);
+        return @divTrunc(start_ns +| passed_ns, std.time.ns_per_us);
+    }
+
+    pub fn spanNs(self: *const Device, from: u64, to: u64) f64 {
+        const ticks = @as(i64, @bitCast((to -% from) << self.spare_bits)) >> self.spare_bits;
+        return @as(f64, @floatFromInt(ticks)) * self.tick;
     }
 
     pub fn allocate(
@@ -781,21 +787,39 @@ fn rankOf(i: *const InstanceCalls, physical: vk.VkPhysicalDevice) u8 {
     };
 }
 
+const Family = struct { index: u32 = 0, stamp_bits: u32 = 0 };
+
 fn drawFamily(
     i: *const InstanceCalls,
     s: *const system.Calls,
     physical: vk.VkPhysicalDevice,
     display: *system.Connection,
-) ?u32 {
+) ?Family {
     var families: [16]vk.VkQueueFamilyProperties = undefined;
     var count: u32 = families.len;
     i.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, &families);
     for (families[0..count], 0..) |family, index| {
         if (family.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT == 0) continue;
         if (!system.presents(s, physical, @intCast(index), display)) continue;
-        return @intCast(index);
+        return .{ .index = @intCast(index), .stamp_bits = family.timestampValidBits };
     }
     return null;
+}
+
+test "a GPU time span stays right when a counter of 36 or 64 bits wraps" {
+    var device: Device = undefined;
+    device.tick = 52;
+    for ([_]u6{ 28, 0 }) |spare_bits| {
+        device.spare_bits = spare_bits;
+        const last = @as(u64, std.math.maxInt(u64)) >> spare_bits;
+        try std.testing.expectEqual(520, device.spanNs(100, 110));
+        try std.testing.expectEqual(520, device.spanNs(last - 3, 6));
+        try std.testing.expectEqual(-520, device.spanNs(6, last - 3));
+    }
+    device.zero = .{ 0, 0 };
+    device.spare_bits = 0;
+    const most = std.math.maxInt(i64);
+    try std.testing.expectEqual(most / std.time.ns_per_us, device.sinceUs(most, 0));
 }
 
 test "the counted Vulkan host heap keeps alignment and bytes and gives the count back" {

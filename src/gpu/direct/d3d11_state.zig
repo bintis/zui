@@ -179,7 +179,7 @@ pub fn seenDesc(
         desc.ViewDimension = direct.D3D11_SRV_DIMENSION_TEXTURE2DMS;
     } else if (array or part.layer != 0) {
         desc.ViewDimension = direct.D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-        desc.unnamed_0 = .{ .Texture2DArray = .{
+        desc.u = .{ .Texture2DArray = .{
             .MostDetailedMip = part.level,
             .MipLevels = part.levels,
             .FirstArraySlice = part.layer,
@@ -187,7 +187,7 @@ pub fn seenDesc(
         } };
     } else {
         desc.ViewDimension = direct.D3D11_SRV_DIMENSION_TEXTURE2D;
-        desc.unnamed_0 = .{ .Texture2D = .{
+        desc.u = .{ .Texture2D = .{
             .MostDetailedMip = part.level,
             .MipLevels = part.levels,
         } };
@@ -202,7 +202,7 @@ pub fn colorDesc(format: u32, samples: u32, part: Part) direct.D3D11_RENDER_TARG
         return desc;
     }
     desc.ViewDimension = direct.D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-    desc.unnamed_0 = .{ .Texture2DArray = .{
+    desc.u = .{ .Texture2DArray = .{
         .MipSlice = part.level,
         .FirstArraySlice = part.layer,
         .ArraySize = 1,
@@ -225,7 +225,7 @@ pub fn deepDesc(
         return desc;
     }
     desc.ViewDimension = direct.D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-    desc.unnamed_0 = .{ .Texture2DArray = .{
+    desc.u = .{ .Texture2DArray = .{
         .MipSlice = part.level,
         .FirstArraySlice = part.layer,
         .ArraySize = 1,
@@ -292,7 +292,7 @@ test "a filter keeps its three parts, its comparison and its open last level" {
 test "a flat view of a later layer keeps its layer" {
     const flat = seenDesc(28, 1, false, .{ .level = 0, .layer = 3 });
     try testing.expect(flat.ViewDimension == direct.D3D11_SRV_DIMENSION_TEXTURE2DARRAY);
-    try testing.expect(flat.unnamed_0.Texture2DArray.FirstArraySlice == 3);
+    try testing.expect(flat.u.Texture2DArray.FirstArraySlice == 3);
     const first = seenDesc(28, 1, false, .{ .level = 0, .layer = 0 });
     try testing.expect(first.ViewDimension == direct.D3D11_SRV_DIMENSION_TEXTURE2D);
 }

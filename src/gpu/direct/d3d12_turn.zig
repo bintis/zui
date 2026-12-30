@@ -150,7 +150,7 @@ pub const Turn = struct {
         t.barriers[t.waiting] = .{
             .Type = d.D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             .Flags = d.D3D12_RESOURCE_BARRIER_FLAG_NONE,
-            .unnamed_0 = .{ .Transition = .{
+            .u = .{ .Transition = .{
                 .pResource = resource,
                 .Subresource = part,
                 .StateBefore = from,
@@ -735,7 +735,7 @@ const Lay = struct {
         return .{
             .pResource = lay.resource,
             .Type = d.D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            .unnamed_0 = .{ .PlacedFootprint = .{
+            .u = .{ .PlacedFootprint = .{
                 .Offset = lay.at,
                 .Footprint = .{
                     .Format = rows.format,
@@ -753,7 +753,7 @@ fn partPlace(image: *const port.Image, level: u32, layer: u32) d.D3D12_TEXTURE_C
     return .{
         .pResource = image.twelve.resource.?,
         .Type = d.D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        .unnamed_0 = .{ .SubresourceIndex = partOf(image, level, layer) },
+        .u = .{ .SubresourceIndex = partOf(image, level, layer) },
     };
 }
 

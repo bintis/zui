@@ -60,7 +60,7 @@ const Draft = struct {
     fn addWords(draft: *Draft, register: u8, words: u32, sees: u2) port.Failure!u32 {
         return draft.add(.{
             .ParameterType = d.D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-            .unnamed_0 = .{ .Constants = .{ .ShaderRegister = register, .Num32BitValues = words } },
+            .u = .{ .Constants = .{ .ShaderRegister = register, .Num32BitValues = words } },
             .ShaderVisibility = visibility(sees),
         });
     }
@@ -84,7 +84,7 @@ const Draft = struct {
         if (draft.range_count == first) return false;
         _ = try draft.add(.{
             .ParameterType = d.D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-            .unnamed_0 = .{ .DescriptorTable = .{
+            .u = .{ .DescriptorTable = .{
                 .NumDescriptorRanges = @intCast(draft.range_count - first),
                 .pDescriptorRanges = &draft.ranges[first],
             } },
@@ -99,7 +99,7 @@ const Draft = struct {
                 d.D3D12_ROOT_PARAMETER_TYPE_CBV
             else
                 d.D3D12_ROOT_PARAMETER_TYPE_SRV,
-            .unnamed_0 = .{ .Descriptor = .{ .ShaderRegister = entry.register } },
+            .u = .{ .Descriptor = .{ .ShaderRegister = entry.register } },
             .ShaderVisibility = visibility(entry.sees),
         });
     }

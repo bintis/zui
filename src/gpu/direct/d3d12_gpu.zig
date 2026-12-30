@@ -297,7 +297,7 @@ pub const Gpu = struct {
         const heap: d.D3D12_HEAP_PROPERTIES = .{ .Type = d.D3D12_HEAP_TYPE_DEFAULT };
         const cleared: d.D3D12_CLEAR_VALUE = .{
             .Format = if (deep) form.depth else form.view,
-            .unnamed_0 = if (deep)
+            .u = if (deep)
                 .{ .DepthStencil = .{ .Depth = 1 } }
             else
                 .{ .Color = @splat(0) },
@@ -637,7 +637,7 @@ pub const Gpu = struct {
             .Format = (comptime formats.of(vk.VK_FORMAT_R8G8B8A8_UNORM).?).view,
             .ViewDimension = d.D3D12_SRV_DIMENSION_TEXTURE2D,
             .Shader4ComponentMapping = plain_mapping,
-            .unnamed_0 = .{ .Texture2D = .{ .MipLevels = 1 } },
+            .u = .{ .Texture2D = .{ .MipLevels = 1 } },
         };
         g.device.lpVtbl.*.CreateShaderResourceView.?(g.device, null, &desc, to);
     }
@@ -653,7 +653,7 @@ pub const Gpu = struct {
             desc.ViewDimension = d.D3D12_SRV_DIMENSION_TEXTURE2DMS;
         } else if (view.array or view.layer != 0) {
             desc.ViewDimension = d.D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-            desc.unnamed_0 = .{ .Texture2DArray = .{
+            desc.u = .{ .Texture2DArray = .{
                 .MostDetailedMip = view.level,
                 .MipLevels = view.levels,
                 .FirstArraySlice = view.layer,
@@ -661,7 +661,7 @@ pub const Gpu = struct {
             } };
         } else {
             desc.ViewDimension = d.D3D12_SRV_DIMENSION_TEXTURE2D;
-            desc.unnamed_0 = .{ .Texture2D = .{
+            desc.u = .{ .Texture2D = .{
                 .MostDetailedMip = view.level,
                 .MipLevels = view.levels,
             } };
@@ -705,14 +705,14 @@ pub const Gpu = struct {
             desc.ViewDimension = d.D3D12_RTV_DIMENSION_TEXTURE2DMS;
         } else if (image.layers > 1) {
             desc.ViewDimension = d.D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
-            desc.unnamed_0 = .{ .Texture2DArray = .{
+            desc.u = .{ .Texture2DArray = .{
                 .MipSlice = level,
                 .FirstArraySlice = layers[0],
                 .ArraySize = layers[1],
             } };
         } else {
             desc.ViewDimension = d.D3D12_RTV_DIMENSION_TEXTURE2D;
-            desc.unnamed_0 = .{ .Texture2D = .{ .MipSlice = level } };
+            desc.u = .{ .Texture2D = .{ .MipSlice = level } };
         }
         const resource = image.twelve.resource;
         g.device.lpVtbl.*.CreateRenderTargetView.?(g.device, resource, &desc, to);
@@ -739,14 +739,14 @@ pub const Gpu = struct {
             desc.ViewDimension = d.D3D12_DSV_DIMENSION_TEXTURE2DMS;
         } else if (image.layers > 1) {
             desc.ViewDimension = d.D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-            desc.unnamed_0 = .{ .Texture2DArray = .{
+            desc.u = .{ .Texture2DArray = .{
                 .MipSlice = view.level,
                 .FirstArraySlice = view.layer,
                 .ArraySize = view.layers,
             } };
         } else {
             desc.ViewDimension = d.D3D12_DSV_DIMENSION_TEXTURE2D;
-            desc.unnamed_0 = .{ .Texture2D = .{ .MipSlice = view.level } };
+            desc.u = .{ .Texture2D = .{ .MipSlice = view.level } };
         }
         const to = g.depths.at(made);
         const resource = image.twelve.resource;

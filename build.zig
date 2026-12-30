@@ -1,13 +1,15 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+pub const addHeader = @import("build-support/header.zig").addHeader;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const zui = b.addModule("zui", .{ .root_source_file = b.path("src/root.zig") });
     link(b, zui, target, optimize);
-    addDirect(b, zui, target, optimize);
+    const direct = b.option(bool, "direct", "Give the module the headers for zui_features.direct");
+    if (direct orelse false) addDirect(b, zui, target, optimize);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = zui }));
     const minimal = b.createModule(.{ .root_source_file = b.path("src/minimal_check.zig") });
     link(b, minimal, target, optimize);
@@ -65,7 +67,7 @@ fn checkedTests(
     b: *std.Build,
     comptime part: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
+    optimize: std.builtin.OptimizeMode,
 ) *std.Build.Step.Compile {
     const module = b.createModule(.{ .root_source_file = b.path("src/root.zig") });
     link(b, module, target, optimize);
@@ -81,7 +83,7 @@ fn checkedTests(
 fn tableTests(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
+    optimize: std.builtin.OptimizeMode,
 ) *std.Build.Step.Compile {
     const module = b.createModule(.{ .root_source_file = b.path("src/gpu/direct/table.zig") });
     addVulkan(b, module, target, optimize);
@@ -93,43 +95,39 @@ fn addDirect(
     b: *std.Build,
     zui: *std.Build.Module,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
+    optimize: std.builtin.OptimizeMode,
 ) void {
     if (target.result.os.tag != .windows) return;
-    const direct = b.addTranslateC(.{
-        .root_source_file = b.path("src/gpu/direct/direct.h"),
+    zui.addImport("direct", addHeader(b, .{
+        .file = b.path("src/gpu/direct/direct.h"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
-    });
-    zui.addImport("direct", direct.createModule());
+    }));
 }
 
 fn addVulkan(
     b: *std.Build,
     module: *std.Build.Module,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
+    optimize: std.builtin.OptimizeMode,
 ) void {
     module.resolved_target = target;
     module.optimize = optimize;
     module.link_libc = true;
-    const vulkan = b.addTranslateC(.{
-        .root_source_file = b.path("src/gpu/vulkan.h"),
+    const include = b.graph.environ_map.get("ZUI_VULKAN_INCLUDE");
+    module.addImport("vulkan", addHeader(b, .{
+        .file = b.path("src/gpu/vulkan.h"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
-    });
-    const headers = b.graph.environ_map.get("ZUI_VULKAN_INCLUDE");
-    if (headers) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
-    module.addImport("vulkan", vulkan.createModule());
+        .include = if (include) |path| &.{.{ .cwd_relative = path }} else &.{},
+    }));
 }
 
 fn link(
     b: *std.Build,
     zui: *std.Build.Module,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
+    optimize: std.builtin.OptimizeMode,
 ) void {
     addVulkan(b, zui, target, optimize);
     const desktop_linux = target.result.os.tag == .linux and !target.result.abi.isAndroid();

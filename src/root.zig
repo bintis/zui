@@ -279,6 +279,7 @@ test {
     _ = @import("fade_test.zig");
     _ = @import("atlas.zig");
     _ = @import("textures.zig");
+    _ = @import("textures_test.zig");
     if (comptime features.active.world) {
         _ = @import("backdrop.zig");
         _ = @import("world.zig");
