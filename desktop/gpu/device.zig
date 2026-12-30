@@ -5,7 +5,7 @@ const std = @import("std");
 const vk = @import("vulkan");
 const system = @import("window_system.zig");
 const Pipelines = @import("pipelines.zig").Pipelines;
-const pipeline_cache = @import("pipeline_cache.zig");
+const pipeline_cache = @import("zui_core").pipeline_cache;
 const clock = @import("target.zig").clock;
 
 pub const color_format: vk.VkFormat =
@@ -134,7 +134,7 @@ pub const DeviceCalls = struct {
     vkCmdClearColorImage: Pfn("CmdClearColorImage"),
 };
 
-pub const HostHeap = @import("../host_heap.zig").HostHeap;
+pub const HostHeap = @import("zui_core").HostHeap;
 
 const Scope = vk.VkSystemAllocationScope;
 const narrow = @alignOf(std.c.max_align_t);

@@ -4,7 +4,7 @@ const std = @import("std");
 const model = @import("scene.zig");
 const Scene = model.Scene;
 const layers = @import("backends/layers.zig");
-const surf = @import("surface.zig");
+const surf = @import("zui_core").surface;
 const coverage_mod = @import("damage.zig");
 const Allocator = std.mem.Allocator;
 const zui = @import("root.zig");
@@ -266,7 +266,7 @@ pub fn Access(comptime Canvas: type) type {
             c: *Canvas,
             key: []const u8,
             desc: surf.ExternalTexture,
-            keys: surf.DxgiKeys,
+            keys: zui.DxgiKeys,
         ) !void {
             return c.atlas.importKeyed(key, desc, keys);
         }

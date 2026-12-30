@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
-const desktop = @import("build-support/desktop.zig");
+pub const desktop = @import("build-support/desktop.zig");
 pub const addHeader = @import("build-support/header.zig").addHeader;
 
 pub fn build(b: *std.Build) void {
@@ -102,11 +102,7 @@ fn addDirect(
     optimize: std.builtin.OptimizeMode,
 ) void {
     if (target.result.os.tag != .windows) return;
-    zui.addImport("direct", addHeader(b, .{
-        .file = b.path("src/gpu/direct/direct.h"),
-        .target = target,
-        .optimize = optimize,
-    }));
+    desktop.addDirect(b, zui, b.path("src/gpu/direct/direct.h"), target, optimize);
 }
 
 fn addVulkan(

@@ -5,12 +5,12 @@ const builtin = @import("builtin");
 const vk = @import("vulkan");
 const device = @import("device.zig");
 const Pfn = device.Pfn;
-const driver = @import("driver.zig");
+const driver = @import("zui_core").driver;
 const selected = @import("../backend.zig").selected;
 
 const windows = builtin.os.tag == .windows;
 pub const direct = selected == .d3d11 or selected == .d3d12;
-const table = if (direct) @import("zui_direct") else struct {};
+const table = if (direct) @import("zui_core").table else struct {};
 pub const apple = builtin.os.tag == .macos or builtin.os.tag == .ios;
 pub const android = builtin.abi.isAndroid();
 pub const wayland = !(windows or apple or android);
@@ -41,7 +41,7 @@ pub const choose = driver.choose;
 pub const Library = if (direct)
     Direct
 else if (windows)
-    @import("../windows_library.zig").Library
+    @import("zui_core").Library
 else
     std.DynLib;
 pub const forget = driver.forget;

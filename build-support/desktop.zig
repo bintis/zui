@@ -53,7 +53,7 @@ fn checks(b: *Build, mode: Mode) *Build.Step {
         const target = b.resolveTargetQuery(query);
         const module = b.createModule(.{ .root_source_file = b.path("desktop/backend_check.zig") });
         if (backend == .ca) {
-            configure(b, module, target, mode, backend, false);
+            _ = configure(b, module, target, mode, backend, false);
             const arch = @tagName(target.result.cpu.arch);
             const name = b.fmt("{s}-{s}", .{ @tagName(backend), arch });
             native.dependOn(&b.addObject(.{ .name = name, .root_module = module }).step);
@@ -76,7 +76,7 @@ fn link(
     backend: Backend,
     logic: bool,
 ) void {
-    configure(b, zui, target, mode, backend, logic);
+    const core = configure(b, zui, target, mode, backend, logic);
     const env = &b.graph.environ_map;
     if (!logic and backend != .ca) {
         const headers = env.get("ZUI_VULKAN_INCLUDE");
@@ -86,14 +86,15 @@ fn link(
             .optimize = mode,
             .include = if (headers) |path| &.{.{ .cwd_relative = path }} else &.{},
         });
-        zui.addImport("vulkan", calls);
+        for ([_]*Build.Module{ zui, core }) |module| module.addImport("vulkan", calls);
         for (shaders) |shader| {
             const dithers = direct(backend) and std.mem.endsWith(u8, shader, ".frag");
             const name = b.fmt("{s}{s}.spv", .{ shader, if (dithers) ".world" else "" });
             const file = b.path(b.fmt("src/shaders/{s}", .{name}));
             zui.addAnonymousImport(name, .{ .root_source_file = file });
         }
-        if (direct(backend)) addDirect(b, zui, target, mode, calls);
+        const header = b.path("src/gpu/direct/direct.h");
+        if (direct(backend)) addDirect(b, core, header, target, mode);
     }
     if (!logic and backend == .ca) {
         const names = [_][]const u8{ "QuartzCore", "IOSurface", "CoreGraphics", "CoreFoundation" };
@@ -107,28 +108,35 @@ fn direct(backend: Backend) bool {
     return backend == .d3d11 or backend == .d3d12;
 }
 
-fn addDirect(
+pub fn addCore(
     b: *Build,
     zui: *Build.Module,
+    file: Build.LazyPath,
     target: Target,
     mode: Mode,
-    calls: *Build.Module,
-) void {
-    const headers = addHeader(b, .{
-        .file = b.path("src/gpu/direct/direct.h"),
-        .target = target,
-        .optimize = mode,
-    });
-    zui.addAnonymousImport("zui_direct", .{
-        .root_source_file = b.path("src/gpu/direct/table.zig"),
+) *Build.Module {
+    const core = b.createModule(.{
+        .root_source_file = file,
         .target = target,
         .optimize = mode,
         .link_libc = true,
-        .imports = &.{
-            .{ .name = "vulkan", .module = calls },
-            .{ .name = "direct", .module = headers },
-        },
     });
+    zui.addImport("zui_core", core);
+    return core;
+}
+
+pub fn addDirect(
+    b: *Build,
+    module: *Build.Module,
+    header: Build.LazyPath,
+    target: Target,
+    mode: Mode,
+) void {
+    module.addImport("direct", addHeader(b, .{
+        .file = header,
+        .target = target,
+        .optimize = mode,
+    }));
 }
 
 fn freetype(b: *Build, zui: *Build.Module, target: Target) void {
@@ -148,7 +156,7 @@ fn configure(
     mode: Mode,
     backend: Backend,
     logic: bool,
-) void {
+) *Build.Module {
     zui.resolved_target = target;
     zui.optimize = mode;
     zui.link_libc = true;
@@ -157,6 +165,7 @@ fn configure(
     opts.addOption([]const u8, "renderer", @tagName(backend));
     zui.addOptions("backend_options.zig", opts);
     if (logic or backend == .ca) zui.addOptions("vulkan_backend.zig", b.addOptions());
+    return addCore(b, zui, b.path("src/core.zig"), target, mode);
 }
 
 fn replayTests(b: *Build, target: Target, mode: Mode, cpu: *Build.Module) void {
@@ -189,6 +198,7 @@ fn modelTests(b: *Build, mode: Mode) void {
     flags.addOption([]const u8, "renderer", "test-ca");
     driver.addOptions("backend_options.zig", flags);
     driver.addOptions("vulkan_backend.zig", b.addOptions());
+    _ = addCore(b, driver, b.path("src/core.zig"), b.graph.host, mode);
     freetype(b, driver, b.graph.host);
     const root = b.createModule(.{
         .root_source_file = b.path("Benchmark/native/model.zig"),

@@ -3,7 +3,7 @@
 const std = @import("std");
 const zui = @import("root.zig");
 const tex = @import("textures.zig");
-const surface = @import("surface.zig");
+const surface = @import("zui_core").surface;
 const Allocator = std.mem.Allocator;
 
 pub const Info = struct {

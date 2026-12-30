@@ -5,9 +5,10 @@ const builtin = @import("builtin");
 const vk = @import("vulkan");
 const gpu = @import("device.zig");
 const targets = @import("target.zig");
-const surface = @import("../surface.zig");
+const zui = @import("../root.zig");
+const surface = @import("zui_core").surface;
 const system = @import("window_system.zig");
-const features = @import("../features.zig");
+const features = @import("zui_core").features;
 const check = gpu.check;
 
 const sampled_usage = vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -57,7 +58,7 @@ pub fn vkFormat(fmt: surface.ExternalFormat) vk.VkFormat {
 pub fn importImage(
     device: *gpu.Device,
     desc: surface.ExternalTexture,
-    keys: ?surface.DxgiKeys,
+    keys: ?zui.DxgiKeys,
 ) !targets.Image {
     if (!features.active.external_import) return error.Unsupported;
     if (desc.width == 0 or desc.height == 0) return error.InvalidDimensions;
@@ -129,7 +130,7 @@ fn importWin32(
     height: u32,
     fmt: vk.VkFormat,
     w: @FieldType(surface.ExternalHandle, "dxgi_shared"),
-    keys: ?surface.DxgiKeys,
+    keys: ?zui.DxgiKeys,
 ) !targets.Image {
     if (builtin.os.tag != .windows) return error.Unsupported;
     if (w.handle == 0 or !device.import_win32) return error.Unsupported;

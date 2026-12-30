@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const zui = @import("root.zig");
-const motion = @import("motion.zig");
+const motion = @import("zui_core").motion;
 const damage_mod = @import("damage.zig");
 const Coverage = damage_mod.View;
 const tex = @import("textures.zig");
