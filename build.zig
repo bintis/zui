@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
+pub const addHeader = @import("build-support/header.zig").addHeader;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -53,20 +54,19 @@ fn link(
     b: *std.Build,
     zui: *std.Build.Module,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
+    optimize: std.builtin.OptimizeMode,
 ) void {
     zui.resolved_target = target;
     zui.optimize = optimize;
     zui.link_libc = true;
-    const vulkan = b.addTranslateC(.{
-        .root_source_file = b.path("src/gpu/vulkan.h"),
+    const env = &b.graph.environ_map;
+    const include = env.get("ZUI_VULKAN_INCLUDE");
+    zui.addImport("vulkan", addHeader(b, .{
+        .file = b.path("src/gpu/vulkan.h"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
-    });
-    const env = &b.graph.environ_map;
-    if (env.get("ZUI_VULKAN_INCLUDE")) |path| vulkan.addIncludePath(.{ .cwd_relative = path });
-    zui.addImport("vulkan", vulkan.createModule());
+        .include = if (include) |path| &.{.{ .cwd_relative = path }} else &.{},
+    }));
     const desktop_linux = target.result.os.tag == .linux and !target.result.abi.isAndroid();
     if (desktop_linux) return zui.linkSystemLibrary("freetype", .{});
     const root = env.get("ZUI_FREETYPE") orelse return;

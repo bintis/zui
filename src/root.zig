@@ -231,4 +231,5 @@ test {
     _ = @import("fade_test.zig");
     _ = @import("atlas.zig");
     _ = @import("textures.zig");
+    _ = @import("textures_test.zig");
 }
