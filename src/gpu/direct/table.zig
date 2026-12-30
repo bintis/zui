@@ -65,7 +65,7 @@ pub fn Table(comptime sets: []const type) type {
             return find(std.mem.sliceTo(name, 0));
         }
 
-        fn vkGetDeviceProcAddr(
+        pub fn vkGetDeviceProcAddr(
             _: vk.VkDevice,
             name: [*c]const u8,
         ) callconv(.c) vk.PFN_vkVoidFunction {

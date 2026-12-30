@@ -10,7 +10,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         std.debug.assert(zui.features.active.world);
         std.debug.assert(zui.features.active.direct);
     }
-    _ = zui.Canvas;
+    _ = &zui.Canvas.open;
+    _ = &zui.Canvas.frame;
     _ = zui.Scene;
     _ = zui.Atlas;
     _ = zui.World;

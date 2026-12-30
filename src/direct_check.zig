@@ -11,7 +11,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         std.debug.assert(zui.features.active.direct);
         std.debug.assert(zui.features.dithered);
     }
-    _ = zui.Canvas;
+    _ = &zui.Canvas.open;
+    _ = &zui.Canvas.frame;
     _ = zui.Scene;
     _ = zui.Atlas;
     _ = &zui.graphicsName;
