@@ -20,7 +20,7 @@ A Blazing Fast, ultra-low-memory UI framework written in Zig, purpose-built for 
 - **Fast GPU Rendering**: Single-threaded, non-blocking instanced Vulkan rendering with retained scene diffing and partial damage-rect redraws.
 - **Low Memory & VRAM Footprint**: On-demand growing texture array chunks, shared `Atlas` across canvases, and automatic reclamation (`trim`) of staging buffers and offscreen layers.
 - **Core Capabilities**: Rounded boxes, gradients, shadows, FreeType vector path rasterization, glyph atlases, offscreen fade & blur layers, group animations (cubic / spring / decay), and hit testing.
-- **Cross-Platform Backend**: Unified Vulkan backend supporting Linux (Wayland), Windows, and macOS (MoltenVK).
+- **Cross-Platform Backend**: Vulkan on Linux (Wayland), Windows, and macOS (MoltenVK), and Direct3D 12 and Direct3D 11 on Windows.
 - **Layered Ecosystem**: `zui` focuses on the single-threaded, non-blocking GPU rendering core; upper-layer native windowing, HarfBuzz text layout, Flex / virtualized list layout, widgets & overlays, system tray, native dialogs, WebView, internationalization, and terminal canvas live in [`zui-kit`](https://github.com/bintis/zui-kit).
 
 ## Benchmarks (`gui-bench`)

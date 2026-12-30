@@ -220,7 +220,10 @@ pub const Turn = struct {
 
     fn settle(t: *Turn, root: *const pipelines.Root) bool {
         for (root.reads[0..root.read_count]) |*read| {
-            const bound = if (t.sets[read.set]) |*one| one else return false;
+            const bound = if (t.sets[read.set]) |*one| one else {
+                com.once("a draw without its descriptor set is left out");
+                return false;
+            };
             for (bound.set.held[read.first..][0..read.count]) |*held| switch (held.*) {
                 .none => {},
                 .texture => |one| t.move(one.view.image, spanOfView(one.view), read.want),
@@ -234,9 +237,15 @@ pub const Turn = struct {
     }
 
     fn ready(t: *Turn, base: [2]i32) bool {
-        const pipeline = t.pipeline orelse return false;
+        const pipeline = t.pipeline orelse {
+            com.once("a draw without a pipeline is left out");
+            return false;
+        };
         const own = &pipeline.twelve;
-        const root = own.root orelse return false;
+        const root = own.root orelse {
+            com.once("a draw whose pipeline has no root signature is left out");
+            return false;
+        };
         const list = t.list;
         const calls = list.lpVtbl;
         if (t.stale.pipeline) {
