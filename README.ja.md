@@ -66,6 +66,8 @@ Direct3D 11 と 12 は `src/gpu/direct/` の 1 つの層を共有します。こ
 | スクロール CPU（144Hz 満フレーム・ドロップ 0） | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 2 フレ欠落) |
 | 最小バイナリサイズ | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
+**`v0.1.5` を固定した Zig でビルドした 240 Hz ゲート**：最も遅いコア操作は `page-messages` で、中央値は **3.42 ms**（`app/3000`、4 回）。`list/1M` のソートの中央値は **3.31 ms**（5 回）。アイドル時のメモリは **41.9 MB**。同じ回での、リリース前の `main` は 3.56 ms、3.44 ms、43.9 MB。
+
 **データ出典および計測条件**：
 - **ベンチマークスイートとソースコード**：[`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench)（[`zortax/gui-bench`](https://github.com/zortax/gui-bench) フォーク）のヘッドレス Wayland コンポジタ（`fakeland`、`1280×800`）を使用。操作レイテンシは `gui-bench` 標準定義の `input_to_commit_p50 + commit_to_ready_p50`（入力から GPU 描画完了までの中央値、VBlank 待ちを除く）です。`zui` のベンチマーク実装は [`./Benchmark`](./Benchmark) に収録しています。
 - **同一マシン実測（`zui v0.1.1` と `mygo`）**：同一の Linux x86_64 環境（AMD Ryzen 7 8700G / Radeon 780M Graphics、Wayland `fakeland` @ 144Hz & 240Hz）上で、[`egoist/mygo`](https://github.com/egoist/mygo) `v1.0.0-beta.4`（GTK4 + Vulkan）と直接比較計測しました。

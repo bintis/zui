@@ -66,6 +66,8 @@ Across full-tree `app/3000` (all 3,000 real order rows and 3,000 wrapped message
 | Scroll CPU (144Hz full FPS, 0 drops) | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 2 drops) |
 | Min binary size | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
+**`v0.1.5` with the pinned Zig, 240 Hz gate**: the slowest core interaction is `page-messages` with a median of **3.42 ms** (4 rounds, `app/3000`). The `list/1M` sort has a median of **3.31 ms** (5 rounds). Idle memory is **41.9 MB**. `main` before this release in the same rounds: 3.56 ms, 3.44 ms and 43.9 MB.
+
 **Data Sources & Methodology**:
 - **Benchmark suite & harness**: Measured using [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench) (fork of [`zortax/gui-bench`](https://github.com/zortax/gui-bench)) under its headless Wayland compositor (`fakeland`, `1280×800`). Interaction latency follows `gui-bench`'s standard `input_to_commit_p50 + commit_to_ready_p50` metric (median input-to-GPU-frame-ready time excluding VBlank wait). The complete `zui` benchmark app lives in [`./Benchmark`](./Benchmark).
 - **Same-host measurements (`zui v0.1.1` & `mygo`)**: Measured head-to-head on the same Linux x86_64 host (AMD Ryzen 7 8700G / Radeon 780M Graphics, Wayland `fakeland` @ 144Hz & 240Hz) against [`egoist/mygo`](https://github.com/egoist/mygo) `v1.0.0-beta.4` (GTK4 + Vulkan renderer).

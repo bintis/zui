@@ -66,6 +66,8 @@ Direct3D 11 和 12 共用 `src/gpu/direct/` 的一个层。它用 Direct3D 回�
 | 滚动 CPU（144Hz 满帧 0 丢帧） | **25.7 ms/s** | 129.7 ms/s (5.0×) | `zgui` 82 ms/s (3.2×) | `nsh-rs`* 75 ms/s (2.9×, 丢 2 帧) |
 | 最小二进制体积 | **0.41 MiB** | 10.38 MiB (25×) | `qt` 1.63 MiB / `zgui` 368 MiB (4×–900×) | `nsh-rs` 51.9 MiB (126×) |
 
+**`v0.1.5` 用锁定的 Zig 构建，240 Hz 门禁**：最慢的核心交互是 `page-messages`，中位数 **3.42 ms**（`app/3000`，4 轮）。`list/1M` 排序的中位数是 **3.31 ms**（5 轮）。空闲内存 **41.9 MB**。同一批轮次里，发版前的 `main` 是 3.56 ms、3.44 ms 和 43.9 MB。
+
 **数据来源与测试口径说明**：
 - **测试套件与被测源码**：基于 [`huacnlee/gui-bench`](https://github.com/huacnlee/gui-bench)（派生自 [`zortax/gui-bench`](https://github.com/zortax/gui-bench)）的无头 Wayland 合成器（`fakeland`，`1280×800`）测试。交互延迟按 `gui-bench` 标准口径记为 `input_to_commit_p50 + commit_to_ready_p50`（输入注入到 GPU 帧渲染就绪的中位耗时，不含 VBlank 等待）。`zui` 被测程序完整源码位于本仓库 [`./Benchmark`](./Benchmark)。
 - **同机实测数据（`zui v0.1.1` 与 `mygo`）**：在同一台 Linux x86_64 主机（AMD Ryzen 7 8700G / Radeon 780M Graphics，Wayland `fakeland` @ 144Hz & 240Hz）上与 [`egoist/mygo`](https://github.com/egoist/mygo) `v1.0.0-beta.4`（GTK4 + Vulkan 后端）直接同机对比实测。
