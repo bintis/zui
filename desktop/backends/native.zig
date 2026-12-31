@@ -5,10 +5,10 @@ const zui = @import("../root.zig");
 const tex = @import("zui_core").textures;
 const common = @import("../frame.zig");
 const Allocator = std.mem.Allocator;
-const areas = @import("../damage.zig");
+const areas = @import("zui_core").damage;
 const shared = @import("shared.zig");
 const readback = @import("readback.zig");
-const model = @import("../scene.zig");
+const model = @import("zui_core").scene;
 const Scroll = @import("../scroll.zig").State;
 const publicError = shared.publicError;
 

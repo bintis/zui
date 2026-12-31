@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const zui = @import("root.zig");
-const model = @import("scene.zig");
+const model = @import("zui_core").scene;
 const canvas = @import("canvas.zig");
 const tex = @import("zui_core").textures;
 const vk = @import("vulkan");
@@ -24,7 +24,7 @@ const pictures = tex.pictures;
 const empty = tex.empty;
 const weight = tex.weight;
 const cleared = canvas.cleared;
-pub const Probe = @import("coverage_test.zig").Probe;
+pub const Probe = @import("zui_core").Probe;
 const layered = canvas.layered;
 const chunk = tex.chunk;
 

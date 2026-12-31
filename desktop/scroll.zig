@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const zui = @import("root.zig");
-const model = @import("scene.zig");
-const areas = @import("damage.zig");
+const model = @import("zui_core").scene;
+const areas = @import("zui_core").damage;
 const Region = zui.Region;
 const edits_limit = 8;
 const min_pixels = 64 * 64;

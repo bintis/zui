@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
-const model = @import("scene.zig");
+const model = @import("zui_core").scene;
 const zui = @import("root.zig");
 const tex = @import("zui_core").textures;
 const Scene = model.Scene;

@@ -150,6 +150,31 @@ test "an ease keeps the key of a layer outside it and a motion moves only its su
     try std.testing.expectEqual(@as(f32, 20), nodes[1].live.?.x);
 }
 
+test "an item that eases out of the area is drawn until it has left" {
+    var b: model.Bench = undefined;
+    try b.open();
+    defer b.close();
+    const s = &b.scene;
+    for ([_]f32{ 0, 500 }) |x| {
+        var item = model.square(x, 1);
+        item.box.ease = .{ .duration_ms = 100, .curve = .{ .cubic = .{ 0, 0, 1, 1 } } };
+        s.begin();
+        s.push(9, .{});
+        s.item(5, item);
+        s.pop();
+        s.end();
+        _ = s.advance(0);
+    }
+    var steps: std.ArrayList(model.Step) = .empty;
+    defer steps.deinit(std.testing.allocator);
+    for ([_]u64{ 50, 100 }, [_]usize{ 1, 0 }) |at, drawn| {
+        _ = s.advance(at * std.time.ns_per_ms);
+        steps.clearRetainingCapacity();
+        try s.steps(.{ .w = 400, .h = 100 }, null, &steps);
+        try std.testing.expectEqual(drawn, steps.items.len);
+    }
+}
+
 test "a faded picture damages its own device pixels only and is in the draw of its neighbours" {
     var t = try tex.Textures.init(std.testing.allocator);
     defer t.deinit();

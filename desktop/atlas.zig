@@ -26,7 +26,7 @@ pub const Atlas = struct {
     pending: ?*targets.Target = null,
     parked: std.ArrayList(Parked) = .empty,
 
-    const Access = @import("resources.zig").Api(Atlas);
+    const Access = @import("zui_core").resources.Api(Atlas);
     pub const setLimits = Access.setLimits;
     pub const limits = Access.limits;
     pub const keep = Access.keep;

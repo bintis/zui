@@ -58,7 +58,7 @@ fn hole(o: model.Instance, m: [6]f32, scale: f32) [2]f32 {
 }
 
 test "a border without a fill has no color in the hole that its four sides leave out" {
-    const Probe = @import("canvas_test.zig").Probe;
+    const Probe = @import("coverage_test.zig").Probe;
     var b: model.Bench = undefined;
     try b.open();
     defer b.close();

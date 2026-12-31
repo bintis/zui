@@ -3,12 +3,14 @@
 const std = @import("std");
 const zui = @import("root.zig");
 const motion = @import("motion.zig");
-const canvas = @import("canvas.zig");
+const features = @import("features.zig");
+const areas = @import("gpu/damage.zig");
 const tex = @import("textures.zig");
 const glass_mod = @import("glass.zig");
 const diff = @import("scene_diff.zig");
 const layers = @import("layers.zig");
 const ring = @import("ring.zig");
+const frames = @import("frame_view.zig");
 const records = @import("records.zig");
 const Allocator = std.mem.Allocator;
 const Rect = zui.Rect;
@@ -16,16 +18,16 @@ const Tag = zui.Tag;
 
 pub const none = records.none;
 const varied = records.varied;
-const identity = records.identity;
+pub const identity = records.identity;
 const Kind = records.Kind;
 pub const flag_gradient = records.flag_gradient;
-const flag_colored = records.flag_colored;
-const flag_faded = records.flag_faded;
+pub const flag_colored = records.flag_colored;
+pub const flag_faded = records.flag_faded;
 pub const Instance = records.Instance;
 const Place = records.Place;
 pub const TransformRecord = records.TransformRecord;
-const ClipRecord = records.ClipRecord;
-const GradientRecord = records.GradientRecord;
+pub const ClipRecord = records.ClipRecord;
+pub const GradientRecord = records.GradientRecord;
 pub const MotionRecord = records.MotionRecord;
 pub const Step = records.Step;
 pub const Entry = records.Entry;
@@ -37,29 +39,33 @@ const Outside = records.Outside;
 const Tail = records.Tail;
 const Start = records.Start;
 pub const Node = records.Node;
-const lower = records.lower;
+pub const lower = records.lower;
 const root = records.root;
 const blend = records.blend;
 const motionRecord = records.motionRecord;
 const hashOf = records.hashOf;
 pub const feed = records.feed;
-const mul = records.mul;
+pub const mul = records.mul;
 const placed = records.placed;
 const grain = records.grain;
-const invert = records.invert;
-const boundsOf = records.boundsOf;
+pub const invert = records.invert;
+pub const boundsOf = records.boundsOf;
 const join = records.join;
 const asRect = records.asRect;
 pub const widen = records.widen;
-pub const touches = records.touches;
 const pack = records.pack;
 const byte = records.byte;
 const toHalf = records.toHalf;
 const cornersRect = records.cornersRect;
-const marks = 8;
+const marks = areas.marks;
+const Home = if (features.desktop) areas.View else @import("canvas.zig").Canvas;
+const Entries = if (features.desktop)
+    @import("entries.zig").Entries
+else
+    std.ArrayList(Entry);
 
 pub const Build = struct {
-    items: std.ArrayList(Entry) = .empty, nodes: std.ArrayList(Node) = .empty,
+    items: Entries = .empty, nodes: std.ArrayList(Node) = .empty,
     clips: std.ArrayList(ClipRecord) = .empty, instances: std.ArrayList(Instance) = .empty,
     gradients: std.ArrayList(GradientRecord) = .empty, tags: std.ArrayList(Tag) = .empty,
     eased: std.ArrayList(Eased) = .empty, chunks: std.ArrayList(Chunk) = .empty,
@@ -75,12 +81,27 @@ pub const Build = struct {
         }
     }
 
+    fn enter(b: *Build, gpa: Allocator, entry: Entry, tag: Tag) !void {
+        if (comptime features.desktop) {
+            try b.items.append(gpa, entry, tag);
+        } else try b.items.append(gpa, entry);
+    }
+
+    pub fn coverage(b: *const Build, n: *const Node, r: Rect, scale: f32) Rect {
+        if (comptime !features.desktop) return r;
+        if (n.effect == none or b.effects.items[n.effect] == .glass) return r;
+        return widen(r, 1 / scale);
+    }
+
     pub fn node(b: *const Build, group: u16) *const Node {
         return if (group == none) &root else &b.nodes.items[group];
     }
 };
 
-const Owned = struct { tag: Tag, property: zui.Property, track: motion.Track };
+const Owned = struct {
+    tag: Tag, property: zui.Property, track: motion.Track,
+    settled: if (features.desktop) bool else void = if (features.desktop) false else {},
+};
 
 pub const Scene = struct {
     diff: bool = true, gpa: Allocator, textures: *tex.Textures, index: u5,
@@ -89,7 +110,7 @@ pub const Scene = struct {
     damage: std.ArrayList(Rect) = .empty, going: std.ArrayList(Going) = .empty,
     passing: std.ArrayList(Going) = .empty, sent: std.ArrayList(u64) = .empty, tail: ?Tail = null,
     whole: bool = false, fresh: bool = false, moved: bool = false, loose: bool = false,
-    failed: bool = false, keeps: bool = false, home: ?*const canvas.Canvas = null,
+    failed: bool = false, keeps: bool = false, home: ?*const Home = null,
     step_ns: u64 = std.math.maxInt(u64),
 
     pub fn init(gpa: Allocator, textures: *tex.Textures, index: u5) Scene {
@@ -103,9 +124,34 @@ pub const Scene = struct {
         inline for (lists) |l| l.deinit(s.gpa);
     }
 
+    pub const view = if (features.desktop)
+        frames.View.borrow
+    else
+        @compileError("zui: Scene.view and Scene.hit are parts of desktop/");
+
+    pub fn hit(s: *const Scene, point: [2]f32) ?frames.Hit {
+        return s.view().hit(point);
+    }
+
+    fn reserve(s: *Scene) void {
+        const lists = .{ "items", "instances", "nodes", "tags", "clips", "chunks" };
+        inline for (lists) |name| {
+            const dest = &@field(s.now, name);
+            const from = &@field(s.before, name);
+            var count = from.items.len;
+            if (comptime std.mem.eql(u8, name, "instances")) {
+                count = @min(from.capacity, count + count / 8);
+            }
+            if (count > 8) dest.ensureTotalCapacityPrecise(s.gpa, count) catch return;
+        }
+    }
+
     pub fn begin(s: *Scene) void {
         std.mem.swap(Build, &s.now, &s.before);
         s.now.clear();
+        if (comptime features.desktop) {
+            if (s.now.items.capacity == 0 and s.before.items.items.len > 8) s.reserve();
+        }
         s.stack.clearRetainingCapacity();
         s.failed = false;
         s.textures.builds[s.index] += 1;
@@ -172,7 +218,10 @@ pub const Scene = struct {
             at -= 1;
             const n = &nodes[at];
             if (n.hasBackdrop()) {
-                if (n.area) |a| n.bounds = join(n.bounds, boundsOf(n.world, a));
+                if (n.area) |a| {
+                    const box = s.now.coverage(n, boundsOf(n.world, a), s.scale);
+                    n.bounds = join(n.bounds, box);
+                }
             }
             if (n.parent == none) continue;
             const b = widen(n.bounds orelse continue, if (n.blur > 0) 2 * n.blur + 2 else 0);
@@ -224,16 +273,61 @@ pub const Scene = struct {
             const before = s.reach(from.kind, asRect(from.rect), from.soft, world);
             const going_now: Going = .{
                 .slot = e.slot, .order = @intCast(at), .from = from, .to = to, .runs = runs,
-                .area = join(before, entry.bounds),
+                .area = s.placedBox(entry.group, before) orelse .{},
                 .track = .{
                     .curve = e.ease.curve, .start_ns = s.now_ns,
                     .duration_ms = e.ease.duration_ms, .from = .{ 0, 0 }, .to = .{ 1, 1 },
                 },
             };
             s.passing.appendAssumeCapacity(going_now);
-            ring.place(s, e.slot, blend(going_now, s.now_ns));
+            const initial = blend(going_now, s.now_ns);
+            ring.place(s, e.slot, initial);
+            s.position(e.item, s.reach(initial.kind, asRect(initial.rect), initial.soft, world));
+            s.expose(e.item);
         }
         std.mem.swap(std.ArrayList(Going), &s.going, &s.passing);
+    }
+
+    fn position(s: *Scene, index: u32, bounds: Rect) void {
+        const e = &s.now.items.items[index];
+        if (std.meta.eql(e.bounds, bounds)) return;
+        e.bounds = bounds;
+        if (index >> 6 >= s.now.chunks.items.len) return;
+        const chunk = &s.now.chunks.items[index >> 6];
+        chunk.bounds = chunk.bounds.join(bounds);
+    }
+
+    fn placedBox(s: *const Scene, group: u16, bounds: Rect) ?Rect {
+        const n = s.now.node(group);
+        return s.shown(s.now.nodes.items, group, n.delta, n.mask, bounds);
+    }
+
+    fn expose(s: *Scene, index: u32) void {
+        const e = s.now.items.items[index];
+        if (e.group == none) return;
+        const nodes = s.now.nodes.items;
+        var visible = boundsOf(nodes[e.group].delta, e.bounds);
+        var group = e.group;
+        while (group != none) : (group = nodes[group].parent) {
+            const n = &nodes[group];
+            if (n.layered()) break;
+            if (n.mask) |clip| visible = visible.overlap(clip);
+            if (visible.w <= 0 or visible.h <= 0) break;
+            n.live = join(n.live, visible);
+        }
+    }
+
+    fn follow(s: *Scene, one: *Going, bounds: Rect) bool {
+        const index = s.now.eased.items[one.order].item;
+        const group = s.now.items.items[index].group;
+        s.position(index, bounds);
+        if (!s.diff) return group != none;
+        const visible = s.placedBox(group, bounds);
+        const previous: ?Rect = if (one.area.w > 0) one.area else null;
+        const changed = if (visible) |v| join(previous, v) else previous;
+        if (changed) |box| s.mark(box);
+        one.area = visible orelse .{};
+        return group != none;
     }
 
     fn keepLeaving(s: *Scene) !void {
@@ -343,7 +437,7 @@ pub const Scene = struct {
                 entry.first = e.first - n.first + shift;
                 const inner = e.group >= low and e.group < high;
                 entry.group = if (inner) e.group - low + base else base;
-                try now.items.append(s.gpa, entry);
+                try now.enter(s.gpa, entry, 0);
             }
             try now.tags.append(s.gpa, n.tag);
             if (!n.leaving) try starts.append(s.gpa, .{ .tag = n.tag, .motion = n.exit.? });
@@ -398,6 +492,7 @@ pub const Scene = struct {
         s.step_ns = std.math.maxInt(u64);
         var active = false; var live = s.moved or s.loose;
         for (s.owned.items) |*o| {
+            if (comptime features.desktop) o.settled = false;
             live = live or !o.track.rested();
             const state = o.track.at(now_ns);
             const due = if (state.done) std.math.maxInt(u64) else o.track.dueNs(now_ns);
@@ -405,6 +500,7 @@ pub const Scene = struct {
             if (due != 0) s.step_ns = @min(s.step_ns, due);
             if (!state.done or o.track.rested()) continue;
             o.track.settle();
+            if (comptime features.desktop) o.settled = true;
             s.moved = true;
         }
         const timed = s.step_ns != std.math.maxInt(u64);
@@ -418,21 +514,22 @@ pub const Scene = struct {
             const delta = n.delta; const shade = n.shade;
             const hue = n.hue; const old_mask = n.mask;
             s.locate(n);
+            var final = false;
             for (own) |o| {
+                if (comptime features.desktop) final = final or o.settled;
                 s.step_ns = @min(s.step_ns, o.track.stepNs(o.property, n.mask, n.box(), s.scale));
             }
             const same = std.meta.eql(.{ delta, shade, hue }, .{ n.delta, n.shade, n.hue });
             n.shifted = !same or !std.meta.eql(old_mask, n.mask);
             shifted = shifted or n.shifted;
-            if (same or own.len == 0) continue;
+            if ((same and !final) or own.len == 0) continue;
             const bounds = n.bounds orelse continue;
             const Span = struct { m: [6]f32, k: ?Rect };
             for ([2]Span{ .{ .m = delta, .k = old_mask }, .{ .m = n.delta, .k = n.mask } }) |sp| {
                 const r = s.shown(nodes, @intCast(at), sp.m, sp.k, bounds);
-                if (r) |box| s.mark(box);
+                if (r) |box| s.mark(s.now.coverage(n, box, s.scale));
             }
         }
-        if (shifted) s.refresh();
         var kept: usize = 0;
         for (s.owned.items) |o| {
             if (o.track.still(o.property)) continue;
@@ -447,13 +544,18 @@ pub const Scene = struct {
             const o = blend(one, now_ns);
             ring.place(s, one.slot, o);
             const world = s.now.node(o.transform).world;
-            one.area = join(one.area, s.reach(o.kind, asRect(o.rect), o.soft, world));
-            if (s.diff) s.mark(one.area);
-            if (one.track.at(now_ns).done) continue;
+            const next = s.reach(o.kind, asRect(o.rect), o.soft, world);
+            const grouped = s.follow(&one, next);
+            if (one.track.at(now_ns).done) {
+                shifted = shifted or grouped;
+                continue;
+            }
             s.going.items[moving] = one;
             moving += 1;
         }
         s.going.shrinkRetainingCapacity(moving);
+        if (shifted) s.refresh();
+        for (s.going.items) |held| s.expose(s.now.eased.items[held.order].item);
         s.dropLeft(now_ns);
         return moving > 0 or active or (timed and (!s.diff or s.whole or s.damage.items.len > 0));
     }
@@ -487,7 +589,10 @@ pub const Scene = struct {
                 const back_hit = n.hasBackdrop() and n.depth == depth - @intFromBool(!lay);
                 if (back_hit) {
                     try s.flush(out, &run);
-                    const box = if (s.clipped(@intCast(next))) |k| k.rect else null;
+                    const box = if (s.clipped(@intCast(next))) |k|
+                        s.now.coverage(&n, k.rect, s.scale)
+                    else
+                        null;
                     if (box == null or box.?.meets(area)) {
                         try out.append(s.gpa, .{ .backdrop = @intCast(next) });
                     }
@@ -523,8 +628,7 @@ pub const Scene = struct {
                     (if (direct) c.bounds else boundsOf(delta, c.bounds)).meets(box);
                 if (!keep) { try s.flush(out, &run); at += 64; continue; }
             }
-            const hit = (if (direct) e.bounds else boundsOf(delta, e.bounds)).meets(box);
-            if (hit) {
+            if ((if (direct) e.bounds else boundsOf(delta, e.bounds)).meets(box)) {
                 const last = e.first + e.count - 1;
                 if (run) |*r| r[1] = last else run = .{ e.first, last };
             }
@@ -579,6 +683,11 @@ pub const Scene = struct {
         return .{ .matrix = mul(invert(base), parent.world), .anchor = anchor };
     }
 
+    fn dirt(s: *const Scene) ?areas.View {
+        const home = s.home orelse return null;
+        return if (features.desktop) home.* else .bind(home.target, &home.size);
+    }
+
     pub fn gather(s: *Scene, rect: ?Rect) void {
         const r = rect orelse return;
         if (!(r.w > 0 and r.h > 0)) return;
@@ -586,19 +695,13 @@ pub const Scene = struct {
             const wide = r.x >= d.x and r.x + r.w <= d.x + d.w;
             if (wide and r.y >= d.y and r.y + r.h <= d.y + d.h) return;
         }
-        if (s.home) |c| if (c.target.holds(c.deviceBox(r))) return;
+        const frame = s.dirt();
+        if (frame) |f| if (f.holds(r)) return;
         s.mark(r);
         const list = s.damage.items;
-        const given = if (s.home) |c| c.target.damaged > 0 else false;
+        const given = if (frame) |f| f.count.* > 0 else false;
         if (list.len <= @as(usize, if (given) 3 * marks else marks)) return;
-        var pair = [2]usize{ 0, 1 };
-        var least = std.math.inf(f32);
-        for (list, 0..) |a, i| for (list[i + 1 ..], i + 1..) |b, j| {
-            const added = a.join(b).area() - a.area() - b.area();
-            if (added >= least) continue;
-            least = added;
-            pair = .{ i, j };
-        };
+        const pair = areas.closest(list);
         list[pair[0]] = list[pair[0]].join(list[pair[1]]);
         _ = s.damage.swapRemove(pair[1]);
     }
@@ -618,7 +721,10 @@ pub const Scene = struct {
             i -= 1;
             const n = &nodes[i];
             if (n.layered() or n.hasBackdrop()) {
-                const box = if (s.clipped(@intCast(i))) |k| k.rect else all;
+                const box = if (s.clipped(@intCast(i))) |k|
+                    s.now.coverage(n, k.rect, s.scale)
+                else
+                    all;
                 n.live = if (n.layered()) box else join(n.live, box);
             } else if (n.mask) |m| {
                 if (n.live) |l| {
@@ -879,7 +985,7 @@ pub const Scene = struct {
         const seed = if (tag == 0) owner.hash else std.hash.Wyhash.hash(
             owner.hash, std.mem.asBytes(&tag),
         );
-        const hash = if (s.diff) hashOf(seed, value) else 0;
+        var hash = if (s.diff) hashOf(seed, value) else 0;
         const first = s.now.instances.items.len;
         switch (value) {
             .box => |b| {
@@ -894,10 +1000,10 @@ pub const Scene = struct {
                     .tag = tag, .slot = @intCast(s.now.instances.items.len - 1),
                     .item = @intCast(s.now.items.items.len), .ease = e,
                 });
-                try s.now.items.append(s.gpa, .{
+                try s.now.enter(s.gpa, .{
                     .bounds = s.reach(.box, b.rect, 0, owner.world), .hash = hash, .group = group,
                     .first = @intCast(first), .count = try ring.split(s, first, owner.depth),
-                });
+                }, tag);
                 return;
             },
             .shadow => |d| {
@@ -918,13 +1024,13 @@ pub const Scene = struct {
                     .tag = tag, .slot = @intCast(s.now.instances.items.len - 1),
                     .item = @intCast(s.now.items.items.len), .ease = e,
                 });
-                try s.now.items.append(s.gpa, .{
+                try s.now.enter(s.gpa, .{
                     .bounds = s.reach(.shadow, rect, soft_h, owner.world),
                     .hash = hash, .first = @intCast(first), .count = 1, .group = group,
-                });
+                }, tag);
                 return;
             },
-            .picture => |p| try s.picture(p),
+            .picture => |p| hash ^= try s.picture(p) orelse return,
             .glyphs => |g| {
                 if (g.quads.len == 0) return;
                 const colored = g.page & tex.colored_page != 0;
@@ -937,7 +1043,6 @@ pub const Scene = struct {
                     .clip = owner.inner, .opacity = @floatCast(std.math.clamp(owner.alpha, 0, 1)),
                     .tone = .{ byte(owner.tone[0]), byte(owner.tone[1]) }, .texture = place.texture,
                 };
-                try s.now.items.ensureUnusedCapacity(s.gpa, (g.quads.len + 65534) / 65535);
                 const dst = try s.now.instances.addManyAsSlice(s.gpa, g.quads.len);
                 var off: usize = 0; var part: u64 = 0;
                 while (off < g.quads.len) : (part += 1) {
@@ -958,10 +1063,10 @@ pub const Scene = struct {
                         .x = min_x, .y = min_y, .w = max_x - min_x, .h = max_y - min_y,
                     };
                     const wide = s.reach(.mask, local, 0, owner.world);
-                    s.now.items.appendAssumeCapacity(.{
+                    try s.now.enter(s.gpa, .{
                         .bounds = wide, .hash = hash +% part,
                         .first = @intCast(first + off), .count = @intCast(count), .group = group,
-                    });
+                    }, tag);
                     off += count;
                 }
                 return;
@@ -987,18 +1092,19 @@ pub const Scene = struct {
         for (added) |slot| {
             box = join(box, s.reach(slot.kind, asRect(slot.rect), slot.soft, owner.world));
         }
-        try s.now.items.append(s.gpa, .{
+        try s.now.enter(s.gpa, .{
             .bounds = box.?, .hash = hash,
             .first = @intCast(first), .count = @intCast(added.len), .group = group,
-        });
+        }, tag);
     }
 
     fn reach(s: *const Scene, kind: Kind, r: Rect, soft: f32, m: [6]f32) Rect {
         const level = m[1] == 0 and m[2] == 0 and r.w > 0 and r.h > 0;
         var pad = soft * 1.5;
-        if (!level and (kind == .box or kind == .picture)) {
+        const soft_edge = features.desktop and kind == .shadow;
+        if (!level and (kind == .box or kind == .picture or soft_edge)) {
             const least = @min(std.math.hypot(m[0], m[1]), std.math.hypot(m[2], m[3]));
-            pad = 1 / @max(least * s.scale, 0.0001);
+            pad += 1 / @max(least * s.scale, 0.0001);
         }
         const local = widen(r, pad);
         return if (std.meta.eql(m, identity)) local else boundsOf(m, local);
@@ -1019,9 +1125,9 @@ pub const Scene = struct {
         return if (r.w > 0 and r.h > 0) r else null;
     }
 
-    fn picture(s: *Scene, p: @FieldType(zui.Item, "picture")) !void {
-        const found = s.textures.picture(p.key, s.index) orelse return;
-        if (!found.ready) return;
+    fn picture(s: *Scene, p: @FieldType(zui.Item, "picture")) !?u64 {
+        const found = s.textures.picture(p.key, s.index) orelse return null;
+        if (!found.ready and !found.streamed) return null;
         const size = [2]f32{ @floatFromInt(found.width), @floatFromInt(found.height) };
         var rect = p.rect;
         var crop: Rect = .{ .w = size[0], .h = size[1] };
@@ -1049,7 +1155,7 @@ pub const Scene = struct {
         slot.radii = toHalf(p.radii);
         slot.texture = found.texture;
         slot.layer = found.layer;
-        const id = std.hash.Wyhash.hash(0, p.key);
+        const id = if (features.desktop) found.version else std.hash.Wyhash.hash(0, p.key);
         std.mem.writeInt(u56, &slot.mark, @truncate(id), .little);
         slot.fill = @truncate(ends);
         slot.edge_color = @intCast(ends >> 32);
@@ -1058,6 +1164,7 @@ pub const Scene = struct {
         const tex_h: f32 = @floatFromInt(if (found.tex_h != 0) found.tex_h else found.side);
         slot.source = cornersRect(crop, tex_w, tex_h);
         if (p.flip_y) std.mem.swap(u16, &slot.source[1], &slot.source[3]);
+        return if (features.desktop) found.version else 0;
     }
 
     fn put(s: *Scene, kind: Kind, rect: Rect, alpha: f32) !*Instance {
@@ -1118,6 +1225,7 @@ pub const Scene = struct {
 
 pub fn alike(was: *const Build, is: *const Build, a: Entry, b: Entry) bool {
     if (a.hash != b.hash or !std.meta.eql(a.bounds, b.bounds)) return false;
+    if (a.group == none and b.group == none) return true;
     const n = was.node(a.group);
     const m = is.node(b.group);
     if (n.shade != m.shade or !std.meta.eql(n.hue, m.hue)) return false;
