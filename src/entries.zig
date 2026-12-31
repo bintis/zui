@@ -54,7 +54,7 @@ pub const Entries = struct {
         if (n > self.room()) try self.grow(gpa, n +| ((n - 1) / ratio + 1));
     }
 
-    fn ensureUnusedCapacity(self: *Entries, gpa: Allocator, n: usize) !void {
+    pub fn ensureUnusedCapacity(self: *Entries, gpa: Allocator, n: usize) !void {
         const needed = self.items.len +| n;
         if (needed <= self.room()) return;
         try self.grow(gpa, std.ArrayList(Entry).growCapacity(@max(needed, self.capacity + 1)));
@@ -65,7 +65,7 @@ pub const Entries = struct {
         self.appendAssumeCapacity(entry, tag);
     }
 
-    fn appendAssumeCapacity(self: *Entries, entry: Entry, tag: Tag) void {
+    pub fn appendAssumeCapacity(self: *Entries, entry: Entry, tag: Tag) void {
         const at = self.items.len;
         std.debug.assert(at < self.room());
         self.items.len += 1;

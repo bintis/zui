@@ -87,6 +87,12 @@ pub const Build = struct {
         } else try b.items.append(gpa, entry);
     }
 
+    inline fn put(b: *Build, entry: Entry, tag: Tag) void {
+        if (comptime features.desktop) {
+            b.items.appendAssumeCapacity(entry, tag);
+        } else b.items.appendAssumeCapacity(entry);
+    }
+
     pub fn coverage(b: *const Build, n: *const Node, r: Rect, scale: f32) Rect {
         if (comptime !features.desktop) return r;
         if (n.effect == none or b.effects.items[n.effect] == .glass) return r;
@@ -628,7 +634,8 @@ pub const Scene = struct {
                     (if (direct) c.bounds else boundsOf(delta, c.bounds)).meets(box);
                 if (!keep) { try s.flush(out, &run); at += 64; continue; }
             }
-            if ((if (direct) e.bounds else boundsOf(delta, e.bounds)).meets(box)) {
+            const bounds = if (direct) e.bounds else boundsOf(delta, e.bounds);
+            if (bounds.meets(box)) {
                 const last = e.first + e.count - 1;
                 if (run) |*r| r[1] = last else run = .{ e.first, last };
             }
@@ -1043,6 +1050,7 @@ pub const Scene = struct {
                     .clip = owner.inner, .opacity = @floatCast(std.math.clamp(owner.alpha, 0, 1)),
                     .tone = .{ byte(owner.tone[0]), byte(owner.tone[1]) }, .texture = place.texture,
                 };
+                try s.now.items.ensureUnusedCapacity(s.gpa, (g.quads.len + 65534) / 65535);
                 const dst = try s.now.instances.addManyAsSlice(s.gpa, g.quads.len);
                 var off: usize = 0; var part: u64 = 0;
                 while (off < g.quads.len) : (part += 1) {
@@ -1063,7 +1071,7 @@ pub const Scene = struct {
                         .x = min_x, .y = min_y, .w = max_x - min_x, .h = max_y - min_y,
                     };
                     const wide = s.reach(.mask, local, 0, owner.world);
-                    try s.now.enter(s.gpa, .{
+                    s.now.put(.{
                         .bounds = wide, .hash = hash +% part,
                         .first = @intCast(first + off), .count = @intCast(count), .group = group,
                     }, tag);
