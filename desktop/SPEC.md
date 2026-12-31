@@ -92,14 +92,16 @@ CA 遵守上述共同语义，按系统的 API 管理资源。
 |---|---|
 | `build.zig`、`build.zig.zon` | 模块、依赖、目标和构建步骤，见第 6 节 |
 | `desktop/root.zig` | 第 3 节的公开声明与类型导出 |
-| `src/core.zig` | 模块 `zui_core` 的根文件。它给出与 `src/` 共用的部分：特性开关、动效曲线、记录、路径、表面、玻璃、纹理、上传、离屏层、图层页、设备、管线、管线缓存、显存、布局、导入和导出。说明见 `SPEC.md` 第 2 节 |
+| `src/core.zig` | 模块 `zui_core` 的根文件。它给出与 `src/` 共用的部分：特性开关、动效曲线、记录、场景、场景视图、重绘范围、路径、表面、玻璃、纹理、图集接口、上传、离屏层、图层页、设备、管线、管线缓存、显存、布局、导入和导出。说明见 `SPEC.md` 第 2 节 |
 | `desktop/minimal_check.zig` | 检查最小特性集的按需嵌入和裁剪 |
 | `desktop/gpu/` | 交换链和提交（`target.zig`、`present_queue.zig`），以及构建时翻译的头文件 `vulkan.h`、`d3d11.h` 和 `d3d12.h` |
 | `desktop/backend.zig`、`desktop/backend_options.zig` | 构建期后端选择与目标检查 |
-| `desktop/frame.zig`、`desktop/frame_view.zig` | 帧状态、能力、计数、借用视图和命中 |
-| `desktop/damage.zig`、`desktop/presentation.zig` | 重绘范围、每张交换图像的欠补区域与提交结果 |
+| `desktop/frame.zig` | 帧状态、能力和计数 |
+| `src/frame_view.zig` | 场景的借用视图和命中。只有桌面构建编译它 |
+| `src/gpu/damage.zig` | 重绘范围，以及场景查询已有重绘范围的 `View` |
+| `desktop/presentation.zig` | 每张交换图像的欠补区域与提交结果 |
 | `desktop/scroll.zig`、`desktop/backdrop.zig` | 滚动内容与背景采样的依赖验证 |
-| `desktop/resources.zig` | 图片修订、上传队列、预算和字形页的接口。数据在 `src/textures.zig` |
+| `src/resources.zig` | 图片修订、上传队列、预算和字形页的接口。数据在 `src/textures.zig` |
 | `desktop/atlas.zig`、`desktop/canvas.zig` | Vulkan 画布、上传、图层与小图合批。绘制命令在 `src/uploads.zig`、`src/layers.zig`、`src/sheets.zig` 和 `src/glass_draw.zig` |
 | `desktop/backends/vulkan/` | Vulkan 提交状态、滚动与效果合成 |
 | `desktop/backends/native.zig`、`shared.zig`、`readback.zig` | CA 的画布、图集和读回队列 |
@@ -107,7 +109,8 @@ CA 遵守上述共同语义，按系统的 API 管理资源。
 | `desktop/backends/ca/` | CALayer 子树、IOSurface 池、文字缓存、分块栅格化与效果 |
 | `desktop/replay.zig` | 无窗口的场景与变化区回放 |
 | `Benchmark/native/`、`Benchmark/consumer/` | 仓库内的桌面宿主、比较器、模型与消费者 |
-| `desktop/scene.zig` | `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试 |
+| `src/scene.zig`、`src/scene_diff.zig`、`src/ring.zig`、`src/entries.zig` | 与 `src/` 共用的 `Scene`：64 字节实例写入、表外效果数组、差异、组、动效、命中测试。两个核心的不同点是 `features.desktop` 的开关 |
+| `desktop/scene_test.zig`、`desktop/resources_test.zig` | 只在桌面构建成立的场景测试和图片测试 |
 | `src/shaders/` | 与 `src/` 共用的 GLSL 450 和 SPIR-V。构建脚本把每个 `.spv` 文件加入桌面模块 |
 
 ## 3. 公开声明（`desktop/root.zig`）
@@ -445,7 +448,7 @@ pub const HostHeap = struct {
 | 步骤 | 范围 |
 | --- | --- |
 | `test` | 所选后端的单元测试和最小特性检查，无需窗口 |
-| `test-contract` | 与 Vulkan 头文件无关的公共逻辑测试 |
+| `test-contract` | 与 Vulkan 头文件无关的公共逻辑测试。与 `src/` 共用的场景测试只在 `test-desktop` 里运行 |
 | `test-replay` | 变化区、缓冲轮转、窗口、图像与时限规则 |
 | `test-ca` | 模拟 CA 图层、栅格缓存和全绘结果，无 AppKit |
 | `check-native` | 编译 macOS 的 x86_64、aarch64 Core Animation 目标 |

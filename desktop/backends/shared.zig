@@ -22,7 +22,7 @@ pub fn Shared(comptime Impl: type) type {
         held: [tex.arrays]u8 = @splat(tex.empty),
         seats: u8 = 0,
 
-        const Access = @import("../resources.zig").Api(Atlas);
+        const Access = @import("zui_core").resources.Api(Atlas);
         pub const setLimits = Access.setLimits;
         pub const limits = Access.limits;
         pub const keep = Access.keep;

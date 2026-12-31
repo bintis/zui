@@ -3,6 +3,7 @@
 const std = @import("std");
 const model = @import("scene.zig");
 const zui = @import("root.zig");
+const tex = @import("textures.zig");
 const none = model.none;
 const Point = [2]f32;
 
@@ -30,7 +31,7 @@ pub const View = struct {
 
     pub fn borrow(s: *const model.Scene) View {
         return .{
-            .index = s.index % @import("zui_core").textures.canvas_scenes,
+            .index = s.index % tex.canvas_scenes,
             .nodes = s.now.nodes.items,
             .items = s.now.items.items,
             .item_tags = s.now.items.tags(),
@@ -146,8 +147,8 @@ pub fn pick(size: zui.Size, scenes: []const model.Scene, point: Point) ?Hit {
 test "a borrowed frame keeps 64-byte slots and exact item identities" {
     try std.testing.expectEqual(64, @sizeOf(model.Instance));
     try std.testing.expectEqual(32, @sizeOf(model.Entry));
-    var work: zui.Replay = undefined;
-    try work.open(std.testing.allocator);
+    var work: model.Bench = undefined;
+    try work.open();
     defer work.close();
     const scene = &work.scene;
     for ([_]zui.Tag{ 8675309, 0xfffffff7 }) |tag| {
@@ -176,7 +177,7 @@ test "a borrowed frame keeps 64-byte slots and exact item identities" {
 
 test "logical hit follows a moving rounded clip and scene stacking" {
     const t = std.testing;
-    var textures = try @import("zui_core").textures.Textures.init(t.allocator);
+    var textures = try tex.Textures.init(t.allocator);
     defer textures.deinit();
     var scenes: [4]model.Scene = undefined;
     for (&scenes, 0..) |*s, i| s.* = .init(t.allocator, &textures, @intCast(12 + i));
@@ -223,8 +224,8 @@ test "logical hit follows a moving rounded clip and scene stacking" {
 }
 
 test "item round corners and transparent groups do not mask lower hits" {
-    var work: zui.Replay = undefined;
-    try work.open(std.testing.allocator);
+    var work: model.Bench = undefined;
+    try work.open();
     defer work.close();
     const s = &work.scene;
     s.begin();

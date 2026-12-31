@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
-const model = @import("scene.zig");
+const model = @import("zui_core").scene;
 const Scene = model.Scene;
 const layers = @import("zui_core").layers;
 const surf = @import("zui_core").surface;
-const coverage_mod = @import("damage.zig");
+const coverage_mod = @import("zui_core").damage;
 const Allocator = std.mem.Allocator;
 const zui = @import("root.zig");
 
@@ -222,7 +222,7 @@ pub fn Access(comptime Canvas: type) type {
         }
 
         pub fn hit(c: *const Canvas, point: [2]f32) ?zui.Hit {
-            return @import("frame_view.zig").pick(c.size, &c.scenes, point);
+            return @import("zui_core").frame_view.pick(c.size, &c.scenes, point);
         }
 
         pub fn scene(c: *Canvas, index: u8) *Scene {

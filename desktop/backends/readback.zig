@@ -3,7 +3,7 @@
 const std = @import("std");
 const zui = @import("../root.zig");
 const history = @import("../presentation.zig");
-const areas = @import("../damage.zig");
+const areas = @import("zui_core").damage;
 const Allocator = std.mem.Allocator;
 
 pub fn clock() u64 {

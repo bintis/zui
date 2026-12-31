@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const zui = @import("../root.zig");
-const areas = @import("../damage.zig");
+const areas = @import("zui_core").damage;
 const draw = @import("zui_core").glass_draw;
 
 pub const Want = draw.Want;
@@ -48,4 +48,3 @@ pub fn dependency(
         .down = down,
     }) else 0;
 }
-

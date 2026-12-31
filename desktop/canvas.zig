@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const zui = @import("root.zig");
-const model = @import("scene.zig");
+const model = @import("zui_core").scene;
 const features = @import("zui_core").features;
 const uploads = @import("zui_core").uploads;
 const layers = @import("zui_core").layers;
@@ -27,7 +27,7 @@ const scrolling = @import("backends/vulkan/scroll.zig");
 const epoch_limit_ns = common.epoch_limit_ns;
 const quiet_share = 4;
 const busy_share = 8;
-const coverage_mod = @import("damage.zig");
+const coverage_mod = @import("zui_core").damage;
 const grain = if (pipes.dithered) 1.0 else 0.99 / 255.0;
 const read_layout = targets.read_layout;
 const write_layout = targets.write_layout;

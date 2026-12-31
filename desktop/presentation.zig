@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Bintis@Xiryn
 // SPDX-License-Identifier: MIT
 const std = @import("std");
-const areas = @import("damage.zig");
+const areas = @import("zui_core").damage;
 const zui = @import("root.zig");
 
 pub const max_images = 8;

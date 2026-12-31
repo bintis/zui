@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 const std = @import("std");
 const zui = @import("../../root.zig");
-const areas = @import("../../damage.zig");
+const areas = @import("zui_core").damage;
 const pixels = @import("pixels.zig");
 const Plane = pixels.Plane;
 const raster = @import("raster.zig");

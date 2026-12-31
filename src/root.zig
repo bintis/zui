@@ -273,7 +273,9 @@ test {
     _ = @import("gpu/device.zig");
     _ = @import("gpu/pipeline_cache.zig");
     _ = @import("scene.zig");
+    _ = @import("scene_diff.zig");
     _ = @import("ring.zig");
+    _ = @import("gpu/damage.zig");
     _ = @import("canvas.zig");
     _ = @import("sheets_test.zig");
     _ = @import("canvas_test.zig");

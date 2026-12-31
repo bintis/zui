@@ -140,11 +140,6 @@ pub const Target = struct {
         areas.admit(self, areas.fit(self, raw), true);
     }
 
-    pub fn holds(self: *const Target, raw: [4]i32) bool {
-        const rects = self.damage[0..self.damaged];
-        return self.whole or areas.covered(areas.fit(self, raw), rects);
-    }
-
     pub fn complete(self: *Target, raw: [4]i32) bool {
         return areas.complete(self, raw);
     }
