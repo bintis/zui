@@ -537,6 +537,7 @@ pub const Target = struct {
         if (self.surface == null) return false;
         if (self.canvas.width != self.width or self.canvas.height != self.height) {
             try self.hold(1);
+            _ = try self.sweep();
             const usage = attachment | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
             const shape: Shape = .{ .width = self.width, .height = self.height };
             const made = try Image.create(self.device, shape, gpu.color_format, usage);
@@ -1136,10 +1137,71 @@ test "rebuild takes a fixed surface extent, clamps a free one and skips a zero o
     try std.testing.expectEqual(6, Fake.created);
 }
 
+const Fence = struct {
+    var result: vk.VkResult = vk.VK_TIMEOUT;
+
+    fn wait(
+        _: vk.VkDevice,
+        _: u32,
+        _: [*c]const vk.VkFence,
+        _: vk.VkBool32,
+        _: u64,
+    ) callconv(.c) vk.VkResult {
+        return result;
+    }
+
+    fn reset(_: vk.VkDevice, _: u32, _: [*c]const vk.VkFence) callconv(.c) vk.VkResult {
+        return vk.VK_SUCCESS;
+    }
+
+    fn fake(device: *Device, now: vk.VkResult) void {
+        result = now;
+        device.handle = null;
+        device.d.vkWaitForFences = &wait;
+        device.d.vkResetFences = &reset;
+    }
+};
+
+test "a new size frees what the last frame replaced before it makes the new images" {
+    const Fake = struct {
+        var freed: usize = 0;
+        var seen: usize = 0;
+        fn create(
+            _: vk.VkDevice,
+            _: [*c]const vk.VkImageCreateInfo,
+            _: [*c]const vk.VkAllocationCallbacks,
+            _: [*c]vk.VkImage,
+        ) callconv(.c) vk.VkResult {
+            seen = freed;
+            return vk.VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+        fn free(
+            _: vk.VkDevice,
+            _: vk.VkSwapchainKHR,
+            _: [*c]const vk.VkAllocationCallbacks,
+        ) callconv(.c) void {
+            freed += 1;
+        }
+    };
+    var device: Device = undefined;
+    Fence.fake(&device, vk.VK_TIMEOUT);
+    device.d.vkCreateImage = &Fake.create;
+    device.d.vkDestroySwapchainKHR = &Fake.free;
+    var target: Target = .{ .device = &device, .width = 8, .height = 8, .recording = true };
+    target.surface = @ptrFromInt(8);
+    defer for (&target.slots) |*slot| slot.retired.deinit(allocator);
+    target.slots[1].pending = true;
+    try target.slots[1].retired.append(allocator, .{ .swapchain = null });
+    try std.testing.expectError(error.VulkanFailed, target.begin());
+    try std.testing.expectEqual(0, Fake.seen);
+    Fence.result = vk.VK_SUCCESS;
+    try std.testing.expectError(error.VulkanFailed, target.begin());
+    try std.testing.expectEqual(1, Fake.seen);
+}
+
 test "a resize under Direct3D leaves frames out while the card draws the last one" {
     if (comptime !switches.direct) return error.SkipZigTest;
     const Fake = struct {
-        var ended = false;
         fn capabilities(
             _: vk.VkPhysicalDevice,
             _: vk.VkSurfaceKHR,
@@ -1157,18 +1219,6 @@ test "a resize under Direct3D leaves frames out while the card draws the last on
             count.* = 1;
             return vk.VK_SUCCESS;
         }
-        fn wait(
-            _: vk.VkDevice,
-            _: u32,
-            _: [*c]const vk.VkFence,
-            _: vk.VkBool32,
-            _: u64,
-        ) callconv(.c) vk.VkResult {
-            return if (ended) vk.VK_SUCCESS else vk.VK_TIMEOUT;
-        }
-        fn reset(_: vk.VkDevice, _: u32, _: [*c]const vk.VkFence) callconv(.c) vk.VkResult {
-            return vk.VK_SUCCESS;
-        }
         fn create(
             _: vk.VkDevice,
             _: [*c]const vk.VkSwapchainCreateInfoKHR,
@@ -1182,8 +1232,7 @@ test "a resize under Direct3D leaves frames out while the card draws the last on
     device.i.vkGetPhysicalDeviceSurfaceCapabilitiesKHR = &Fake.capabilities;
     device.i.vkGetPhysicalDeviceSurfacePresentModesKHR = &Fake.modes;
     device.d.vkCreateSwapchainKHR = &Fake.create;
-    device.d.vkWaitForFences = &Fake.wait;
-    device.d.vkResetFences = &Fake.reset;
+    Fence.fake(&device, vk.VK_TIMEOUT);
     device.capabilities = null;
     const ran = gpu.runs;
     defer gpu.runs = ran;
@@ -1193,7 +1242,7 @@ test "a resize under Direct3D leaves frames out while the card draws the last on
     target.slots[1].pending = true;
     try std.testing.expectEqual(false, try target.rebuild());
     try std.testing.expect(target.slots[1].pending);
-    Fake.ended = true;
+    Fence.result = vk.VK_SUCCESS;
     try std.testing.expectError(error.VulkanFailed, target.rebuild());
     try std.testing.expect(!target.slots[1].pending);
 }
@@ -1230,20 +1279,7 @@ test "a full staging buffer takes the room of the other slot while that slot is 
 
 test "a sweep reads the times of the older image once its fence is done and not before" {
     const Fake = struct {
-        var result: vk.VkResult = vk.VK_TIMEOUT;
         var reads: usize = 0;
-        fn wait(
-            _: vk.VkDevice,
-            _: u32,
-            _: [*c]const vk.VkFence,
-            _: vk.VkBool32,
-            _: u64,
-        ) callconv(.c) vk.VkResult {
-            return result;
-        }
-        fn reset(_: vk.VkDevice, _: u32, _: [*c]const vk.VkFence) callconv(.c) vk.VkResult {
-            return vk.VK_SUCCESS;
-        }
         fn stamps(
             _: vk.VkDevice,
             _: vk.VkQueryPool,
@@ -1261,19 +1297,17 @@ test "a sweep reads the times of the older image once its fence is done and not 
         }
     };
     var device: Device = undefined;
-    device.handle = null;
     device.tick = 1;
     device.zero = .{ 0, 0 };
     device.spare_bits = 0;
-    device.d.vkWaitForFences = &Fake.wait;
-    device.d.vkResetFences = &Fake.reset;
+    Fence.fake(&device, vk.VK_TIMEOUT);
     device.d.vkGetQueryPoolResults = &Fake.stamps;
     var target: Target = .{ .device = &device, .width = 8, .height = 8 };
     target.slots[1].pending = true;
     target.slots[1].timed = true;
     try std.testing.expectEqual(false, try target.sweep());
     try std.testing.expectEqual(0, Fake.reads);
-    Fake.result = vk.VK_SUCCESS;
+    Fence.result = vk.VK_SUCCESS;
     try std.testing.expectEqual(true, try target.sweep());
     try std.testing.expectEqual(true, try target.sweep());
     try std.testing.expectEqual(1, Fake.reads);
